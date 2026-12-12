@@ -124,7 +124,10 @@ export function FrontierMosaic({ locale, overview, variant, recentHighlights }: 
     ? <p className="frontier-note" role="status">{copy.ledgerDelayed}</p>
     : status === 'error' ? <p className="frontier-note"><span role="status">{copy.ledgerStale}</span> {retry}</p> : null)
 
-  if (variant === 'inline') return <div className="frontier-mosaic" data-variant="inline">{body}</div>
+  if (variant === 'inline') return <section className="frontier-mosaic" data-variant="inline" aria-labelledby="frontier-heading">
+    <h3 id="frontier-heading">{copy.frontierTitle}</h3>
+    {body}
+  </section>
 
   const latest = recentHighlights?.[0]
   const links = [
