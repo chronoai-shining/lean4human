@@ -36,8 +36,6 @@ pub(crate) use github::{repository_owner, ProofAccess};
 const CREATION_PREFIX: &str = "Lean4Human publication ";
 const SOURCE_REVIEW_MERGE_AUTHORIZED: &str = "sourceReviewMergeAuthorized";
 pub(crate) const SOURCE_CORRECTION_WRITING: &str = "sourceCorrection.writing";
-pub(crate) const PROBLEM_INPUT_WORKFLOW: &str =
-    ".github/workflows/layer-lean4human-problem-input.yml";
 
 const PUBLISHER_WORKER: &str = "publication-completion";
 const PUBLISHER_LEASE_MS: i64 = 120_000;
@@ -91,7 +89,7 @@ impl Actor for PublisherWorker {
 impl Message<VerifyPublisherInbox> for PublisherWorker {
     type Reply = Result<Option<Duration>, ResumeError>;
 
-    // verus-boundary 08dec23ee41ca430f779096bf1caf06c40dcc17ccbd5a50c306739c345f6d40a Runs the elected publisher against MongoDB and races the inbox work with lease renewal in Tokio.
+    // verus-boundary d2ac1e5a9cdce99fb2d4877190721dc7e92f5d73f9f4ab788387240ffacd301f Runs the elected publisher against MongoDB and races the inbox work with lease renewal in Tokio.
     async fn handle(
         &mut self,
         _: VerifyPublisherInbox,
@@ -123,7 +121,7 @@ impl Message<VerifyPublisherInbox> for PublisherWorker {
         publisher_retry_key()
             .scope(Cell::new(None), async {
                 let execution = async {
-                    provisioner.process_pending_publishers(&app).await?;
+                    provisioner.process_pending_publishers().await?;
                     if publisher_retry_at().is_none() {
                         provisioner.process_due_initial_trees().await?;
                     }
@@ -225,12 +223,6 @@ pub enum ResumeError {
     Database,
     NotPublished,
     Changed,
-}
-
-pub(crate) enum CorrectionOutcome {
-    Cancelled,
-    Pending,
-    Published(String),
 }
 
 #[derive(Debug, Deserialize)]
@@ -635,7 +627,7 @@ impl ProblemProvisioner {
         Ok(())
     }
 
-    // verus-boundary c29b73fa22d6228790d21291f17ef0172059ab7b2e2817a9e210faa12ace7d23 Persists the authenticated GitHub publisher or input event against the current MongoDB checkpoint before acknowledging.
+    // verus-boundary 76e0bedfccf76151293050dd14ca2941345bc185bc54846958d0cfd3a9e15851 Persists the authenticated GitHub publisher event against the exact current checkpoint before acknowledging.
     pub(crate) async fn publisher_completed(
         &self,
         repository_id: u64,
@@ -646,11 +638,6 @@ impl ProblemProvisioner {
     ) -> Result<bool, ResumeError> {
         if !self.configured() {
             return Ok(false);
-        }
-        if run.event == "push" {
-            return self
-                .problem_input_completed(repository_id, installation_id, run)
-                .await;
         }
         let mut filter = publisher_filter();
         filter.insert("repository.id", repository_id.to_string());
@@ -702,72 +689,6 @@ impl ProblemProvisioner {
         } else {
             Ok(false)
         }
-    }
-
-    // A generated manuscript doesn't exist yet when the input push arrives. A correction
-    // also has an older manuscript, so neither path can bind to publicationCommitSha.
-    // verus-boundary b1f15885ea59111ca325dbea849baa7389ec14f9ec4e6ba145c73e3df266c361 Matches the registered repository and installation and atomically enqueues one signed attempt on the pending input document in MongoDB.
-    async fn problem_input_completed(
-        &self,
-        repository_id: u64,
-        installation_id: Option<u64>,
-        run: PublisherRun<'_>,
-    ) -> Result<bool, ResumeError> {
-        let mut filter = problem_ids::assigned_filter();
-        filter.extend(doc! {
-            "repository.id":repository_id.to_string(),
-            "problemInput":{"$type":"object"}
-        });
-        if let Some(id) = installation_id {
-            filter.insert("repository.installationId", id.to_string());
-        }
-        let mut rows = self
-            .problems
-            .clone_with_type::<Document>()
-            .find(filter.clone())
-            .projection(doc! {"repository.installationId":1,"problemInput":1})
-            .limit(2)
-            .await
-            .map_err(|_| ResumeError::Database)?;
-        let Some(row) = rows.try_next().await.map_err(|_| ResumeError::Database)? else {
-            return Ok(false);
-        };
-        if rows
-            .try_next()
-            .await
-            .map_err(|_| ResumeError::Database)?
-            .is_some()
-        {
-            return Err(ResumeError::Database);
-        }
-        let installation = row
-            .get_document("repository")
-            .and_then(|r| r.get_str("installationId"))
-            .map_err(|_| ResumeError::Database)?;
-        let input = row
-            .get_document("problemInput")
-            .map_err(|_| ResumeError::Database)?;
-        let pending = doc! {
-            "event":run.event,"repositoryId":repository_id.to_string(),"installationId":installation,
-            "runId":run.id.to_string(),"runAttempt":run.attempt,"workflowId":run.workflow.to_string(),
-            "head":run.head,
-            "base":input.get_str("base").map_err(|_| ResumeError::Database)?,
-            "blob":input.get_str("blob").map_err(|_| ResumeError::Database)?,
-            "correction":input.get_bool("correction").map_err(|_| ResumeError::Database)?,
-        };
-        filter.extend(doc! {
-            "_id":row.get_object_id("_id").map_err(|_| ResumeError::Database)?,
-            "repository.installationId":installation,"problemInput":input,
-        });
-        let result = self
-            .problems
-            .update_one(filter, doc! {"$addToSet":{"pendingPublisherRuns":pending}})
-            .await
-            .map_err(|_| ResumeError::Database)?;
-        if result.modified_count == 1 {
-            self.publisher_wakeup.notify_one();
-        }
-        Ok(result.matched_count == 1)
     }
 
     // verus-boundary 6d46fa23da1ad459b035d463fa8fbfc33e314604930f334d762a326132cd07eb Uses MongoDB server time and an atomic update to claim an expired worker lease.
@@ -883,20 +804,17 @@ impl ProblemProvisioner {
     }
 
     #[cfg(test)]
-    pub(crate) async fn verify_pending_publishers(
-        &self,
-        app: &crate::App,
-    ) -> Result<Option<i64>, ResumeError> {
+    pub(crate) async fn verify_pending_publishers(&self) -> Result<Option<i64>, ResumeError> {
         publisher_retry_key()
             .scope(Cell::new(None), async {
-                self.process_pending_publishers(app).await?;
+                self.process_pending_publishers().await?;
                 Ok(publisher_retry_at())
             })
             .await
     }
 
-    // verus-boundary 11a9b99581a965441b33cf25c03a370fd8c199c441f61f12c03b64aace720abe Scans the sparse MongoDB inbox index and removes a saved event after GitHub readback finishes.
-    async fn process_pending_publishers(&self, app: &crate::App) -> Result<(), ResumeError> {
+    // verus-boundary a56f94ed13bbd747e2783609fea69a14b67dded82e1670f8ed3d301626dae98d Scans the sparse MongoDB inbox index and removes a saved event after GitHub readback finishes.
+    async fn process_pending_publishers(&self) -> Result<(), ResumeError> {
         let Some(github) = &self.github else {
             return Ok(());
         };
@@ -930,14 +848,6 @@ impl ProblemProvisioner {
             .map_err(|_| ResumeError::Database)?
         {
             for saved in publication.runs {
-                if saved.get_str("event").ok() == Some("push") {
-                    self.process_problem_input(app, publication.id, &saved)
-                        .await?;
-                    if publisher_retry_at().is_some() {
-                        return Ok(());
-                    }
-                    continue;
-                }
                 let snapshot: PendingPublisher =
                     mongodb::bson::deserialize_from_document(saved.clone())
                         .map_err(|_| ResumeError::Database)?;
@@ -1019,89 +929,6 @@ impl ProblemProvisioner {
                     .map_err(|_| ResumeError::Database)?;
             }
         }
-        Ok(())
-    }
-
-    // verus-boundary 62ff580d80a6f420f518bfc068fcfc46b1e3fef38bdfec0d93c0eed209b6c650 Loads the original input from MongoDB, verifies the signed run, and records provider errors according to retry_problem_input.
-    async fn process_problem_input(
-        &self,
-        app: &crate::App,
-        id: ObjectId,
-        saved: &Document,
-    ) -> Result<(), ResumeError> {
-        let text = |key: &str| saved.get_str(key).map_err(|_| ResumeError::Database);
-        let filter = doc! {
-            "_id":id, "pendingPublisherRuns":saved,
-            "repository.id":text("repositoryId")?,
-            "repository.installationId":text("installationId")?,
-            "problemInput.base":text("base")?,
-            "problemInput.blob":text("blob")?,
-            "problemInput.correction":saved.get_bool("correction").map_err(|_| ResumeError::Database)?,
-        };
-        let current = self
-            .problems
-            .clone_with_type::<Document>()
-            .find_one(filter.clone())
-            .projection(doc! {"problemInput.failure.event":1})
-            .await
-            .map_err(|_| ResumeError::Database)?;
-        if let Some(current) = current {
-            let run = PublisherRun {
-                id: text("runId")?.parse().map_err(|_| ResumeError::Database)?,
-                attempt: saved
-                    .get_i64("runAttempt")
-                    .map_err(|_| ResumeError::Database)?,
-                workflow: text("workflowId")?
-                    .parse()
-                    .map_err(|_| ResumeError::Database)?,
-                head: text("head")?,
-                event: "push",
-            };
-            if let Err(error) = self.complete_problem_input(app, id, run).await {
-                tracing::warn!(
-                    event = "problem_input_verification_failed",
-                    run_id = text("runId")?,
-                    error_code = ?error.code,
-                    github_request_id = error.request_id(),
-                );
-                if let Some(reset) = error.retry_at {
-                    note_publisher_rate_limit(reset);
-                }
-                if publisher_retry_at().is_some() {
-                    return Ok(());
-                }
-                let repeated = current
-                    .get_document("problemInput")
-                    .and_then(|input| input.get_document("failure"))
-                    .and_then(|failure| failure.get_document("event"))
-                    .ok()
-                    == Some(saved);
-                let retry = crate::proofs::retry_problem_input(
-                    repeated,
-                    error.is_transport_unavailable(),
-                    error.http_status().is_some_and(|s| s.is_server_error()),
-                    error.code == FailureCode::TargetReadUnavailable,
-                );
-                let failure = serialize_to_document(&error).map_err(|_| ResumeError::Database)?;
-                let mut update =
-                    doc! {"$set":{"problemInput.failure":{"event":saved,"error":failure}}};
-                if !retry {
-                    update.insert("$pull", doc! {"pendingPublisherRuns":saved});
-                }
-                self.problems
-                    .update_one(filter, update)
-                    .await
-                    .map_err(|_| ResumeError::Database)?;
-                return Ok(());
-            }
-        }
-        self.problems
-            .update_one(
-                doc! {"_id":id},
-                doc! {"$pull":{"pendingPublisherRuns":saved}},
-            )
-            .await
-            .map_err(|_| ResumeError::Database)?;
         Ok(())
     }
 
@@ -1225,7 +1052,7 @@ impl ProblemProvisioner {
         })
     }
 
-    // verus-boundary b4c8edda163e4ec217306be7f8956b1ecf15daf417b32f9f8ea9c783a59416ba Routes a reserved correction to the scoped input writer or the original signed commit operation.
+    // verus-boundary 721b15b562fb6030c029115e84b9d78b525bf9dbf3559e9b443f882b5db960ee Checks installation_scope before writing the correction through the authenticated GitHub session.
     pub(crate) async fn apply_source_correction(
         &self,
         filter: Document,
@@ -1233,7 +1060,7 @@ impl ProblemProvisioner {
         digest: &str,
         evidence: Option<&FailedReviewEvidence>,
         armed: bool,
-    ) -> Result<CorrectionOutcome, Failure> {
+    ) -> Result<Option<String>, Failure> {
         let pending = self
             .publisher_attempt(filter.clone())
             .await
@@ -1274,27 +1101,18 @@ impl ProblemProvisioner {
             )
             .await?
             {
-                return Ok(CorrectionOutcome::Cancelled);
+                return Ok(None);
             }
             // A cancellation that observed an unarmed request competes with this
             // write on the same MongoDB document, before any GitHub mutation.
             let result = self
                 .problems
-                .update_one(
-                    filter.clone(),
-                    doc! {"$set": {SOURCE_CORRECTION_WRITING: true}},
-                )
+                .update_one(filter, doc! {"$set": {SOURCE_CORRECTION_WRITING: true}})
                 .await
                 .map_err(|_| FailureCode::TargetReadUnavailable)?;
             if result.matched_count != 1 {
                 return Err(FailureCode::TargetWorkspaceConflict.into());
             }
-        }
-        if target::problem_input::supported(&session.reader, &repository, &pending.verified).await?
-        {
-            self.write_problem_input(filter, &session, &repository, &pending.verified, corrected)
-                .await?;
-            return Ok(CorrectionOutcome::Pending);
         }
         target::apply_source_correction(
             &session,
@@ -1306,7 +1124,7 @@ impl ProblemProvisioner {
             evidence.map(|e| e.base.as_str()),
         )
         .await
-        .map(CorrectionOutcome::Published)
+        .map(Some)
     }
 
     // verus-boundary c46450be2bdac27f69203123e5cccd99217455fc15fdb24a59aa17e747ed27a8 Reads at most two MongoDB records for the saved event and reconstructs the awaiting-target attempt.
@@ -2003,7 +1821,7 @@ impl Attempt<'_> {
         Box::pin(self.finish_target(session, repository, &verified, intent, hook_id)).await
     }
 
-    // verus-boundary d7796183d9f235ed8f4425609e40f08703a3f6f65b643a772c118927e115f89d Inspects the immutable template tree before handing off publication to the designated writer.
+    // verus-boundary e73b1a9c9fc036f66ecb0b6580a64db64e40a33040633e47d9d16c3b705ca3a1 Reconciles the target workspace and site review through GitHub before committing the ready target.
     async fn finish_target(
         &mut self,
         session: &Session<'_>,
@@ -2018,23 +1836,11 @@ impl Attempt<'_> {
             .filter(|frozen| !frozen.lean_statement.trim().is_empty())
             .ok_or(FailureCode::TargetFrozenInputUnavailable)?;
         let lean = target::lean_file(frozen).into_owned();
-        let initial_tree = if verified.publication_commit_sha.is_none() {
+        if verified.publication_commit_sha.is_none() {
             // The initialization push can start the template's Pages deployment.
             session.ensure_workflow_pages(repository).await?;
-            let tree =
-                target::git_tree(&session.reader, repository, &verified.initial_tree_sha).await?;
-            if target::problem_input::supports_input(&tree)? {
-                self.service
-                    .write_problem_input(self.filter.clone(), session, repository, verified, frozen)
-                    .await?;
-                return self.waiting_target_status().await;
-            }
-            Some(tree)
-        } else {
-            None
-        };
-        let workspace =
-            target::initialize(session, repository, verified, frozen, &lean, initial_tree).await?;
+        }
+        let workspace = target::initialize(session, repository, verified, frozen, &lean).await?;
         let awaiting = Checkpoint::AwaitingTarget {
             intent: intent.clone(),
             workflow_hook_id: Some(workflow_hook_id.clone()),
