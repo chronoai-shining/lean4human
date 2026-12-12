@@ -1112,6 +1112,64 @@ async fn session_purpose_authority_expiry_and_write_origin() {
     assert_eq!(headers["location"], "/en/account?auth=failed");
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn research_live_pushes_public_candidates_and_recovers_current_state() {
+    use crate::live::tests::frame;
+    use mongodb::bson::{doc, oid::ObjectId, Document};
+
+    let (env, db) = mongo_fixture().await;
+    let app = Application::new(defaults(), &env).await.unwrap();
+    let papers = db.collection::<Document>("papers");
+    let id = ObjectId::new();
+    papers
+        .insert_many([
+            doc! {"_id":id, "owner":"private", "status":"pending", "assignment":"secret"},
+            doc! {"owner":"other", "status":"withdrawn"},
+        ])
+        .await
+        .unwrap();
+    let proof = "L4H-20261207-120000-ABCD-Arithmetic";
+    db.collection::<Document>("proofProblems")
+        .insert_one(doc! {"problemId":proof, "stage":"ready", "title":"Test", "tags":[]})
+        .await
+        .unwrap();
+    let server = MockServer::start(router(app.clone()).await.unwrap()).await;
+    let path = "/api/v1/research/live";
+    let mut first = server.live(path).await;
+    let mut second = server.live(path).await;
+    let mut expected = json!({"type":"research", "papers":[{"id":id.to_hex(), "status":"pending"}],
+        "problems":[{"problemId":proof,"status":"unproved"}]});
+    assert_eq!(frame(&mut first).await, expected);
+    assert_eq!(frame(&mut second).await, expected);
+    first.close(None).await.unwrap();
+    papers
+        .update_one(doc! {"_id":id}, doc! {"$set":{"status":"adjudicating"}})
+        .await
+        .unwrap();
+    expected["papers"][0]["status"] = json!("adjudicating");
+    assert_eq!(frame(&mut second).await, expected);
+    papers
+        .update_one(doc! {"_id":id}, doc! {"$set":{"status":"withdrawn"}})
+        .await
+        .unwrap();
+    expected["papers"] = json!([]);
+    assert_eq!(frame(&mut second).await, expected);
+    let mut reconnect = server.live(path).await;
+    assert_eq!(frame(&mut reconnect).await, expected);
+    reconnect.close(None).await.unwrap();
+    // A malformed ID must not be forwarded or turn a read error into an empty list.
+    papers
+        .insert_one(doc! {"_id":"malformed", "status":"pending", "owner":"hidden"})
+        .await
+        .unwrap();
+    assert_eq!(frame(&mut second).await, json!({"type":"unavailable"}));
+    papers.delete_one(doc! {"_id":"malformed"}).await.unwrap();
+    assert_eq!(frame(&mut second).await, expected);
+    second.close(None).await.unwrap();
+    db.drop().await.unwrap();
+}
+
 struct MockServer {
     url: Url,
     task: tokio::task::JoinHandle<()>,

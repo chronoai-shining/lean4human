@@ -4,7 +4,10 @@ use axum::{
     extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade},
     response::Response,
 };
+use futures_util::TryStreamExt;
+use mongodb::bson::{doc, oid::ObjectId};
 use serde::Serialize;
+use serde_json::json;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
 use tokio::{sync::watch, time};
@@ -117,26 +120,147 @@ impl Feed {
         });
     }
 
-    // verus-boundary 8c5c78dd13175bea52ba7b2507d40e141c92978c8eeb483fd8de97d24405d8ac Register the Axum WebSocket upgrade with bounded frames and a watch receiver.
+    // verus-boundary df4ede660691d15420ba6e7aee3758077f95723ed3cf0eb812f6e0c24d4a4519 Subscribe to the latest watch frame before upgrading the socket.
     pub(crate) fn upgrade(
         &self,
         upgrade: WebSocketUpgrade,
         slots: &Arc<Semaphore>,
         interval: Duration,
     ) -> super::Result<Response> {
-        let permit = slots.clone().try_acquire_owned().map_err(|_| {
-            super::ApiError(axum::http::StatusCode::SERVICE_UNAVAILABLE, "live_capacity")
-        })?;
         let mut updates = self.0.subscribe();
         updates.mark_changed();
-        Ok(upgrade
-            .max_message_size(1024)
-            .max_frame_size(1024)
-            .on_upgrade(move |socket| async move {
-                let _permit = permit;
-                stream(socket, updates, interval).await;
-            }))
+        connect(upgrade, slots, move |socket| {
+            stream(socket, updates, interval)
+        })
     }
+}
+
+// verus-boundary 3f1233a6392a393143be9ae7b2e131acdc80d5445ec7d856f7623a36cecf7ac7 Hold the shared semaphore permit over the bounded Axum WebSocket upgrade and connection.
+fn connect<F, Fut>(
+    upgrade: WebSocketUpgrade,
+    slots: &Arc<Semaphore>,
+    serve: F,
+) -> super::Result<Response>
+where
+    F: FnOnce(WebSocket) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let permit = slots.clone().try_acquire_owned().map_err(|_| {
+        super::ApiError(axum::http::StatusCode::SERVICE_UNAVAILABLE, "live_capacity")
+    })?;
+    Ok(upgrade
+        .max_message_size(1024)
+        .max_frame_size(1024)
+        .on_upgrade(move |socket| async move {
+            let _permit = permit;
+            serve(socket).await;
+        }))
+}
+
+/// Only connected sockets keep this feed alive. The next reader takes over
+/// the producer lock if the current reader leaves.
+pub(super) struct Research {
+    feed: Feed,
+    driver: tokio::sync::Mutex<()>,
+}
+
+// verus-boundary e83660f23ef29238b30f11e0e4ae59cc2ffd597d0eda335dad8603606ab945d7 Attach an upgraded socket to the current watch channel and drive it while connected.
+pub(super) async fn research(
+    State(app): State<App>,
+    upgrade: WebSocketUpgrade,
+) -> super::Result<Response> {
+    let slots = app.live_slots.clone();
+    connect(upgrade, &slots, move |socket| async move {
+        let session = {
+            let mut current = app.research.lock().unwrap();
+            current.upgrade().unwrap_or_else(|| {
+                let session = Arc::new(Research {
+                    feed: Feed(watch::Sender::new(Publication::default())),
+                    driver: Default::default(),
+                });
+                *current = Arc::downgrade(&session);
+                session
+            })
+        };
+        let mut updates = session.feed.0.subscribe();
+        updates.mark_changed();
+        tokio::select! {
+            _ = stream(socket, updates, Duration::ZERO) => (),
+            _ = session.publish(&app) => (),
+        }
+    })
+}
+
+impl Research {
+    // verus-boundary a8a64dbe6048e4b435f43f3517a26e4e29336c5160ff356c8d96e23478fb25a5 Serialize timed database reads with a Tokio mutex and forward their result through publish_distinct.
+    async fn publish(&self, app: &App) {
+        let _driver = self.driver.lock().await;
+        let mut ticks = time::interval(Duration::from_secs(5));
+        ticks.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+        loop {
+            ticks.tick().await;
+            let frame = time::timeout(Duration::from_secs(10), research_snapshot(app)).await;
+            match frame {
+                Ok(Ok(snapshot)) => self.feed.publish_distinct(&snapshot),
+                _ => self.feed.publish_distinct(&json!({"type":"unavailable"})),
+            }
+        }
+    }
+}
+
+// verus-boundary 4ab299e088707bedbcc901d8c0cd1c9efff05b5de30e59119ef38b5e78256f25 Project public MongoDB identifiers in watcher order and encode a frame only within complete_research_page.
+async fn research_snapshot(app: &App) -> super::Result<serde_json::Value> {
+    #[derive(serde::Deserialize)]
+    struct Round {
+        _id: ObjectId,
+    }
+    #[derive(serde::Deserialize)]
+    struct Problem {
+        #[serde(rename = "problemId")]
+        id: String,
+    }
+    let unavailable = super::ApiError(
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        "research_unavailable",
+    );
+    let rounds = crate::papers::collection(app)
+        .await?
+        .clone_with_type::<Round>();
+    let mut papers = Vec::new();
+    for status in ["adjudicating", "pending"] {
+        let mut cursor = rounds
+            .find(doc! {"status":status})
+            .projection(doc! {"_id":1})
+            .sort(doc! {"_id":-1})
+            .limit(4097)
+            .max_time(Duration::from_secs(3))
+            .await?;
+        while let Some(row) = cursor.try_next().await? {
+            if !crate::runtime_policy::complete_research_page(papers.len() + 1) {
+                return Err(unavailable);
+            }
+            papers.push(json!({"id": row._id.to_hex(), "status":status}));
+        }
+    }
+    let mut filter = crate::problems::published_evidence();
+    filter.insert("publicEvidence.status", "unproved");
+    let problems: Vec<_> = app
+        .public_problems
+        .evidence_collection(&app.store)
+        .await
+        .map_err(|_| unavailable)?
+        .clone_with_type::<Problem>()
+        .find(filter)
+        .projection(doc! {"_id":0,"problemId":1})
+        .sort(doc! {"problemId":-1})
+        .collation(crate::problems::catalog_collation())
+        .limit(50)
+        .max_time(Duration::from_secs(3))
+        .await?
+        .map_ok(|row| json!({"problemId":row.id,"status":"unproved"}))
+        .try_collect()
+        .await?;
+    Ok(json!({"type":"research", "papers":papers,"problems":problems}))
 }
 
 // verus-boundary 6ae534a72cae56fb51eb8a8a6c8f0b3cacba148cf73498aae6c971e1a5b50d50 Exchange bounded WebSocket frames and drive the verified socket_step heartbeat transitions.
