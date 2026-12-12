@@ -70,6 +70,12 @@
   padding: 10px var(--ledger-pad, 16px) 12px;
   border-block: 1px solid var(--line);
 }
+.frontier-mosaic[data-variant='inline'] h3 {
+  margin: 0 0 8px;
+  color: var(--text-accent);
+  font-size: .875rem;
+  line-height: 1.4;
+}
 .frontier-mosaic[data-variant='inline'] .frontier-grid { flex-basis: 30rem; max-width: 44rem; }
 
 /* Hall: a framed frontier board above the honors totals. */
