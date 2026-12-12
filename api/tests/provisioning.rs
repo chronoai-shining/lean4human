@@ -93,6 +93,7 @@ pub(crate) struct Mock {
     graphql_calls: u32,
     input_puts: Vec<Vec<u8>>,
     input_gate: Option<Arc<Gate>>,
+    lose_input_response: bool,
     pub(crate) accept_allocated_name: bool,
     pub(crate) target_read_tokens: u32,
     pub(crate) publisher_gate: Option<Arc<Gate>>,
@@ -218,6 +219,12 @@ pub(crate) async fn mock_github(
             .map(|byte| format!("{byte:02x}"))
             .collect();
         mock.input_puts.push(bytes);
+        if mock.lose_input_response {
+            let lost = futures_util::stream::once(async {
+                Err::<String, _>(std::io::Error::other("mock PUT response interrupted"))
+            });
+            return (StatusCode::CREATED, Body::from_stream(lost)).into_response();
+        }
         if let Some(gate) = mock.input_gate.take() {
             drop(mock);
             gate.submitted.notify_one();
@@ -1239,6 +1246,40 @@ async fn problem_input_initialization_uses_one_generate_one_put_and_no_graphql()
         assert_eq!(payload["templateTree"], PINNED_TREE);
         assert_eq!(payload["title"], "Add zero");
         assert_eq!(payload["lean"], target_tests::LEAN);
+    }
+    fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn problem_input_lost_acknowledgement_preserves_original_write() {
+    let mut mock = Mock {
+        lose_input_response: true,
+        ..Mock::default()
+    };
+    mock.target.input_workflow = true;
+    mock.target.input_script = Some("66c2fc831190a2b9a3f2d9c2a3d010890d283fa1");
+    let fixture = Fixture::new(mock).await;
+    let first = fixture.service().start(fixture.id).await.unwrap();
+    assert!(first.error.is_some());
+    let before = fixture.saved().await;
+    let input = before.get_document("problemInput").unwrap();
+    assert!(!input.contains_key("commit"));
+    fixture.service().resume(fixture.id).await.unwrap();
+    let after = fixture.saved().await;
+    assert_eq!(after.get_document("problemInput").unwrap(), input);
+    assert!(!after
+        .get_document("repository")
+        .unwrap()
+        .contains_key("publicationCommitSha"));
+    {
+        let server = fixture.mock.lock().await;
+        assert_eq!(server.graphql_calls, 0);
+        assert_eq!(server.input_puts.len(), 1);
+        assert_eq!(
+            input.get_str("blob").unwrap(),
+            target::git_blob_oid(&server.input_puts[0])
+        );
     }
     fixture.finish(1).await;
 }
