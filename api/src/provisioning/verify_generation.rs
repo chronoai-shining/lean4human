@@ -285,7 +285,22 @@ mod tests {
 
     #[tokio::test]
     async fn generated_manuscript_requires_one_exact_run_chain_and_tree_via_rest() {
+        exercise_generation(false).await;
+    }
+
+    #[tokio::test]
+    async fn generated_title_correction_requires_the_previous_manuscript_and_keeps_lean() {
+        exercise_generation(true).await;
+    }
+
+    async fn exercise_generation(correction: bool) {
         let base = "1".repeat(40);
+        let previous = "6".repeat(40);
+        let root = if correction {
+            "7".repeat(40)
+        } else {
+            base.clone()
+        };
         let input = "2".repeat(40);
         let source = "3".repeat(40);
         let head = "4".repeat(40);
@@ -300,9 +315,9 @@ mod tests {
             installation_id: "20".to_owned(),
             url: "https://github.com/lean4human/example".to_owned(),
             default_branch: "main".to_owned(),
-            initial_commit_sha: base.clone(),
+            initial_commit_sha: root.clone(),
             initial_tree_sha: "a".repeat(40),
-            publication_commit_sha: None,
+            publication_commit_sha: correction.then_some(previous.clone()),
         };
         let run = PublisherRun {
             id: 7,
@@ -311,13 +326,23 @@ mod tests {
             head: &input,
             event: "push",
         };
-        let frozen: Frozen = serde_json::from_value(json!({
+        let mut frozen: Frozen = serde_json::from_value(json!({
             "title":"Example","statement":"True","source":"Example","assumptions":"",
             "leanStatement":"def question : Prop := True\n",
             "targetRegistration":{"registration":{"kind":"open-question","authors":["A"],
                 "locator":"p1","priorCredit":"A"},"reading":{}}
         }))
         .unwrap();
+        if correction {
+            frozen.title = "Updated title".to_owned();
+            frozen.manuscript = Some(
+                serde_json::from_value(json!({
+                    "previousRevision":previous, "chineseAssumptions":null,
+                    "showChineseTitle":false, "showRegistrationKind":false, "showValues":false
+                }))
+                .unwrap(),
+            );
+        }
         let blob = git_blob_oid(
             &encode(&repo.full_name, &base, &verified.initial_tree_sha, &frozen).unwrap(),
         );
@@ -339,10 +364,10 @@ mod tests {
         });
         let mut routes = HashMap::new();
         for (path, revision, bytes) in [
-            (MANUSCRIPT, &base, guide.to_vec()),
-            (REGISTRY, &base, initial.to_string().into_bytes()),
-            (ANSWERS[0], &base, answers.as_bytes().to_vec()),
-            (ANSWERS[1], &base, answers.as_bytes().to_vec()),
+            (MANUSCRIPT, &root, guide.to_vec()),
+            (REGISTRY, &root, initial.to_string().into_bytes()),
+            (ANSWERS[0], &root, answers.as_bytes().to_vec()),
+            (ANSWERS[1], &root, answers.as_bytes().to_vec()),
             (REGISTRY, &head, registry.to_string().into_bytes()),
         ] {
             routes.insert(format!("contents/{path}?ref={revision}"),
@@ -389,6 +414,9 @@ mod tests {
             json!([{"filename":PATH,"status":"added","sha":blob}]),
         );
         push["author"] = json!({"type":"Bot","login":"lean4human[bot]","id":363727369});
+        if correction {
+            push["files"][0]["status"] = json!("modified");
+        }
         let push_path = format!("commits/{input}");
         routes.insert(push_path.clone(), push);
         let mut files = Vec::new();
@@ -397,6 +425,11 @@ mod tests {
         }
         for path in [TARGET_LEAN, PUBLICATION_LEAN, PUBLICATION_README] {
             files.push(json!({"filename":path,"status":"added"}));
+        }
+        if correction {
+            files = [MANUSCRIPT, PUBLICATION_README]
+                .map(|path| json!({"filename":path,"status":"modified"}))
+                .to_vec();
         }
         let source_path = format!("commits/{source}");
         routes.insert(
@@ -472,6 +505,17 @@ mod tests {
         };
         assert_eq!(verify().await.unwrap(), source);
         assert_eq!(requests.lock().unwrap().len(), 11);
+        if correction {
+            let mut stale = verified.clone();
+            stale.publication_commit_sha = Some(root);
+            let reader = ReadSession::new(&github, "token".into(), ReadScope::Generate);
+            assert!(
+                verify_generation(&reader, &repo, &stale, &frozen, &base, &blob, &run)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(requests.lock().unwrap().len(), 11);
+        }
         let review = crate::publishing::SourceReview {
             reviewer_subject: "reviewer".to_owned(),
             submission_digest: String::new(),
