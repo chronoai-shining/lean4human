@@ -36,6 +36,10 @@
 5. [网站验收](../api/src/provisioning/verify_generation.rs)核对已签名的 App 输入和 Actions 原稿及登记、唯一父链、同仓 main 推送、同次成功的生成任务和步骤、输出路径及字节、登记中的原稿提交和摘要。签名 webhook 仅触发回查。只有核验成功才以版本条件保存原稿和运行凭据。来源审核、维护 PR 与正式准入仍独立执行。
 6. 题号和输入意图写入 MongoDB。授权失败尚未写入时可恢复，已发送但响应不明时保留原记录，按原提交、输入摘要和运行尝试回查。生成中断可在原运行重放，已签输出前缀逐文件一致才续写。缺证、失败或冲突不得改写已确认版本。
 
+## 准备推送与正式检查
+
+[Mathesis 676bb69](https://github.com/the-omega-institute/mathesis/commit/676bb69f43c79d642fdce8ac64d6c82ec9d3ef67) 的准备判断只接受官方模板在两个指定组织生成的非 fork 题仓。仅在 main 普通推送中由指定 App 发送和签名，父提交唯一、文件清单只有 `problem.json`、登记未变且仍为空或准备中的匹配校正时，才按准备推送处理。其余情况保留完整证明作业。此判断不产生准入或证明回执。旧题仍按各自检查器版本和工作流摘要核验。
+
 ## 固定输入与证据
 
 1. 新模板登记使用 `mathesis.paper-targets.v1`。仓名为 `the-omega-institute/lean4human-prover-template`，分支为 `main`，`targets` 是空对象，无 `primary`，`auto_merge` 为假。检查器 `harness_revision`、更新能力 `allow_solution_updates`、Lean 工具链与 Mathlib 提交见样本的 `registry`。禁止额外顶层字段。当前版本不在环境中预写 `libraries`。
