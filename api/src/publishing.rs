@@ -19,8 +19,7 @@ pub(crate) mod paper_review;
 mod source_correction;
 
 pub(crate) use source_correction::{
-    confirm_generated_correction, correction_input, idle as source_correction_idle,
-    CONFLICT as SOURCE_CORRECTION_CONFLICT,
+    idle as source_correction_idle, CONFLICT as SOURCE_CORRECTION_CONFLICT,
 };
 
 const PAGE_SIZE: usize = 20;
@@ -2441,29 +2440,12 @@ async fn resume_same_review(
     Ok(provision(a, id, row).await?)
 }
 
-// verus-boundary 4f77e9d766917c2c004522474ae416cd9b3c2a100d41bb1622fe2212ba6d2f0d Authorizes explicit publication recovery, including lost generation events, against the current MongoDB record.
+// verus-boundary 4b60b1c4884d512fbf5508593b0e906fe3f06078bf4af5a51ac65d568f6dcbab Authorizes recovery and routes the persisted stage through the verified recovery decision.
 async fn recover(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> Result<Response> {
     auth::publisher(&a, &h, Method::POST, &permissions::PUBLISH_PROBLEMS).await?;
     let id = parse_id(&id)?;
     let row = load(&a, id).await?;
     ensure_not_deleted(&row)?;
-    if let Ok(input) = row.get_document("problemInput") {
-        return match a
-            .problem_provisioner
-            .recover_problem_input(&a, id, input)
-            .await
-        {
-            Ok(true) => Ok(view(load(&a, id).await?)?.into_response()),
-            Ok(false) => Ok((StatusCode::ACCEPTED, view(row)?).into_response()),
-            Err(error) => Ok((
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({
-                    "error":"provisioning_unavailable","provider":error
-                })),
-            )
-                .into_response()),
-        };
-    }
     if source_correction::pending(&row) {
         return source_correction::recover(&a, id).await;
     }
