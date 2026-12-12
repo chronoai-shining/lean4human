@@ -42,7 +42,7 @@
   "pillarNodes": "First proofs on nodes",
   "pillarPapers": "Charted works",
   "pillarNodesNote": "From number theory to quantum information, each proposition credits the first proof or disproof to pass the Lean kernel and merge. Rankings come from the scheduled snapshot.",
-  "pillarPapersNote": "After blind review, each live round records new propositions, links to existing claims, external theorems and derivations. Charting credit is separate from first solutions.",
+  "pillarPapersNote": "After blind review, each live round records new propositions, links to existing claims, external links and derivations. Charting credit is separate from first solutions.",
   "papersTitle": "Recently verified paper charts",
   "papersIntro": "The newest public rounds and the knowledge edges they verified, read live from the papers page rather than from the leaderboard snapshot.",
   "papersOpenRound": "Open this round’s inventory",

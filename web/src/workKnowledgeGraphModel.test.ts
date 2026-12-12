@@ -31,8 +31,8 @@ test('edge counts total the four kinds and list the nonzero kinds largest first'
 
 test('the edge summary names each kind with its count in both languages', () => {
   const counts = { create: 0, local: 0, external: 10, derived: 4 }
-  assert.equal(edgeSummaryText(counts, 'zh', zh), '核定 14 条知识关系：10 条外部定理锚定 · 4 条主从推导边')
-  assert.equal(edgeSummaryText(counts, 'en', en), '14 verified knowledge edges: 10 external theorem anchors · 4 derivation edges')
+  assert.equal(edgeSummaryText(counts, 'zh', zh), '核定 14 条知识关系：10 条外部关联 · 4 条主从推导边')
+  assert.equal(edgeSummaryText(counts, 'en', en), '14 verified knowledge edges: 10 external links · 4 derivation edges')
   assert.equal(edgeSummaryText({ create: 1, local: 0, external: 0, derived: 0 }, 'en', en), '1 verified knowledge edge: 1 new open node')
   assert.equal(edgeSummaryText({ create: 0, local: 0, external: 0, derived: 0 }, 'zh', zh), zh.edgeNone)
 })
@@ -83,6 +83,31 @@ test('a round contributes only executed, decided items in inventory order', () =
     ['E', 'derived', 5, undefined, false],
   ])
   assert.deepEqual(itemsFromPaper(points), [])
+})
+
+test('work and round graphs distinguish citations, old source links and named declarations without changing targets', () => {
+  const lean = 'https://github.com/leanprover-community/mathlib4/blob/900ec6ff98a3e6cd0511f378495b8fc8023bd06c/Archive/ZagierTwoSquares.lean#L136-L148'
+  const paper = 'https://arxiv.org/pdf/2104.09406v1#page=2'
+  const edges = [
+    edge('A', 'external', { target: lean, externalEvidence: 'lean', leanDeclaration: 'Fermat.sum_two_squares' }),
+    edge('B', 'external', { target: lean, externalEvidence: 'legacy-lean' }),
+    edge('C', 'external', { target: paper, externalEvidence: 'reference' }),
+    edge('D', 'external', { target: paper }),
+  ]
+  const points = edges.map(({ locator, form, ...link }) => ({
+    locator, form, statement: 's', quote: 'q', disposition: { ...link, reason: 'r', searchEvidence: 'e' },
+  }))
+  const results = edges.map(({ locator, kind, target }) => ({ locator, kind, target }))
+  for (const items of [itemsFromTopology(edges), itemsFromPaper(points, results.toReversed())]) {
+    assert.deepEqual(items.map(item => item.source), [
+      { type: 'lean', declaration: 'Fermat.sum_two_squares' }, { type: 'legacy-lean' },
+      { type: 'reference' }, { type: 'unknown' },
+    ])
+    assert.deepEqual(items.map(item => graphAction(item, false)), edges.map(({ target }) => ({ type: 'external', url: target })))
+  }
+  const [mismatch] = itemsFromPaper(points, [{ locator: 'A', kind: 'external', target: paper }])
+  assert.deepEqual(mismatch.source, { type: 'unknown' })
+  assert.deepEqual(graphAction(mismatch, false), { type: 'external', url: paper })
 })
 
 test('catalog problems that cite a work become linked site nodes', () => {

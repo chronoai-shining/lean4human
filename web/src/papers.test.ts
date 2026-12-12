@@ -40,7 +40,7 @@ test('round observation revalidates only changed details and distinguishes missi
 })
 import { countedPaperList, paperWorkDetail, paperWorks, activityList, activityReport, commentList, paperComment, paperDetail, paperList, paperRequest, personalPaperList, versionList, hasPublicProblem, ownerActions, paperHistoryDays, paperProgress, paperStages, roundProblemItems, type Paper, type PlanResult } from './papers.ts'
 // The knowledge-graph model has no entry of its own in the npm test list; it runs with this file.
-import { publicRevision, unresolvedPoints } from './papers.ts'
+import { externalSource, publicRevision, unresolvedPoints } from './papers.ts'
 
 const paper: Paper = {
   id: 'frozen-round', title: 'An example', status: 'changes-requested', pointCount: 1, isOwner: true,
@@ -309,7 +309,7 @@ test('knowledge-graph fields decode when present and older replicas without them
   const enriched = { ...work, edgeCounts, latestRoundId: 'round', contributor: 'abc12345def6789090ef', addressedCommentCount: 0 }
   assert.deepEqual(paperWorks.parse({ total: 1, works: [enriched], nextCursor: null }).works[0], enriched)
   const topology = { roundId: 'round', status: 'completed', contributor: 'abc12345def6789090ef', addressedCommentCount: 2, edges: [
-    { locator: 'Thm 1', form: 'proved-in-source', kind: 'external', target: 'https://mathlib.example/thm1' },
+    { locator: 'Thm 1', form: 'proved-in-source', kind: 'external', target: 'https://mathlib.example/thm1', externalEvidence: 'lean', leanDeclaration: 'Nat.foo' },
     { locator: 'Cor 1', form: 'proved-in-source', kind: 'derived', target: 'Thm 1' },
     { locator: 'Thm 2', form: 'conjecture', kind: 'local', problemId: 'L4H-A', problemTitle: 'T', problemStatus: 'proved' },
   ] }
@@ -319,6 +319,17 @@ test('knowledge-graph fields decode when present and older replicas without them
   for (const edge of [{ ...topology.edges[0], kind: 'uncertain' }, { ...topology.edges[2], problemStatus: 'settled' }, { ...topology.edges[0], form: 'lemma' }]) {
     assert.equal(paperWorkDetail.safeParse({ ...detail, topology: { ...topology, edges: [edge] } }).success, false)
   }
+})
+
+test('paper links require matching evidence before labelling a named Lean declaration', () => {
+  const link = { kind: 'external', reason: 'r', searchEvidence: 'e', target: 'https://example.org/target' }
+  const point = { form: 'other', locator: 'I', quote: 'q', statement: 's' }
+  const read = (fields: object) => paperDetail.parse({ ...paper, points: [{ ...point, disposition: { ...link, ...fields } }] }).points[0].disposition
+  assert.deepEqual(externalSource(read({ externalEvidence: 'lean', leanDeclaration: 'Nat.foo' })), { type: 'lean', declaration: 'Nat.foo' })
+  assert.deepEqual(externalSource(read({ externalEvidence: 'legacy-lean' })), { type: 'legacy-lean' })
+  assert.deepEqual(externalSource(read({ externalEvidence: 'reference', leanDeclaration: 'Nat.foo' })), { type: 'reference' })
+  assert.deepEqual(externalSource(read({ leanDeclaration: 'Nat.foo' })), { type: 'unknown' })
+  assert.deepEqual(externalSource(read({ externalEvidence: 'lean' })), { type: 'unknown' })
 })
 
 test('a public revision follows the first version of this edition, including a newer review', () => {

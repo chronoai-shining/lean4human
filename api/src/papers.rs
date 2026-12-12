@@ -134,9 +134,15 @@ struct Disposition {
     /// Describe what you found in the surrounding prose, including searches with no matches.
     #[schema(examples("This search returned no matches in mathlib4 at review time. https://github.com/search?q=repo%3Aleanprover-community%2Fmathlib4%20grid_4d_partition&type=code"))]
     search_evidence: String,
-    /// A public problem ID, fixed external URL, or parent locator as chosen by kind.
+    /// A public problem ID, parent locator, or (external only) a GitHub source permalink
+    /// https://github.com/OWNER/REPO/blob/COMMIT/PATH.lean#Lstart[-Lend] at a full lowercase SHA.
+    /// Bibliographic references belong in searchEvidence. Compare hypotheses and coverage in reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     target: Option<String>,
+    /// Required only for external, both on submission and independent review.
+    /// Fully qualified Lean declaration read at target, for example Nat.add_zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lean_declaration: Option<String>,
     /// Publication material for this new target. The reviewed point form is inherited
     /// when absent from tags. A different primary form is rejected at submission.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -160,9 +166,82 @@ fn source_url(raw: &str) -> Result<url::Url> {
     }
     Ok(u)
 }
+// Decode the original permalink without accepting a path normalized by the URL parser.
+// verus-boundary 2e58febf839c2555c0ba68a7d758f6d0f3e07bb2f58820f6b32caed3a4e36249 Parses a canonical GitHub blob URL with url::Url and repository identifier_field and decodes its line fragment for workflow::external_evidence.
+fn lean_lines(target: &str) -> Option<(u32, u32)> {
+    use crate::repository_policy::{identifier_field, IdentifierField};
+    let url = source_url(target).ok()?;
+    if url.as_str() != target || url.query().is_some() || !target.starts_with("https://github.com/")
+    {
+        return None;
+    }
+    let mut path = url.path_segments()?;
+    for _ in 0..2 {
+        let component = path.next()?;
+        if component.is_empty()
+            || !identifier_field(component.as_bytes(), IdentifierField::Component)
+        {
+            return None;
+        }
+    }
+    if path.next()? != "blob" {
+        return None;
+    }
+    let commit = path.next()?;
+    if commit.len() != 40 || !identifier_field(commit.as_bytes(), IdentifierField::LowerHex) {
+        return None;
+    }
+    let stem = path.next_back()?.strip_suffix(".lean")?;
+    if path
+        .chain([stem])
+        .any(|part| part.is_empty() || part.to_ascii_lowercase().contains("%2f"))
+    {
+        return None;
+    }
+    let line = |s: &str| {
+        let number = s.strip_prefix('L')?;
+        let value = number.parse::<u32>().ok()?;
+        (value.to_string() == number).then_some(value)
+    };
+    let fragment = url.fragment()?;
+    let (first, last) = fragment.split_once('-').unwrap_or((fragment, fragment));
+    Some((line(first)?, line(last)?))
+}
+
+// verus-boundary 547eb6ad0096854441309c841cfcb60511e444904ed71e2a181a0bedb207fc57 Decodes the Unicode name components and passes the permalink and name facts to workflow::external_evidence.
+fn external_evidence(target: &str, declaration: Option<&str>) -> workflow::ExternalEvidence {
+    let lines = lean_lines(target);
+    let (first, last) = lines.unwrap_or_default();
+    let named = declaration.is_some_and(|name| {
+        checked_text(name, 512)
+            && name.split('.').all(|part| {
+                let mut chars = part.chars();
+                chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
+                    && chars.all(|c| c.is_alphanumeric() || matches!(c, '_' | '\'' | '₀'..='₉'))
+            })
+    });
+    workflow::external_evidence(lines.is_some(), first, last, named)
+}
+
+// verus-boundary 5d74a8b9179fd3dac209cb8b6b54c35c4226015c54fb7af0aff598bae3f066ac Maps the verified external evidence classification to response JSON without modifying the stored disposition.
+fn describe_external(data: &mut Value) {
+    if data["kind"] != "external" {
+        return;
+    }
+    let evidence = external_evidence(
+        data["target"].as_str().unwrap_or_default(),
+        data["leanDeclaration"].as_str(),
+    );
+    data["externalEvidence"] = json!(match evidence {
+        workflow::ExternalEvidence::Lean => "lean",
+        workflow::ExternalEvidence::LegacyLean => "legacy-lean",
+        workflow::ExternalEvidence::Reference => "reference",
+    });
+}
+
 impl Disposition {
     // A derived target is a displayed parent locator. Local IDs and external URLs have their own parsers.
-    // verus-boundary e3a54adef82d54af818fb5dce0fc800236da43ce0c9b751f2aafedb842a10ee4 Decodes the disposal kind and routes the displayed locator and localized reading fields to their display validators.
+    // verus-boundary aceb0cca52e1ad060f89be0fffe7851cf3b1341660665c81d0c58ad04fb7aa1d Decodes the disposal kind and routes the displayed locator and localized reading fields to their display validators.
     fn check_display(&self, prefix: &str) -> std::result::Result<(), JsonError> {
         let Self {
             kind,
@@ -170,6 +249,7 @@ impl Disposition {
             proposal,
             reason: _,
             search_evidence: _,
+            lean_declaration: _,
             publication: _,
         } = self;
         if let Some(proposal) = proposal {
@@ -181,12 +261,18 @@ impl Disposition {
         Ok(())
     }
 
-    // verus-boundary 01ed07542c6a57ad9136d12cced6eb393cc6f652f0472ceaddb2c650612d3a2a Decodes the chosen disposition, validates its target with the relevant parser and applies the disposition contract.
+    // verus-boundary 04d6274966bb53048a4512d858ea41257c9381703acfa3b6cfcdd29f6b3581b2 Decodes the chosen disposition, validates its target with the relevant parser and applies the disposition contract.
     fn validate(&self) -> Result<()> {
         let target = self.target.as_deref();
         let (required, valid_target) = match self.kind {
             DispositionKind::Local => (true, target.map(problem_ids::valid)),
-            DispositionKind::External => (true, target.map(|t| source_url(t).is_ok())),
+            DispositionKind::External => (
+                true,
+                target.map(|t| {
+                    external_evidence(t, self.lean_declaration.as_deref())
+                        == workflow::ExternalEvidence::Lean
+                }),
+            ),
             DispositionKind::Derived => (true, target.map(|t| checked_text(t, 512))),
             DispositionKind::Create | DispositionKind::Uncertain => (false, target.map(|_| false)),
         };
@@ -196,7 +282,7 @@ impl Disposition {
             required,
             valid_target,
         );
-        if valid {
+        if valid && (self.kind == DispositionKind::External || self.lean_declaration.is_none()) {
             Ok(())
         } else {
             Err(BAD)
@@ -599,7 +685,7 @@ fn view(row: &Document) -> Result<Value> {
     inventory_view(row, MaterialUse::Review)
 }
 
-// verus-boundary 0e832aad33bfefede15ca6d089d7f2ba408b875e7d52065b73a6542e7e9b2520 Projects frozen inventory rows and asks the reviewer material builder to validate the publication form on new intake.
+// verus-boundary 63d80dfcd90977e9e7a1415c4245378c0c387d49c582380db680f700a675a73d Projects frozen inventory rows and asks the reviewer material builder to validate the publication form on new intake.
 fn inventory_view(row: &Document, purpose: MaterialUse) -> Result<Value> {
     let mut data = summary(row)?;
     data["contentLicense"] = json!(workflow::confirmed_content_license(
@@ -613,6 +699,11 @@ fn inventory_view(row: &Document, purpose: MaterialUse) -> Result<Value> {
             .iter_mut()
             .zip(row.get_array("points").map_err(|_| DATA)?)
         {
+            if matches!(purpose, MaterialUse::Read) {
+                if let Some(disposition) = point.get_mut("disposition") {
+                    describe_external(disposition);
+                }
+            }
             if point["disposition"]["kind"] == "create" {
                 let material = publishing::paper_review::material(
                     row,
@@ -1223,7 +1314,7 @@ impl PaperReport {
     }
 }
 
-// verus-boundary bd214c83e68b548392c70406151e64ddfd62abb7d01567024a9f18a251359490 Decodes a stored inventory and submitted review, checks review_source, disposition and point_support, and validates the attestation against its referenced source.
+// verus-boundary aa252e8acc7068e0de13bfe2c32fbe7fad984bd5405d94d19f9cfefc98c1042c Decodes a stored inventory and submitted review, checks review_source, disposition and point_support, and validates the attestation against its referenced source.
 fn approves(
     findings_v1: bool,
     report: &PaperReport,
@@ -1265,7 +1356,8 @@ fn approves(
             check.faithful,
             saved.kind != DispositionKind::Uncertain,
             saved.kind == check.disposition.kind,
-            saved.target == check.disposition.target,
+            saved.target == check.disposition.target
+                && saved.lean_declaration == check.disposition.lean_declaration,
         );
         if check.faithful
             && saved.kind == DispositionKind::Create
