@@ -8,9 +8,11 @@ pub(super) use verification::generated_review_actor;
 
 const PATH: &str = "problem.json";
 const GENERATOR: &str = ".github/problem-input.cjs";
+const DECLARATION: &str = ".github/problem-input.json";
+const SCHEMA: &str = "lean4human.problem.v1";
 
-// The fixed generator and workflow form a release pair. Unknown pairs must
-// never fall back to writing the legacy layout on top of the new template.
+// The verified initial tree pins the generator and workflow for this topic.
+// The protected declaration selects the wire format across template revisions.
 // verus-boundary 1c7c1d3bcb7bac53a0f51a1e65386e95dca4894e7e686e23013d7589bba5e308 Loads the pinned recursive GitHub tree and passes it to the template policy.
 pub(in crate::provisioning) async fn supported(
     reader: &ReadSession<'_>,
@@ -20,15 +22,17 @@ pub(in crate::provisioning) async fn supported(
     supports_input(&git_tree(reader, repo, &verified.initial_tree_sha).await?)
 }
 
-// verus-boundary 051406a694b49e8e9815a867efbd6346db8a001132b947b81fcf238a5a22df61 Extracts the two workflow blob identities from GitHub for problem_input_template.
+// verus-boundary 6a7f8a7a28348eff59e6a2ecc3a55405a4b7e190ca4b4ce4f0da91569dc7a42e Reads the three protected entries in the verified Git tree and matches the canonical declaration for problem_input_template.
 pub(in crate::provisioning) fn supports_input(tree: &GitTree) -> Result<bool, Failure> {
     let workflow = tree.regular_blob_oid(PROBLEM_INPUT_WORKFLOW)?;
     let script = tree.regular_blob_oid(GENERATOR)?;
+    let declaration = tree.regular_blob_oid(DECLARATION)?;
+    let expected = git_blob_oid(format!("{{\"schema\":\"{SCHEMA}\"}}\n").as_bytes());
     crate::repository_policy::problem_input_template(
         workflow.is_some(),
         script.is_some(),
-        workflow == Some("02a639830bb28ca01c6463b923ff718cc74f2454")
-            && script == Some("66c2fc831190a2b9a3f2d9c2a3d010890d283fa1"),
+        declaration.is_some(),
+        declaration == Some(expected.as_str()),
     )
     .ok_or_else(|| FailureCode::TemplateUnavailable.into())
 }
@@ -273,7 +277,7 @@ impl ProblemProvisioner {
 
 // Serialize the public inputs explicitly. Frozen also carries the private
 // account that requested a replacement and cannot be sent to a public repo.
-// verus-boundary 806f1424d0c3f7083f263f42e2c5da187397b992187062a967fb242f6b277685 Serializes public manuscript and registration fields into the versioned input document.
+// verus-boundary 7ab7eec2547e575de06209d61bfc4e5635f33b961271307da8ef8886af070f7c Serializes public manuscript and registration fields into the versioned input document.
 pub(in crate::provisioning) fn encode(
     repository: &str,
     base: &str,
@@ -292,7 +296,7 @@ pub(in crate::provisioning) fn encode(
         })
     });
     let mut bytes = serde_json::to_vec(&json!({
-        "schema": "lean4human.problem.v1",
+        "schema": SCHEMA,
         "repository": repository,
         "base": base,
         "templateTree": template_tree,
@@ -327,7 +331,17 @@ mod tests {
         assert_eq!(value["lean"], frozen.lean_statement);
         assert_eq!(value["repository"], "org/topic");
         assert_eq!(value["base"], "a".repeat(40));
-        assert_eq!(value["schema"], "lean4human.problem.v1");
+        let contract: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/mathesis/template-contract.json"
+        ))
+        .unwrap();
+        let schema = &contract["problemInput"]["schema"];
+        assert_eq!(value["schema"], *schema);
+        let declaration = format!("{}\n", json!({"schema": schema}));
+        assert_eq!(
+            contract["problemInput"]["declarationBlob"],
+            git_blob_oid(declaration.as_bytes())
+        );
         assert!(value["registration"].is_null());
         assert!(!String::from_utf8_lossy(&bytes).contains("private-user"));
         frozen.target_replacement = None;

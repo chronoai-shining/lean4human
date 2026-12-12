@@ -8,6 +8,7 @@ const contracts = new Map([
     'spec/template-contract.zh.md', 'api/tests/fixtures/mathesis/template-contract.json'
   ] }],
   [template, { branch: 'main', paths: [
+    '.github/workflows/problem-input.yml', '.github/problem-input.cjs', '.github/problem-input.json',
     '.github/workflows/layer-lean4human-contract.yml', 'lean/targets.json', '.github/workflows/paper-proof.yml',
     '.github/workflows/paper-publish.yml', '.chrono-harness/template-answers.yml',
     'lean/engineering/.chrono-harness/template-answers.yml'
@@ -36,7 +37,9 @@ module.exports = async function guard(github, context, authorization) {
         ...repo, state: 'open', base: contract.branch, head: run.head_repository.owner.login + ':' + run.head_branch
       })
     : [(await github.rest.pulls.get({ ...repo, pull_number: Number(requested) })).data]
-  const matches = candidates.filter(pr => pr.state === 'open' && pr.base.ref === contract.branch &&
+  const manualHotfix = pr => !run && slug === site && pr.base.ref === 'main' &&
+    pr.head.repo?.full_name === site && pr.head.ref?.startsWith('hotfix/')
+  const matches = candidates.filter(pr => pr.state === 'open' && (pr.base.ref === contract.branch || manualHotfix(pr)) &&
     (run ? pr.head.sha === run.head_sha && pr.head.repo?.id === run.head_repository.id : pr.number === Number(requested)))
   if (matches.length !== 1) throw Error('Expected one open PR with the requested head')
   const { base, head, number } = matches[0]

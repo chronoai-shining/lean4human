@@ -1188,7 +1188,8 @@ async fn problem_input_initialization_uses_one_generate_one_put_and_no_graphql()
         ..Mock::default()
     };
     mock.target.input_workflow = true;
-    mock.target.input_script = Some("66c2fc831190a2b9a3f2d9c2a3d010890d283fa1");
+    mock.target.input_declaration = Some("2345c254469db3a5cd6b957988b83a80a0df1bb0");
+    mock.target.input_script = Some(OTHER_TREE);
     let fixture = Fixture::new(mock).await;
     let id = fixture.id;
     let service = fixture.service();
@@ -1262,6 +1263,7 @@ async fn problem_input_permission_failure_before_put_allows_recovery() {
         ..Mock::default()
     };
     mock.target.input_workflow = true;
+    mock.target.input_declaration = Some("2345c254469db3a5cd6b957988b83a80a0df1bb0");
     mock.target.input_script = Some("66c2fc831190a2b9a3f2d9c2a3d010890d283fa1");
     let fixture = Fixture::new(mock).await;
     let first = fixture.service().start(fixture.id).await.unwrap();
@@ -1293,6 +1295,7 @@ async fn problem_input_lost_acknowledgement_preserves_original_write() {
         ..Mock::default()
     };
     mock.target.input_workflow = true;
+    mock.target.input_declaration = Some("2345c254469db3a5cd6b957988b83a80a0df1bb0");
     mock.target.input_script = Some("66c2fc831190a2b9a3f2d9c2a3d010890d283fa1");
     let fixture = Fixture::new(mock).await;
     let first = fixture.service().start(fixture.id).await.unwrap();
@@ -1322,9 +1325,17 @@ async fn problem_input_lost_acknowledgement_preserves_original_write() {
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn problem_input_rejects_partial_or_unrecognized_generator_before_content_writes() {
-    for script in [None, Some(OTHER_TREE)] {
+    let current = Some("2345c254469db3a5cd6b957988b83a80a0df1bb0");
+    let script = Some("66c2fc831190a2b9a3f2d9c2a3d010890d283fa1");
+    for (workflow, script, declaration) in [
+        (true, None, current),
+        (false, None, current),
+        (true, script, None),
+        (true, script, Some(OTHER_TREE)),
+    ] {
         let mut mock = Mock::default();
-        mock.target.input_workflow = true;
+        mock.target.input_workflow = workflow;
+        mock.target.input_declaration = declaration;
         mock.target.input_script = script;
         let fixture = Fixture::new(mock).await;
         let result = fixture.service().start(fixture.id).await.unwrap();

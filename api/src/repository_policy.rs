@@ -333,18 +333,19 @@ pub(crate) fn requires_input_author(id: u64, actions_login: bool, generated_mess
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
-    (result == Some(true)) == (workflow && script && exact_pair),
-    (result == Some(false)) == (!workflow && !script),
-    result.is_none() == ((workflow || script) && !(workflow && script && exact_pair)),
+    (result == Some(true)) == (workflow && script && declared && supported),
+    (result == Some(false)) == (!workflow && !script && !declared),
+    result.is_none() == ((workflow || script || declared) && !(workflow && script && declared && supported)),
 ))]
 pub(crate) fn problem_input_template(
     workflow: bool,
     script: bool,
-    exact_pair: bool,
+    declared: bool,
+    supported: bool,
 ) -> Option<bool> {
-    if !workflow && !script {
+    if !workflow && !script && !declared {
         Some(false)
-    } else if workflow && script && exact_pair {
+    } else if workflow && script && declared && supported {
         Some(true)
     } else {
         None
