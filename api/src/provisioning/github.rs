@@ -2009,12 +2009,28 @@ impl Session<'_> {
         Ok(())
     }
 
+    // verus-boundary 242ce19f78e330e50025400ea89c40fa3dcbda90fc40ec7c97bc2c0c04aea04d Obtains the repository-scoped contents write grant before claiming the pending input.
+    pub(super) async fn problem_input_token(
+        &self,
+        repository: &Repository,
+    ) -> Result<String, Failure> {
+        self.reader
+            .github
+            .repository_token(
+                &self.installation_id,
+                repository.id,
+                json!({"contents":"write"}),
+            )
+            .await
+    }
+
     // GitHub Contents can compare the old blob but cannot guard the branch head.
     // Check the returned parent before handing the commit to the publication worker.
-    // verus-boundary 53676d9cb397a922f29ca00d7cc0d9b32adf6fd755e951d2ed2840f3cb7aba96 Sends one GitHub Contents PUT and applies problem_input_status and problem_input_confirmed to the response.
+    // verus-boundary 17d5d5c44905e6c79fa02d4eb33a7034b025eaeed66322a9ab4d7e3bf927fd05 Sends one GitHub Contents PUT and applies problem_input_status and problem_input_confirmed to the response.
     pub(super) async fn put_problem_input(
         &self,
         repository: &Repository,
+        token: &str,
         bytes: &[u8],
         previous_blob: Option<&str>,
         expected_head: &str,
@@ -2035,13 +2051,6 @@ impl Session<'_> {
         let status = crate::repository_policy::problem_input_status(previous_blob.is_some());
         let status = StatusCode::from_u16(status).expect("GitHub Contents response status");
         let github = self.reader.github;
-        let token = github
-            .repository_token(
-                &self.installation_id,
-                repository.id,
-                json!({"contents":"write"}),
-            )
-            .await?;
         let error = FailureCode::TargetInitializationUnconfirmed;
         let response: Value = read(
             github
@@ -3066,12 +3075,13 @@ mod proof_merge_rules_tests {
         };
         for (old, head) in [(None, "bad"), (Some("bad"), parent.as_str())] {
             assert!(session
-                .put_problem_input(&repository, input, old, head)
+                .put_problem_input(&repository, "unused", input, old, head)
                 .await
                 .is_err());
         }
         assert!(requests.lock().unwrap().is_empty());
-        let put = |old| session.put_problem_input(&repository, input, old, &parent);
+        let token = session.problem_input_token(&repository).await.unwrap();
+        let put = |old| session.put_problem_input(&repository, &token, input, old, &parent);
         assert_eq!(put(None).await.unwrap(), created);
         *reply.lock().unwrap() = (StatusCode::OK, receipt.clone());
         assert_eq!(put(Some(&previous)).await.unwrap(), created);
