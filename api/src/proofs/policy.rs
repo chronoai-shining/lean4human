@@ -1057,54 +1057,6 @@ pub fn upgrade_paths(count: usize, expected: usize, entries_match: bool) -> bool
     count == expected && entries_match
 }
 
-/// Lean4Human #1146 authorizes one workflow addition on each reviewed topic base.
-#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
-    allowed == (author == 1593871 && unchanged_registry &&
-        ((repository == 1490286082 && checker == Checker::SharedImage
-            && slug.spec_bytes() == "lean4human/L4H-20261209-181838-768B-ZhangQubitIncompatibilityProbability".spec_bytes()
-            && base.spec_bytes() == "b1ee45d43505759c1f39535599ea7571e402cad1".spec_bytes())
-        || (repository == 1489909462 && checker == Checker::IndexCoverage
-            && slug.spec_bytes() == "lean4human/L4H-20261209-130900-16B6-TaHoangNguyenFerrersStability".spec_bytes()
-            && base.spec_bytes() == "b8055628fe67b645a262595f353565d67fd97cba".spec_bytes()))),
-))]
-pub(crate) fn recovery_install(
-    repository: u64,
-    slug: &str,
-    base: &str,
-    checker: Checker,
-    author: u64,
-    unchanged_registry: bool,
-) -> bool {
-    author == 1593871
-        && unchanged_registry
-        && match (repository, checker) {
-            (1490286082, Checker::SharedImage) => {
-                same_text(
-                    slug,
-                    "lean4human/L4H-20261209-181838-768B-ZhangQubitIncompatibilityProbability",
-                ) && same_text(base, "b1ee45d43505759c1f39535599ea7571e402cad1")
-            }
-            (1489909462, Checker::IndexCoverage) => {
-                same_text(
-                    slug,
-                    "lean4human/L4H-20261209-130900-16B6-TaHoangNguyenFerrersStability",
-                ) && same_text(base, "b8055628fe67b645a262595f353565d67fd97cba")
-            }
-            _ => false,
-        }
-}
-
-/// SHA-256 of Mathesis #307's workflow rendered with its reviewed merge SHA.
-#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
-    allowed == (digest.spec_bytes() == "6331877bb95238d60c25434cf7f9e2a569fd576377ff5d748dc0df33e181d19b".spec_bytes()),
-))]
-pub(crate) fn recovery_workflow_digest(digest: &str) -> bool {
-    same_text(
-        digest,
-        "6331877bb95238d60c25434cf7f9e2a569fd576377ff5d748dc0df33e181d19b",
-    )
-}
-
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
     allowed == (checker == Checker::OriginalEvent || checker == Checker::Publication || checker == Checker::SixHourProof)
 ))]
