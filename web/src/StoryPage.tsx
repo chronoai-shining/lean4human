@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import type { ComponentType } from 'react'
 import {
   ArrowRight, Award, Ban, CornerDownRight, EyeOff, FilePlus, FileSearch, Fingerprint, Gavel, Library, Link2, ListChecks,
@@ -9,16 +9,36 @@ import { InscriptionPlate } from './DiscoveryInscription'
 import { EdgeBreakdown } from './EdgeBreakdown'
 import { shownEdges } from './knowledgeEdges'
 import type { EdgeCounts } from './papers'
-import { FrontierAtlas, LedgerTelemetry, useFrontierTags } from './HomePage'
+import { LedgerTelemetry } from './HomePage'
 import { MathObservatory3D } from './MathObservatory3D'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
 import { messages } from './messages'
 import { paperHref } from './paperRoutes'
 import { ProblemContext, TagIcon } from './ProblemContext'
-import { allProblems, browseProblems, catalogHref, problemHref } from './problems'
+import { useCatalogRequest } from './ProblemsPage'
+import { allProblems, browseProblems, catalogHref, isActiveSubject, problemHref, readTags } from './problems'
 import type { ProblemSummary } from './problems'
 import './story.css'
+
+const LogicSpectrumAtlas = lazy(() => import('./LogicSpectrumAtlas'))
+
+function FrontierAtlas({ locale }: { locale: Locale }) {
+  const [load] = useState(() => (signal: AbortSignal) => readTags(locale, allProblems, signal))
+  const { result, retry } = useCatalogRequest(load)
+  const skeleton = <div className="logic-atlas-skeleton" aria-hidden="true" />
+  if (!result) return skeleton
+  if ('error' in result) {
+    const copy = messages(locale, 'story')
+    return <p className="story-ledger-message" role="alert">
+      {copy.atlasTagsError} <button className="home-retry" type="button" onClick={retry}>{copy.retry}</button>
+    </p>
+  }
+  if (!result.data.some(isActiveSubject)) return null
+  return <Suspense fallback={skeleton}>
+    <LogicSpectrumAtlas locale={locale} tags={result.data} />
+  </Suspense>
+}
 
 const settledFilters = { ...allProblems, tags: [{ category: 'status' as const, key: 'proved' }, { category: 'status' as const, key: 'disproved' }] }
 const unprovedFilters = { ...allProblems, tags: [{ category: 'status' as const, key: 'unproved' }] }
@@ -271,7 +291,6 @@ function CommunityRoles({ locale }: { locale: Locale }) {
 
 export function StoryPage({ locale }: { locale: Locale }) {
   const copy = messages(locale, 'story')
-  const frontier = useFrontierTags(locale)
   const tenets = [
     { name: copy.tenetChart, text: copy.tenetChartText },
     { name: copy.tenetAssay, text: copy.tenetAssayText },
@@ -319,7 +338,7 @@ export function StoryPage({ locale }: { locale: Locale }) {
       <p className="story-signoff">{copy.manifestoClose}</p>
     </section>
 
-    <FrontierAtlas locale={locale} surface="story" frontier={frontier} />
+    <FrontierAtlas key={locale} locale={locale} />
     <FourActs locale={locale} />
     <CommunityRoles locale={locale} />
 

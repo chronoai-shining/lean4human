@@ -1,6 +1,18 @@
 import type { GraphKind } from './knowledgeEdges.ts'
 import type { Locale } from './locale.ts'
-import { isActiveSubject, realmSubjects, type TagOption } from './problems.ts'
+import { isActiveSubject, type TagOption } from './problems.ts'
+
+// The first populated subject in each realm drives the live list and catalog link.
+const realmSubjects = {
+  'quantum-physics': ['quantum-information', 'quantum-information-theory', 'bell-nonlocality',
+    'entanglement-concentration', 'linear-optics', 'quantum-physics', 'physics'],
+  'number-theory': ['number-theory', 'analytic-number-theory', 'algebraic-number-theory', 'additive-number-theory', 'arithmetic'],
+  'mathematical-physics': ['mathematical-physics', 'statistical-mechanics', 'integrable-systems', 'hamiltonian-systems', 'hamiltonian-dynamics'],
+  'combinatorics-algebra': ['graph-theory', 'combinatorics', 'enumerative-combinatorics', 'group-theory',
+    'algebra', 'linear-algebra', 'lie-algebras', 'spectral-graph-theory'],
+  'analysis-information': ['analysis', 'real-analysis', 'functional-analysis', 'topology', 'probability',
+    'probability-theory', 'information-theory', 'convex-optimization'],
+}
 
 export type AssayVerdictMode = 'proved' | 'disproved' | 'rejected'
 export type LogicEdgeKind = GraphKind

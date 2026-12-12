@@ -12,9 +12,9 @@ function catalog(locale: string, file: string): Record<string, string> {
   return JSON.parse(readFileSync(new URL('./messages/' + locale + '/' + file, import.meta.url), 'utf8'))
 }
 
-test('logical space catalogs have matching keys and placeholders in both languages', () => {
+test('knowledge graph catalogs have matching keys and placeholders in both languages', () => {
   const slots = (value: string) => (value.match(/\{[\w-]+\}/g) ?? []).sort()
-  for (const file of ['home.json', 'story.json', 'problems.json', 'papers.json', 'leaderboard.json']) {
+  for (const file of ['home.json', 'story.json', 'problems.json', 'papers.json', 'leaderboard.json', 'shell.json']) {
     const en = catalog('en', file)
     const zh = catalog('zh', file)
     assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort(), file)
@@ -38,23 +38,29 @@ test('public messages avoid stock contrasts and promotional clichés', () => {
   }
 })
 
-test('the graph distinguishes mathematical and physical claims from experimental evidence', () => {
-  for (const [locale, space, quantum, physics, evidence] of [
-    ['en', 'logical space', 'quantum information', 'statistical mechanics', 'experiments'],
-    ['zh', '逻辑空间', '量子信息', '统计力学', '实验'],
+test('the human knowledge graph leads both locales and the manifesto explains its limits', () => {
+  for (const [locale, graph, space, quantum, physics, evidence] of [
+    ['en', 'human knowledge graph', 'logical space', 'quantum information', 'statistical mechanics', 'experiments'],
+    ['zh', '人类知识图谱', '逻辑空间', '量子信息', '统计力学', '实验'],
   ]) {
     const home = catalog(locale, 'home.json')
     const story = catalog(locale, 'story.json')
-    for (const heading of [home.eyebrow, home.frontierTitle, home.frontierAria, home.atlasTitle, story.eyebrow]) {
-      assert.ok(heading.toLowerCase().includes(space), heading)
+    for (const text of [
+      home.eyebrow, home.headline, home.intro, home.frontierTitle, home.frontierAria, home.journeyTitle,
+      story.eyebrow, story.manifestoTitle, story.manifestoLead, story.actsTitle, story.atlasTitle,
+      catalog(locale, 'papers.json').catalogIntro, catalog(locale, 'shell.json').tagline,
+    ]) {
+      assert.ok(text.toLowerCase().includes(graph), text)
     }
+    assert.ok(story.manifestoLead.toLowerCase().includes(space))
+    assert.doesNotMatch(story.atlasCatalog, /\{count\}|\d/)
     for (const term of [quantum, physics, 'Target.lean', '¬P']) assert.ok(home.intro.includes(term), term)
     assert.ok(story.holdsKernelText.toLowerCase().includes(evidence))
     assert.ok(story.stopsDispositionText.includes('¬P'))
   }
 })
 
-test('the frontier reads unfiltered localized tags and ignores invalid optional counts', async () => {
+test('the story atlas reads unfiltered localized tags and ignores invalid optional counts', async () => {
   const signal = new AbortController().signal
   const tags = await readTags('en', allProblems, signal, async (url, init) => {
     assert.equal(url, '/api/v1/problems/tags?locale=en')

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { selectActiveFrontierDomains, validProblemId, type TagOption } from './problems.ts'
+import { validProblemId, type TagOption } from './problems.ts'
 import {
   getLogicSpectrumDomains,
   selectPopulatedRealms,
@@ -12,40 +12,24 @@ import {
 const subjectKeys = ['quantum-physics', 'number-theory', 'mathematical-physics', 'combinatorics-algebra', 'analysis-information']
 const locales = ['en', 'zh']
 const verdicts = ['proved', 'disproved', 'rejected'] as const satisfies readonly AssayVerdictMode[]
-const bannedCopy = /不是[\s\S]*而是|it['’]s not|revolutionary|赋能|革命性/i
+const bannedCopy = /it['’]s not|revolutionary|赋能|革命性/i
 
 function subject(key: string, problemCount?: number): TagOption {
   return { key, problemCount, category: 'subject', en: key, zh: '学科 ' + key }
 }
 
-test('both displays require a positive finite subject count', () => {
+test('the story atlas requires a matching subject with a positive finite count', () => {
   const unavailable: TagOption[] = [
     subject('physics', 0), subject('quantum-information'), subject('analysis', -1),
     subject('topology', Infinity), subject('algebra', NaN),
     { ...subject('number-theory', 400), category: 'collection' },
   ]
-  for (const tags of [[], unavailable]) {
-    assert.deepEqual(selectActiveFrontierDomains(tags), [])
+  for (const tags of [[], unavailable, [...unavailable, subject('astronomy', 2)]]) {
     assert.deepEqual(selectPopulatedRealms('en', tags), [])
   }
-  const other = subject('astronomy', 2)
-  assert.deepEqual(selectActiveFrontierDomains([...unavailable, other]), [other])
 })
 
-test('the most populous physics and mathematics subjects lead even under a skewed ranking', () => {
-  const maths = ['algebra', 'graph-theory', 'analysis', 'topology', 'probability', 'number-theory', 'arithmetic', 'group-theory']
-  const physics = ['physics', 'linear-optics', 'quantum-information', 'statistical-mechanics', 'integrable-systems', 'bell-nonlocality', 'mathematical-physics', 'quantum-mechanics']
-  for (const [m, p] of [[1, 100], [100, 1]]) {
-    const tags = [...maths.map((key, i) => subject(key, m + i)), ...physics.map((key, i) => subject(key, p + i))]
-    const selected = selectActiveFrontierDomains(tags)
-    assert.deepEqual(selected.slice(0, 4).map(tag => tag.key),
-      ['quantum-mechanics', 'group-theory', 'mathematical-physics', 'arithmetic'])
-    assert.ok(selected.length >= 6 && selected.length <= 8)
-    assert.equal(new Set(selected.map(tag => tag.key)).size, selected.length)
-  }
-})
-
-test('a realm selects its first populated key and counts just that subject even when tags overlap', () => {
+test('a realm uses the first populated subject for live nodes regardless of counts or tag order', () => {
   const tags = [subject('physics', 70), subject('quantum-information', 0), subject('bell-nonlocality', 6),
     subject('statistical-mechanics', 13), subject('number-theory', 8)]
   const realms = selectPopulatedRealms('zh', tags)
@@ -92,6 +76,8 @@ for (const locale of locales) {
         assert.ok(field.trim())
         assert.match(field, localizedText)
         assert.doesNotMatch(field, bannedCopy)
+        const contrast = field.lastIndexOf('而是')
+        if (contrast >= 0) assert.doesNotMatch(field.slice(0, contrast), /不是/)
       }
     }
   })

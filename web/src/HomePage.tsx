@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ArrowRight, Award, BookOpen, EyeOff, FileSearch, Pickaxe, ScanLine, ScrollText, TrendingUp, Trophy } from 'lucide-react'
 import { agentQuickstartId, pageHref } from './locale'
@@ -7,10 +7,8 @@ import { OriginByline, ProblemContext, ProblemTags, TagIcon } from './ProblemCon
 import { messages } from './messages'
 import { VoteButton, VoteCount } from './ProblemVote'
 import {
-  allProblems, catalogHref, problemHref, proofStatuses, readTags, readVerifiedExample,
-  selectActiveFrontierDomains, subjectFilters, tagName, watchCatalogOverview,
+  allProblems, catalogHref, problemHref, proofStatuses, readVerifiedExample, watchCatalogOverview,
 } from './problems'
-import { useCatalogRequest } from './ProblemsPage'
 import type { CatalogOverviewState, ProblemSummary } from './problems'
 import { ProblemVoteError, watchHotProblems, voteForProblem } from './hotProblems'
 import type { HotProblem } from './hotProblems'
@@ -20,33 +18,6 @@ import { FrontierMosaic, statusHref } from './FrontierMosaic'
 import { MathObservatory3D } from './MathObservatory3D'
 import type { BrowserAccount } from './useBrowserAccount'
 import './home.css'
-
-const LogicSpectrumAtlas = lazy(() => import('./LogicSpectrumAtlas'))
-
-export function useFrontierTags(locale: Locale) {
-  const load = useCallback(async (signal: AbortSignal) => ({
-    locale, tags: await readTags(locale, allProblems, signal),
-  }), [locale])
-  const { result, retry } = useCatalogRequest(load)
-  const tags = result && 'data' in result && result.data.locale === locale ? result.data.tags : undefined
-  const subjects = selectActiveFrontierDomains(tags ?? [])
-  return { tags, subjects, failed: result && 'error' in result, retry }
-}
-
-export function FrontierAtlas({ locale, surface, frontier }: {
-  locale: Locale; surface: 'home' | 'story'; frontier: ReturnType<typeof useFrontierTags>
-}) {
-  const copy = messages(locale, 'home')
-  if (frontier.failed) return <p className="home-message" role="alert">
-    {copy.atlasTagsError} <button className="home-retry" type="button" onClick={frontier.retry}>{copy.retry}</button>
-  </p>
-  const skeleton = <div className="logic-atlas-skeleton" aria-hidden="true" />
-  if (!frontier.tags) return skeleton
-  if (!frontier.subjects.length) return null
-  return <Suspense fallback={skeleton}>
-    <LogicSpectrumAtlas locale={locale} surface={surface} tags={frontier.tags} />
-  </Suspense>
-}
 
 type FeedRequest = { locale: Locale; subject: string | null }
 type Settled = 'proved' | 'disproved'
@@ -219,8 +190,6 @@ function DiscoveryJourney({ locale }: { locale: Locale }) {
 
 export function HomePage({ locale, account }: { locale: Locale; account: BrowserAccount }) {
   const copy = messages(locale, 'home')
-  const frontier = useFrontierTags(locale)
-  const { subjects } = frontier
   const proved = useVerifiedExample(locale, 'proved')
   const disproved = useVerifiedExample(locale, 'disproved')
   const examples = <VerifiedExamples key={locale} locale={locale} proved={proved} disproved={disproved} />
@@ -302,11 +271,6 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
         <p className="home-eyebrow engraved-label">{copy.eyebrow}</p>
         <h1>{copy.headline}</h1>
         <p className="home-summary">{copy.intro}</p>
-        {subjects.length > 0 && <nav className="home-scope" aria-label={copy.scopeLabel}>
-          {subjects.map(tag => <a key={tag.key} href={catalogHref(locale, subjectFilters(tag.key))}>
-            {tagName(tag, locale)} <span>{number.format(tag.problemCount)}</span>
-          </a>)}
-        </nav>}
         <div className="home-actions">
           <a className="primary-button" href={'#' + agentQuickstartId}>
             {copy.agentModeResearch}<ArrowRight size={16} aria-hidden="true" />
@@ -319,7 +283,6 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
     </header>
     <LedgerTelemetry locale={locale} />
     <AgentQuickstart locale={locale} />
-    <FrontierAtlas locale={locale} surface="home" frontier={frontier} />
     <DiscoveryJourney locale={locale} />
     <div className="home-directory">
       {!hasOpenProblems && examples}

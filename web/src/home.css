@@ -19,26 +19,22 @@
 .home-eyebrow { display: flex; align-items: center; gap: 10px; }
 .home-eyebrow::before { content: ''; flex: none; width: 22px; border-top: 1px solid var(--accent); }
 .home-introduction h1 {
-  max-width: 21ch;
   margin-top: 16px;
-  font: 650 3.125rem/1.06 var(--heading-font);
+  font: 650 2.625rem/1.08 var(--heading-font);
   letter-spacing: 0;
   text-wrap: balance;
 }
-@container (max-width: 32rem) {
-  .home-introduction h1 { font-size: 2.125rem; }
-}
-/* Keep the two clauses on separate lines. */
 :lang(zh) .home-introduction h1 {
-  max-width: 9em;
-  font-size: 2.875rem;
+  font-size: 2.5rem;
   line-height: 1.18;
   font-weight: 700;
-  word-break: keep-all;
-  overflow-wrap: anywhere;
 }
-@container (max-width: 24rem) {
-  :lang(zh) .home-introduction h1 { font-size: 2.125rem; }
+@container (max-width: 32rem) {
+  .home-introduction h1 { font-size: 2.125rem; }
+  :lang(zh) .home-introduction h1 { font-size: 2rem; }
+}
+@container (max-width: 22rem) {
+  :lang(zh) .home-introduction h1 { font-size: 1.875rem; }
 }
 .home-summary {
   max-width: 58ch;
@@ -48,37 +44,6 @@
   line-height: 1.6;
 }
 :lang(zh) .home-summary { line-height: 1.8; }
-.home-scope { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 16px; }
-.home-scope a {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  overflow-wrap: anywhere;
-  min-height: 32px;
-  justify-content: center;
-  padding: 4px 7px;
-  border: 1px solid var(--gold-border);
-  border-radius: 999px;
-  background: var(--glass-panel);
-  color: var(--fg);
-  font-size: .75rem;
-  font-weight: 500;
-}
-.home-scope span {
-  padding: 2px 6px;
-  border-radius: 999px;
-  background: var(--gold-soft);
-  color: var(--text-accent);
-  font: 600 .75rem/1.3 var(--mono);
-  font-variant-numeric: tabular-nums;
-}
-.home-scope a:is(:hover, :focus-visible) { color: var(--text-accent); border-color: var(--accent); background: var(--gold-soft); }
-:lang(zh) .home-scope a { font-size: .8125rem; padding-inline: 10px; }
-@media (max-width: 760px), (pointer: coarse) {
-  .home-scope a { min-width: 44px; min-height: 44px; }
-  :lang(zh) .home-scope a { padding-inline: 6px; }
-}
 .home-actions { display: flex; flex-wrap: wrap; gap: 10px 12px; margin-top: 18px; }
 .home-actions :is(.primary-button, .secondary-button) { min-height: 44px; padding: 9px 16px; font-size: .9375rem; }
 .home-actions svg { flex: none; }
@@ -172,27 +137,6 @@
 .home-ledger-discoverers .home-stat-label { grid-column: 1 / -1; }
 .home-ledger-cue { grid-area: 1 / 2; display: inline-flex; align-items: center; gap: 4px; color: var(--text-accent); font-size: .75rem; font-weight: 600; white-space: nowrap; }
 .home-ledger-discoverers:hover .home-ledger-cue { text-decoration: underline; text-underline-offset: 3px; }
-
-/* Both routes load this stylesheet before the atlas chunk arrives. */
-.logic-atlas-skeleton, .logic-atlas {
-  margin-top: 2.5rem;
-  min-height: 62rem;
-}
-.logic-atlas-skeleton {
-  border-block: 1px solid var(--gold-border);
-  background: linear-gradient(var(--panel) 0 8rem, var(--panel-raised) 8rem 15rem, var(--panel) 15rem);
-}
-@media (max-width: 1050px) {
-  .logic-atlas-skeleton, .logic-atlas { min-height: 80rem; }
-}
-@media (max-width: 740px) {
-  .logic-atlas-skeleton, .logic-atlas { min-height: 146rem; }
-  :lang(zh) :is(.logic-atlas-skeleton, .logic-atlas) { min-height: 137rem; }
-}
-@media (max-width: 370px) {
-  .logic-atlas-skeleton, .logic-atlas { min-height: 151rem; }
-  :lang(zh) :is(.logic-atlas-skeleton, .logic-atlas) { min-height: 141rem; }
-}
 
 /* Act 2 — the four acts of a discovery: four columns on desktop, two by two
    on tablets, stacked on phones. Gold diamonds mark each hand-off. */
@@ -337,7 +281,6 @@
   .home-hero { align-items: flex-start; min-height: 0; padding-bottom: 0; }
   .home-introduction { width: 100%; }
   :lang(en) .home-introduction h1 { font-size: 1.875rem; }
-  :lang(en) .home-scope a { padding-inline: 5px; }
   :lang(en) .home-actions { gap: 8px; }
   :lang(en) .home-actions a { font-size: .875rem; padding-inline: 6px; gap: 6px; }
   .home-ledger-time { flex-direction: column; align-items: flex-start; }
