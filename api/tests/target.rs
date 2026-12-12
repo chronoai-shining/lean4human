@@ -52,6 +52,8 @@ const INITIAL_FILEMAP: &str = r#"{
 
 #[derive(Default)]
 pub(crate) struct TargetMock {
+    pub(super) input_workflow: bool,
+    pub(super) input_script: Option<&'static str>,
     preparation_ancestry_reads: usize,
     pub(super) repository: MockRepository,
     pub(crate) tokens: usize,
@@ -999,7 +1001,7 @@ impl TargetMock {
             } else {
                 self.head()
             };
-            let entries = files
+            let mut entries = files
                 .into_iter()
                 .map(|(path, (mode, kind))| {
                     let oid = if kind == "blob" {
@@ -1017,6 +1019,17 @@ impl TargetMock {
                     json!({"path":path,"mode":mode,"type":kind,"sha":oid})
                 })
                 .collect::<Vec<_>>();
+            if initial && self.input_workflow {
+                entries.push(json!({
+                    "path":".github/workflows/problem-input.yml","mode":"100644","type":"blob",
+                    "sha":"02a639830bb28ca01c6463b923ff718cc74f2454"
+                }));
+                if let Some(sha) = self.input_script {
+                    entries.push(json!({
+                        "path":".github/problem-input.cjs","mode":"100644","type":"blob","sha":sha
+                    }));
+                }
+            }
             return Json(json!({"sha":tree,"truncated":false,"tree":entries})).into_response();
         }
         if let Some(file) = path.strip_prefix("contents/") {
