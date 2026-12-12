@@ -25,6 +25,7 @@ const TEMPLATE_ID: u64 = 405;
 const TEMPLATE_COMMIT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const INITIAL_COMMIT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const PINNED_TREE: &str = "cccccccccccccccccccccccccccccccccccccccc";
+const INPUT_COMMIT: &str = "cd67626490f3bc456d504726e75101b29c0292bd";
 const OTHER_TREE: &str = "dddddddddddddddddddddddddddddddddddddddd";
 const SOURCE: &str = "/repos/the-omega-institute/lean4human-prover-template";
 const PORTAL: &str = "https://portal.example.test";
@@ -89,6 +90,9 @@ impl Default for MockRepository {
 #[derive(Default)]
 pub(crate) struct Mock {
     pub(crate) generate_calls: u32,
+    graphql_calls: u32,
+    input_puts: Vec<Vec<u8>>,
+    input_gate: Option<Arc<Gate>>,
     pub(crate) accept_allocated_name: bool,
     pub(crate) target_read_tokens: u32,
     pub(crate) publisher_gate: Option<Arc<Gate>>,
@@ -182,6 +186,9 @@ pub(crate) async fn mock_github(
     let body = to_bytes(request.into_body(), limit).await.unwrap();
     let mut mock = state.lock().await;
     mock.provider_requests += 1;
+    if path == "/graphql" {
+        mock.graphql_calls += 1;
+    }
     if path.ends_with("/actions/runs/502/attempts/1") {
         mock.publisher_attempt_reads += 1;
     }
@@ -195,6 +202,36 @@ pub(crate) async fn mock_github(
         mock.accept_allocated_name = false;
     }
     let MockRepository { name, id } = mock.target.repository.clone();
+    if method == "PUT" && path == format!("/repos/lean4human/{name}/contents/problem.json") {
+        assert_eq!(auth, "Bearer mock-target-contents-token");
+        let request: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(request["branch"], "main");
+        assert!(request.get("sha").is_none());
+        let bytes = STANDARD
+            .decode(request["content"].as_str().unwrap())
+            .unwrap();
+        let header = format!("blob {}\0", bytes.len());
+        let object = [header.as_bytes(), &bytes].concat();
+        let blob: String = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, &object)
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        mock.input_puts.push(bytes);
+        if let Some(gate) = mock.input_gate.take() {
+            drop(mock);
+            gate.submitted.notify_one();
+            gate.release.notified().await;
+        }
+        return (
+            StatusCode::CREATED,
+            Json(json!({
+                "content":{"type":"file","path":"problem.json","sha":blob},
+                "commit":{"sha":INPUT_COMMIT,"parents":[{"sha":INITIAL_COMMIT}]}
+            })),
+        )
+            .into_response();
+    }
     if let Some(suffix) = path.strip_prefix(&format!("/repos/lean4human/{name}/rulesets")) {
         mock.ruleset_requests
             .push((method.clone(), suffix.to_owned()));
@@ -1129,6 +1166,102 @@ async fn lost_generation_response_is_recovered_after_restart() {
     fixture.assert_waiting_target().await;
     fixture.service().resume(fixture.id).await.unwrap();
     fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn problem_input_initialization_uses_one_generate_one_put_and_no_graphql() {
+    let gate = Arc::new(Gate::default());
+    let mut mock = Mock {
+        input_gate: Some(gate.clone()),
+        ..Mock::default()
+    };
+    mock.target.input_workflow = true;
+    mock.target.input_script = Some("66c2fc831190a2b9a3f2d9c2a3d010890d283fa1");
+    let fixture = Fixture::new(mock).await;
+    let id = fixture.id;
+    let service = fixture.service();
+    let first = tokio::spawn(async move { service.start(id).await });
+    tokio::time::timeout(Duration::from_secs(30), gate.submitted.notified())
+        .await
+        .unwrap();
+    let saved = fixture.saved().await;
+    let input = saved.get_document("problemInput").unwrap();
+    assert_eq!(input.get_str("base").unwrap(), INITIAL_COMMIT);
+    assert!(!input.get_bool("correction").unwrap());
+    assert!(!input.contains_key("commit"));
+    let concurrent = fixture.service().resume(id).await;
+    gate.release.notify_one();
+    assert!(first.await.unwrap().unwrap().error.is_none());
+    assert!(concurrent.unwrap().error.is_none());
+
+    let saved = fixture.saved().await;
+    assert_eq!(saved.get_str("stage").unwrap(), "provisioning");
+    assert_eq!(
+        saved
+            .get_document("provisioning")
+            .unwrap()
+            .get_str("step")
+            .unwrap(),
+        "awaiting_target"
+    );
+    assert!(!saved
+        .get_document("repository")
+        .unwrap()
+        .contains_key("publicationCommitSha"));
+    assert!(!saved.contains_key("target"));
+    let pending = saved.get_document("problemInput").unwrap();
+    assert_eq!(pending.get_str("commit").unwrap(), INPUT_COMMIT);
+    assert_eq!(
+        pending.get_str("blob").unwrap(),
+        input.get_str("blob").unwrap()
+    );
+
+    let restarted = fixture.service();
+    assert!(restarted.resume(id).await.unwrap().error.is_none());
+    assert_eq!(fixture.saved().await, saved);
+    {
+        let mock = fixture.mock.lock().await;
+        assert_eq!(mock.input_puts.len(), 1);
+        assert_eq!(mock.graphql_calls, 0);
+        assert_eq!(mock.target.mutations, 0);
+        assert_eq!(mock.hook_create_calls, 1);
+        assert_eq!(mock.pages_writes, ["POST"]);
+        let bytes = &mock.input_puts[0];
+        assert_eq!(
+            pending.get_str("blob").unwrap(),
+            target::git_blob_oid(bytes)
+        );
+        let payload: Value = serde_json::from_slice(bytes).unwrap();
+        assert_eq!(payload["schema"], "lean4human.problem.v1");
+        assert_eq!(payload["repository"], format!("lean4human/{NAME}"));
+        assert_eq!(payload["base"], INITIAL_COMMIT);
+        assert_eq!(payload["templateTree"], PINNED_TREE);
+        assert_eq!(payload["title"], "Add zero");
+        assert_eq!(payload["lean"], target_tests::LEAN);
+    }
+    fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn problem_input_rejects_partial_or_unrecognized_generator_before_content_writes() {
+    for script in [None, Some(OTHER_TREE)] {
+        let mut mock = Mock::default();
+        mock.target.input_workflow = true;
+        mock.target.input_script = script;
+        let fixture = Fixture::new(mock).await;
+        let result = fixture.service().start(fixture.id).await.unwrap();
+        assert_eq!(failure(&result), FailureCode::TemplateUnavailable);
+        assert!(!fixture.saved().await.contains_key("problemInput"));
+        {
+            let mock = fixture.mock.lock().await;
+            assert_eq!(mock.graphql_calls, 0);
+            assert!(mock.input_puts.is_empty());
+            assert_eq!(mock.target.tokens, 0);
+        }
+        fixture.finish(1).await;
+    }
 }
 
 #[tokio::test]
