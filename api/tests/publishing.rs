@@ -1723,7 +1723,7 @@ async fn problem_input_completion_is_scoped_and_survives_restarts() {
         .unwrap();
     let mut event = publisher_completed(provider::REPOSITORY);
     event["workflow_run"]["event"] = json!("push");
-    event["workflow_run"]["path"] = json!(".github/workflows/problem-input.yml");
+    event["workflow_run"]["path"] = json!(".github/workflows/layer-lean4human-problem-input.yml");
     event["installation"] = json!({"id":20});
     assert_eq!(deliver(&app, &event, "wrong-signature").await, 401);
     assert_eq!(deliver(&app, &event, "app-signature").await, 204);

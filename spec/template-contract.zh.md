@@ -29,7 +29,7 @@
 
 ## 单文件初始化与校正
 
-1. 网站固定官方模板的实际提交和树。受保护的 `.github/problem-input.json` 是单行 `{"schema":"lean4human.problem.v1"}`，以 LF 结尾。它与 `.github/problem-input.cjs`、`.github/workflows/problem-input.yml` 必须都是普通文件。三者都没有时沿用原版网站写入流程，按原登记追加必要文件。组合残缺、版本未知、树不完整时停止。已创建题仓始终使用自己的初始树。兼容的模板升级无需在网站更新生成器摘要。
+1. 网站固定官方模板的实际提交和树。受保护的 `.github/problem-input.json` 是单行 `{"schema":"lean4human.problem.v1"}`，以 LF 结尾。它与 `.github/problem-input.cjs`、`.github/workflows/layer-lean4human-problem-input.yml` 必须都是普通文件。三者都没有时沿用原版网站写入流程，按原登记追加必要文件。组合残缺、版本未知、树不完整时停止。已创建题仓始终使用自己的初始树。兼容的模板升级无需在网站更新生成器摘要。
 2. 正常创建由门户调用一次 Generate。网站核验题仓、登记 webhook 和配置 Pages 后，用仅限该仓的 Contents 写权限向 main 提交一次 `problem.json`。门户初始化不调用 GraphQL。令牌、配置、读取、题仓 Actions 提交及正式审核分别计量。有登记时 Actions 用两次带预期 head 的签名提交，将第二次登记指向第一次原稿。无登记时只写原稿。
 3. [编码器](../api/src/provisioning/problem_input.rs)只公开版本 `schema`、仓名 `repository`、父提交 `base`、原树 `templateTree`、题名 `title`、题面 `statement`、来源 `source`、假设 `assumptions`、原始 `lean` 和可空的 `paperCitation`、`registration`、`manuscript`。登记只含 kind、authors、locator、priorCredit、value 和 reading。私有账号、替换申请人和授权凭据不进入题仓。原稿保留模板指南或论文引用。
 4. 首次输入的父提交必须是原始模板提交。校正要求旧登记、原稿和文件一致，输入携带旧原稿 `previousRevision`，PUT 比对旧文件 blob。仅更新内容发生变化的文件，题名变更保留 Lean 字节，换题后重新审核。GitHub Contents 不提供分支 head 原子条件，收到提交后还须核对唯一父提交，冲突不得认定成功。
