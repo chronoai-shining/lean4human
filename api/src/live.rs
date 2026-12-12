@@ -216,11 +216,12 @@ impl Research {
     }
 }
 
-// verus-boundary 546f8c9f5abd31b3d38d1c9adf90660da8670ab4b3fbe0edc615c223c18aa781 Project public MongoDB identifiers in watcher order and encode a frame only within complete_research_page.
+// verus-boundary 525ebd55be1e1910e857e97e04dd404e21de1effe2b08e6ea9511edfb18483c1 Read both public round states in one MongoDB query, apply complete_research_page, and encode the separate problem read with the round rows.
 async fn research_snapshot(app: &App) -> super::Result<serde_json::Value> {
     #[derive(serde::Deserialize)]
     struct Round {
         _id: ObjectId,
+        status: String,
     }
     #[derive(serde::Deserialize)]
     struct Problem {
@@ -234,21 +235,19 @@ async fn research_snapshot(app: &App) -> super::Result<serde_json::Value> {
     let rounds = crate::papers::collection(app)
         .await?
         .clone_with_type::<Round>();
+    let mut cursor = rounds
+        .find(doc! {"status":{"$in":["adjudicating","pending"]}})
+        .projection(doc! {"_id":1,"status":1})
+        .sort(doc! {"status":1,"_id":-1})
+        .limit(4097)
+        .max_time(Duration::from_secs(3))
+        .await?;
     let mut papers = Vec::new();
-    for status in ["adjudicating", "pending"] {
-        let mut cursor = rounds
-            .find(doc! {"status":status})
-            .projection(doc! {"_id":1})
-            .sort(doc! {"_id":-1})
-            .limit(4097)
-            .max_time(Duration::from_secs(3))
-            .await?;
-        while let Some(row) = cursor.try_next().await? {
-            if !crate::runtime_policy::complete_research_page(papers.len() + 1) {
-                return Err(unavailable);
-            }
-            papers.push(json!({"id": row._id.to_hex(), "status":status}));
+    while let Some(row) = cursor.try_next().await? {
+        if !crate::runtime_policy::complete_research_page(papers.len() + 1) {
+            return Err(unavailable);
         }
+        papers.push(json!({"id": row._id.to_hex(), "status":row.status}));
     }
     let mut filter = crate::problems::published_evidence();
     filter.insert("publicEvidence.status", "unproved");
