@@ -34,8 +34,24 @@ function request(repo, change, authorization) {
     } },
     checks: { create: async value => checks.push(value) }
   } }
-  return { checks, context, run: () => guard(github, context, authorization) }
+  return { checks, context, pull, run: () => guard(github, context, authorization) }
 }
+
+test('manual site hotfix authorization requires its own coordinates and repository', async () => {
+  const grant = site + '#12@' + base + '..' + head
+  const hotfix = (authorization, name = 'hotfix/1121', source = site) => {
+    const req = request(site, data => data.tree.pop(), authorization)
+    req.context.payload = { inputs: { pr: '12' } }
+    req.pull.base.ref = 'main'
+    req.pull.head.ref = name
+    req.pull.head.repo.full_name = source
+    return req.run
+  }
+  await hotfix(grant)()
+  await assert.rejects(hotfix(grant.replace('#12', '#11')), /authorization/)
+  await assert.rejects(hotfix(grant, 'release/current'), /one open PR/)
+  await assert.rejects(hotfix(grant, 'hotfix/1121', 'fork/site'), /one open PR/)
+})
 
 test('stale events cannot select a different PR, manual recovery uses the current PR', async () => {
   const { run, context, checks } = request(site, () => {})
@@ -73,6 +89,7 @@ test('both callers, the contract fixture, the guard and template inputs are prot
     [site, [workflow, '.github/template-contract.cjs', '.github/template-contract.test.cjs',
       'api/tests/fixtures/mathesis/template-contract.json']],
     [template, ['.github/workflows/layer-lean4human-contract.yml', 'lean/targets.json', '.github/workflows/paper-proof.yml',
+      '.github/workflows/problem-input.yml', '.github/problem-input.cjs', '.github/problem-input.json',
       '.github/workflows/paper-publish.yml', '.chrono-harness/template-answers.yml',
       'lean/engineering/.chrono-harness/template-answers.yml']]
   ]) {

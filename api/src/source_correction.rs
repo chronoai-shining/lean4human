@@ -715,8 +715,43 @@ fn bind_snapshot(filter: &mut Document, row: &Document, after_review: bool) -> R
     Ok(())
 }
 
-// verus-boundary ea3844a0e5fed677d2343a5ae0f0d725217ea1df97c43b1d7958c98a187c311b Commits the corrected frozen fields with a MongoDB compare-and-set after the pinned source update is confirmed.
+// verus-boundary dc7f352d5fa0925eb87b989dc7221f385b926e7a5a026657ab52af0fb95397d3 Forwards the reserved MongoDB correction to the existing publication writer.
 async fn resume(a: &App, id: ObjectId, row: Document, saved: Correction) -> Result<Response> {
+    finish(a, id, row, saved, None).await
+}
+
+// verus-boundary 95472cd32f6b6c9a231a36d95a58b50422fedc36118dcb3e8065cb17349c101d Decodes a pending correction from MongoDB and applies the recorded field changes.
+pub(crate) fn correction_input(row: &Document) -> Result<Frozen> {
+    let saved = recorded(row)?.ok_or(CONFLICT)?;
+    let changes = saved.changes.as_ref().ok_or(CONFLICT)?;
+    Ok(changes.apply(&frozen(row)?, &saved.previous_revision)?.0)
+}
+
+// verus-boundary f30031a70cf451c4af170ba7a8d560c8d55cc001689fe2aab14b8a8f170e11e3 Commits an already verified generation receipt through the same correction compare-and-set.
+pub(crate) async fn confirm_generated_correction(
+    a: &App,
+    id: ObjectId,
+    row: Document,
+    manuscript: String,
+    receipt: Document,
+) -> Result<()> {
+    let saved = recorded(&row)?.ok_or(CONFLICT)?;
+    let response = finish(a, id, row, saved, Some((manuscript, receipt))).await?;
+    if response.status() != StatusCode::OK {
+        return Err(CONFLICT);
+    }
+    Ok(())
+}
+
+// verus-boundary 295fc895c3ea57cfdef29e860ef2e75ee245a16a7f3649c47b0794fd00b6b081 Updates frozen fields and submission history in one conditional MongoDB update after verifying the manuscript.
+async fn finish(
+    a: &App,
+    id: ObjectId,
+    row: Document,
+    saved: Correction,
+    generated: Option<(String, Document)>,
+) -> Result<Response> {
+    use crate::provisioning::CorrectionOutcome;
     let Some(changes) = &saved.changes else {
         return Ok(view(row)?.into_response());
     };
@@ -731,17 +766,30 @@ async fn resume(a: &App, id: ObjectId, row: Document, saved: Correction) -> Resu
         "repository.publicationCommitSha": &saved.previous_revision,
     });
     let armed = saved.writing == Some(true) || saved.review_closed == Some(true);
-    let outcome = a
-        .problem_provisioner
-        .apply_source_correction(
-            filter.clone(),
-            &corrected,
-            &saved.digest,
-            saved.failed_review.as_ref(),
-            armed,
-        )
-        .await;
-    if let Ok(None) = outcome {
+    let outcome = if let Some((source, receipt)) = generated {
+        filter.insert(
+            "problemInput",
+            row.get_document("problemInput")
+                .map_err(|_| CONFLICT)?
+                .clone(),
+        );
+        fields.insert("problemGeneration", receipt);
+        Ok(CorrectionOutcome::Published(source))
+    } else {
+        a.problem_provisioner
+            .apply_source_correction(
+                filter.clone(),
+                &corrected,
+                &saved.digest,
+                saved.failed_review.as_ref(),
+                armed,
+            )
+            .await
+    };
+    if let Ok(CorrectionOutcome::Pending) = outcome {
+        return Ok((StatusCode::ACCEPTED, view(row)?).into_response());
+    }
+    if let Ok(CorrectionOutcome::Cancelled) = outcome {
         if !armed {
             filter.insert(SOURCE_CORRECTION_WRITING, doc! {"$exists": false});
         }
@@ -773,7 +821,7 @@ async fn resume(a: &App, id: ObjectId, row: Document, saved: Correction) -> Resu
         }
         return Err(CONFLICT);
     }
-    if let Ok(Some(source)) = &outcome {
+    if let Ok(CorrectionOutcome::Published(source)) = &outcome {
         let lean = provisioning::lean_file(&corrected);
         if crate::repository_policy::target_replaced(
             provisioning::lean_file(&old).as_bytes(),
@@ -793,7 +841,7 @@ async fn resume(a: &App, id: ObjectId, row: Document, saved: Correction) -> Resu
         fields.insert("stage", "provisioning");
         let mut update = doc! {
             "$set": fields,
-            "$unset": {PENDING: "", "provisioning.error": ""},
+            "$unset": {PENDING: "", "provisioning.error": "", "problemInput":""},
             "$inc": {"revision": 1_i64},
         };
         if let Some(evidence) = &saved.failed_review {
