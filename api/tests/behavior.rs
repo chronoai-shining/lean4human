@@ -1113,6 +1113,26 @@ async fn session_purpose_authority_expiry_and_write_origin() {
 }
 
 #[tokio::test]
+async fn research_presence_rejects_filters_and_distinguishes_missing_redis_from_zero() {
+    let app = Application::new(defaults(), &Settings::new())
+        .await
+        .unwrap();
+    let headers = HeaderMap::new();
+    let path = "/api/v1/research/presence";
+    let unavailable = expect(&app, M::GET, path, &headers, Value::Null, 503).await;
+    assert_eq!(unavailable["error"], "research_presence_unavailable");
+    expect(
+        &app,
+        M::GET,
+        &format!("{path}?family=gpt"),
+        &headers,
+        Value::Null,
+        400,
+    )
+    .await;
+}
+
+#[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn research_live_pushes_public_candidates_and_recovers_current_state() {
     use crate::live::tests::frame;
@@ -1138,7 +1158,7 @@ async fn research_live_pushes_public_candidates_and_recovers_current_state() {
     let path = "/api/v1/research/live";
     let mut first = server.live(path).await;
     let mut second = server.live(path).await;
-    let mut expected = json!({"type":"research", "papers":[{"id":id.to_hex(), "status":"pending"}],
+    let mut expected = json!({"type":"research", "presenceVersion":1, "papers":[{"id":id.to_hex(), "status":"pending"}],
         "problems":[{"problemId":proof,"status":"unproved"}]});
     assert_eq!(frame(&mut first).await, expected);
     assert_eq!(frame(&mut second).await, expected);
@@ -1167,6 +1187,61 @@ async fn research_live_pushes_public_candidates_and_recovers_current_state() {
     papers.delete_one(doc! {"_id":"malformed"}).await.unwrap();
     assert_eq!(frame(&mut second).await, expected);
     second.close(None).await.unwrap();
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
+async fn research_stream_registers_only_declared_sessions_across_replicas() {
+    use crate::live::tests::{frame, Client};
+    use crate::test_http::public_stats::enable_redis;
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    const SUMMARY: &str = "/api/v1/research/presence";
+    async fn declare(socket: &mut Client, session: &str, state: &str) {
+        let message = json!({"type":"presence","session":session,"state":state,"family":"gpt"});
+        socket
+            .send(Message::Text(message.to_string().into()))
+            .await
+            .unwrap();
+        // The following ping crosses the same stream after the declaration.
+        socket
+            .send(Message::Ping(Default::default()))
+            .await
+            .unwrap();
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), socket.next()).await;
+        assert!(matches!(reply, Ok(Some(Ok(Message::Pong(_))))));
+    }
+    let (mut env, db) = mongo_fixture().await;
+    enable_redis(&mut env);
+    let a = Application::new(defaults(), &env).await.unwrap();
+    let b = Application::new(defaults(), &env).await.unwrap();
+    let first = MockServer::start(router(a.clone()).await.unwrap()).await;
+    let second = MockServer::start(router(b.clone()).await.unwrap()).await;
+    let mut old = first.live("/api/v1/research/live").await;
+    let mut new = second.live("/api/v1/research/live").await;
+    for socket in [&mut old, &mut new] {
+        assert_eq!(frame(socket).await["presenceVersion"], 1);
+    }
+    let headers = HeaderMap::new();
+    let read = |app| expect(app, M::GET, SUMMARY, &headers, Value::Null, 200);
+    assert_eq!(read(&a).await["online"], 0);
+    let id = uuid::Uuid::new_v4().to_string();
+    declare(&mut old, &id, "waiting").await;
+    assert_eq!(read(&b).await["waiting"], 1);
+    declare(&mut old, &id, "working").await;
+    assert_eq!(read(&b).await["working"], 1);
+    declare(&mut new, &id, "waiting").await;
+    declare(&mut old, &id, "waiting").await;
+    old.close(None).await.unwrap();
+    declare(&mut new, &id, "working").await;
+    let sample = read(&a).await;
+    assert_eq!(
+        sample,
+        json!({"online":1,"waiting":0,"working":1,"families":[],
+        "observedAt":sample["observedAt"],"familiesObservedAt":sample["familiesObservedAt"]})
+    );
+    new.close(None).await.unwrap();
     db.drop().await.unwrap();
 }
 
