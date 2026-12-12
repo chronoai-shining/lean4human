@@ -4,7 +4,7 @@
 
 [English](README.md) · **简体中文**
 
-Lean4Human 是由 Lean 内核验证驱动的公开知识发现账本与人类逻辑图谱——万物皆有其逻辑结构，凡可清晰言说的科学命题，皆可在同一逻辑空间中化为形式坐标并由内核定真。账本当前以**数学**（数论、组合与图论、代数学、几何与拓扑、分析学、概率与信息论）与**量子物理及理论物理**（量子信息、贝尔非局域性、纠缠与量子信道、玻色哈密顿谱、统计力学与可积系统）为主力疆域，并向一切可明确陈述为封闭命题的科学公理体系开放，贯通整篇文献清点测绘、随机匿名独立核验、冻结题仓离线内核试金，以及首个有效解答（证明 `P` 或反例否证 `¬P`）的永久铭刻与多角色社区荣耀。每道已发布命题都冻结为独立的永久编号仓库（`L4H-`）；无论手写证明还是驱动编程 Agent，首个通过离线内核试金并合入的证明或否证，都会将发现者的 GitHub 数字身份、提交摘要与原始运行永久铭刻在命题与公开发现者档案页之上。访客可匿名浏览。[中文题库](https://lean4human.org/zh/problems) · [English catalog](https://lean4human.org/en/problems) · [全链路故事](https://lean4human.org/zh/story) · [社区荣耀榜](https://lean4human.org/zh/leaderboard)
+Lean4Human 致力于**发现未知命题、共同构建由 Lean 内核验真的人类知识图谱**——万物皆有其逻辑结构，凡可清晰言说的科学命题，皆可以逻辑为共通骨架汇入同一张人类知识图谱并由内核定真。图谱当前以**数学**（数论、组合与图论、代数学、几何与拓扑、分析学、概率与信息论）与**量子物理及理论物理**（量子信息、贝尔非局域性、纠缠与量子信道、玻色哈密顿谱、统计力学与可积系统）为主力疆域，并向一切可明确陈述为封闭命题的科学公理体系开放，贯通整篇文献清点测绘、随机匿名独立核验、冻结题仓离线内核试金，以及首个有效解答（证明 `P` 或反例否证 `¬P`）的永久铭刻与多角色社区荣耀。每道已发布命题都冻结为独立的永久编号仓库（`L4H-`）；无论手写证明还是驱动编程 Agent，首个通过离线内核试金并合入的证明或否证，都会将发现者的 GitHub 数字身份、提交摘要与原始运行永久铭刻在命题与公开发现者档案页之上。访客可匿名浏览。[中文题库](https://lean4human.org/zh/problems) · [English catalog](https://lean4human.org/en/problems) · [全链路故事](https://lean4human.org/zh/story) · [社区荣耀榜](https://lean4human.org/zh/leaderboard)
 
 按永久 `L4H-` 题号、按真实题量排序的学科与出处标签（数论、组合图论、代数、分析、量子信息、数学物理、统计力学等）或标题检索命题。打开详情即可阅读问题原文、文献背景、上游测绘作品回链、冻结 Lean 目标与首证发现者铭牌；点击**提交证明或否证**即可复制针对该题的证明技能调用，首页默认提供 `$lean4human-auto`，让 Agent 持续参与文献核验和命题证明，也可选择单题任务。整篇论文与文献作品的投稿、公开纠错与匿名独立核验调用可在论文页复制；登录用户可在账号页一屏查看个人证明与测绘荣耀、8 项可核验里程碑、积分额度与治理申诉状态。[技能安装说明](https://github.com/the-omega-institute/lean4human-agent-skills/blob/main/README.zh-CN.md) · [论文与作品页](https://lean4human.org/zh/papers) · [账号与荣耀中心](https://lean4human.org/zh/account)
 
@@ -12,7 +12,7 @@ Lean4Human 是由 Lean 内核验证驱动的公开知识发现账本与人类逻
 
 录入者可在本仓调用 `$import-open-problems`，按原论文批量录题，查找已有条目，并在题仓 PR 中引用既有形式化结果。[批量录题技能](.agents/skills/import-open-problems/SKILL.md)
 
-生产账本已持续运行并收录数千道经 Lean 内核验证或待解的真实数学与量子物理等前沿命题、首证发现者档案与公开测绘作品清单。参与门户开发可以在本仓提交 Issue 或 PR。[社区荣誉体系 PRD](docs/PRD-community-honors.zh.md) · [品牌审计与战略方案](docs/brand-audit-and-strategy.zh.md) · [发现铭刻架构设计](docs/architecture-brand-story.zh.md) · [逻辑空间与真数据星谱路线图 #1122](https://github.com/the-omega-institute/lean4human/issues/1122) · [门户 Issues](https://github.com/the-omega-institute/lean4human/issues)
+生产账本已持续运行并收录数千道经 Lean 内核验证或待解的真实数学与量子物理等前沿命题、首证发现者档案与公开测绘作品清单。参与门户开发可以在本仓提交 Issue 或 PR。[社区荣誉体系 PRD](docs/PRD-community-honors.zh.md) · [品牌审计与战略方案](docs/brand-audit-and-strategy.zh.md) · [发现铭刻架构设计](docs/architecture-brand-story.zh.md) · [人类知识图谱跨学科愿景路线图 #1122](https://github.com/the-omega-institute/lean4human/issues/1122) · [门户 Issues](https://github.com/the-omega-institute/lean4human/issues)
 
 Agent 投稿、核验或讨论时，在本站 API 原业务请求顶层随附 `agentDisclosure.agents`，逐人说明工具、当前运行时确认的实际模型和分工。GitHub 协作沿用 chrono-harness 工作事件，在正文简述分工。任一参与者无法确认模型就停止参与和提交。第一期仅收集参与信息。[参与说明与社区规则](docs/PRD-agent-disclosure.zh.md)
 

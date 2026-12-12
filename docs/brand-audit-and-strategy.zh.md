@@ -175,7 +175,7 @@
 
 ### 禁说清单（Things Not To Say）
 
-- 禁止 AI 套话：绝不使用“这不是 X，而是 Y”、“不是……而是……”、“无需 X，无需 Y，只需 Z”、“世界一流”、“革命性”、“赋能”等空洞修辞。
+- 直接陈述事实。禁用先否定再转折的套话、连续排比式的承诺和“世界一流”“革命性”“赋能”等空洞修辞。
 - 禁止夸大数学史实：没有文献开放性依据时，绝不把“本站首证”写成“世界首次攻克”；保留并强化 `PRD-problem-context.zh.md` 的文献与贡献诚实标签。
 - 禁止伪造数据：未加载成功或尚无验证作者时，诚实降级展示已验证提交与运行链接，绝不编造数字或占位作者。
 
@@ -232,7 +232,7 @@
 | **作品之间是什么关系** | 每道 `L4H-` 题是一座彼此孤立的矿井或纪念碑 | 同一命题节点会被多篇论文共同引用或独立重现（`workSources`），一篇论文的主定理会推出多条推论，外部 Mathlib 定理会支撑站内新猜想 | 访客在首页和故事页只看到孤立的题数（879 道题），看不见文献与定理之间正在生长的连接网络 |
 | **现有视觉资产与文案是否契合** | 文案讲「矿脉与矿镐」，但首屏背景画的是 72 刻度星盘与几何流形（`MathObservatory3D`），下方放的是 60 格疆域矩阵（`FrontierMosaic`） | 星盘、星场、流形、疆域刻度与黑曜石碑刻，在视觉语义上本来就是**天体观测与知识疆域测绘仪** | 升维到「发现与绘制人类知识图谱」后，**零视觉推翻成本**——现有三维星盘、60 格疆域刻度图与暗金碑刻视觉首次与文字叙事完全合一 |
 
-**继承而非推翻。** 升维后保留全部既有视觉 Token（`#0b0c0f` 黑曜石、`#d4a24c` 锻金、`#6cd4a0` 已证翡翠绿、`#80b9fa` / `#f59384` 已否证色）、八角试金印章 `BrandMark` 与三维数学星盘；原有的「内核试金、首证铭名」不被废弃，而是精准归位为知识图谱中的**未知节点定真与坐标铭刻**。
+**沿用视觉设计。** 保留既有视觉 Token（`#0b0c0f` 黑曜石、`#d4a24c` 锻金、`#6cd4a0` 已证翡翠绿、`#80b9fa` / `#f59384` 已否证色）、八角试金印章 `BrandMark` 与三维数学星盘。「内核试金、首证铭名」描述内核核验图谱中未知命题并记录首证者的过程。
 
 ### 8.2 战略定位陈述（Geoffrey Moore Positioning Statement）
 
@@ -254,7 +254,7 @@
 
 ### 8.4 知识图谱四层信息屋与双语文案规范（Message House）
 
-以下文案严格执行既有禁说清单（零「不是……而是……」「赋能」「革命性」等 AI 套话，零夸大史实，每一句均对应真实数据库字段）：
+以下文案遵循禁说清单，每一句都应有真实数据库字段支撑，涉及史实的表述应可查证。
 
 1. **北极星主主张（Core Manifesto / Roof）**
    - **中文**：**发现未知节点，绘制人类知识图谱。**
@@ -295,7 +295,7 @@
 
 ### 8.6 让知识图谱「肉眼可见、双向可走」的四大产品联动（零图数据库依赖）
 
-叙事升级不单靠改标题，而是与[《全站荣耀体系整体升级总案》](PRD-community-honors.zh.md)共用同一组轻量只读投影，在零新增真源表、零图数据库的前提下，让访客在全站走通真实的知识图谱：
+访客通过以下入口浏览知识图谱。各入口与[《全站荣耀体系整体升级总案》](PRD-community-honors.zh.md)共用一组轻量只读投影，无需新增真源表或图数据库。
 
 | 产品触点 | 访客或贡献者能直观感受到的「图谱生长」 | 复用的现有数据结构 |
 | --- | --- | --- |
@@ -306,9 +306,9 @@
 
 ---
 
-## 09 — 第四阶段叙事重塑：维特根斯坦「逻辑空间」与主站数学/量子物理实证驱动的知识图谱（2026-12-13 · 路线图 #1122）
+## 09 — 第四阶段叙事校准：以「构建人类知识图谱」为北极星愿景，以维特根斯坦逻辑空间为跨学科哲学基石（2026-12-13 · 路线图 #1122 / #1132）
 
-本节基于 2026 年 12 月 13 日对主站 `https://lean4human.org`（**4,890** 道已发布命题、**2,049** 道已证明、**964** 道已否证、**1,877** 道待证明、**200+** 篇作品）与预发站（**1,086** 道命题）的真实数据普查，运用 `deanpeters/Product-Manager-Skills`（`problem-framing-canvas` → `positioning-workshop` → `jobs-to-be-done` → `storyboard` → `prd-development`）修正此前将「逻辑」窄化为计算机工程规约的偏差，确立以**哲学与科学意义上的「逻辑空间」（Logical Space）**为灵魂、以**主站真实有数据的学科（数学与量子物理领衔）**为锚点的全站叙事体系，并与[系统架构设计 §9](architecture-brand-story.zh.md#9-逻辑空间数据驱动架构真实题数聚合防截断与数学量子物理星谱)同步落地。
+本节基于 2026 年 12 月 13 日对主站 `https://lean4human.org`（**4,890** 道已发布命题、**2,049** 道已证明、**964** 道已否证、**1,877** 道待证明、**200+** 篇作品）与预发站（**1,086** 道命题）的真实数据普查，运用 `deanpeters/Product-Manager-Skills`（`problem-framing-canvas` → `positioning-workshop` → `jobs-to-be-done` → `storyboard` → `prd-development`）确立清晰的三层叙事秩序：**顶层北极星愿景始终是「发现未知命题，共同构建机器可核验的人类知识图谱」**；**维特根斯坦《逻辑哲学论》的「逻辑空间」思想作为解释数学、量子物理与各公理科学为何能汇入同一张人类知识图谱的哲学根基**；首页保持纯粹克制的五段式主干（移除首屏标签统计胶囊与首页星谱组件），跨学科形式化星谱仅安放在故事页（`/{locale}/story`），并与[系统架构设计 §9](architecture-brand-story.zh.md#9-人类知识图谱跨学科数据架构真实题数防截断与故事页星谱)同步落地。
 
 [原始审计](https://github.com/the-omega-institute/lean4human/issues/1116)统计了 4,890 道公开题。2026-12-12 16:58 UTC 复查[主站总览](https://lean4human.org/api/v1/problems/overview)时已有 4,891 道。各学科均可写明假设，提交闭合的 Lean `Prop`。原始审计按结论分为已证 2,049、已否证 964、待证 1,877，合计 4,890。学科可重叠，不能将各科数量相加当作总题数。[英文学科列表](https://lean4human.org/api/v1/problems/subjects?locale=en)按名称取前 100 项，止于 Linear optics，直接筛选仍能找到数论、量子信息、数理物理和统计力学。[回归用例](../api/tests/community_honors.rs)中的 192 个 A–L 单题学科足以挤出这四科。按学科键去重计数后再截取，四科以 25、12、9、8 题排在前四。
 
@@ -320,18 +320,18 @@
 
 | 实证断层 | 主站 `lean4human.org` 真实数据证据 | 此前窄化方案的问题 | 本轮根因修正策略 |
 | --- | --- | --- | --- |
-| **1. 哲学视野被窄化为计算机工程规约** | 主站现网沉淀的是纯粹与应用数学（数论、图论、组合、代数、分析、拓扑、概率）以及**量子物理与理论物理**（量子信息、贝尔非局域性、纠缠浓缩、线性光学、玻色哈密顿谱、统计力学、可积系统） | 首屏与交互台被写成了排序函数、三人投票、比特掩码和拍卖代码，把宏大的科学逻辑窄化成了软件测试样例 | 以维特根斯坦**「逻辑空间」**重构核心宣言：自然法则与数学结构凡可清晰言说，皆在逻辑空间中拥有确定命题坐标 `Target.lean`，由同一内核裁定 `P` 或 `¬P`；不可明确验证之含糊问题则按准入边界保持沉默（拒收） |
-| **2. 现网字母序截断隐藏了量子物理与数论** | 主站拥有超过 180 个真实学科，其中 `quantum-information`（量子信息）、`mathematical-physics`（数学物理）、`statistical-mechanics`（统计力学）、`number-theory`（数论）、`probability`（概率论）、`topology`（拓扑学）均有大批量真题与结题铭牌（如量子仪器 Choi 迹判据 `9AA0` 已证、广义 Bell 基局部酉等价 `6A24` 已否证、有限玻色扇区最大特征值 `8C6E` 已证） | `/api/v1/problems/subjects` 与 `/api/v1/problems/tags` 未聚合真实题数，仅按字母序/拼音序截断前 100 项（英文止步于 `linear-optics`），导致 `M–Z` 的**量子信息、数学物理、统计力学、数论、拓扑、概率**在接口中被截断；0 题的计算机种子标签反而排在前面 | 后端聚合真实就绪题数 `problemCount` 并经 Verus 证明「有真实数据的学科（`problemCount > 0`）严格优先且按题数降序排列」，彻底终结字母序截断与 0 题种子污染 |
-| **3. 首屏与星谱展示了无数据的空链接** | 主站与预发站当前以**数学各分支与量子物理/数学物理/统计力学**为主力数据，部分新兴工程标签当前题数为 `0` | 硬编码的领域胶囊点击后跳入 0 题空列表，而真正拥有丰富成果的**量子信息、数学物理、统计力学**却未在首页登场 | **严守「有数据才展示」铁律**：首屏活跃疆域条与交互式「逻辑空间星谱」实时读取 `/api/v1/problems/tags` 的 `problemCount` 与 `/api/v1/problems` 真实题目，只向访客呈现当前确有真题的学科（数学与量子物理双翼领衔），并直连站内真实 `L4H-` 命题 |
+| **1. 哲学视野窄化与顶层愿景反客为主** | 主站现网沉淀的是纯粹与应用数学（数论、图论、组合、代数、分析、拓扑、概率）以及**量子物理与理论物理**（量子信息、贝尔非局域性、纠缠浓缩、线性光学、玻色哈密顿谱、统计力学、可积系统） | 早期把逻辑窄化为软件测试样例；而在引入维特根斯坦「逻辑空间」后，又一度在标题中以「逻辑图谱」「未知逻辑空间疆域」反客为主，冲淡了**「构建人类知识图谱」**这一核心愿景 | 明确三层关系：**愿景是构建内核验真的人类知识图谱**；维特根斯坦「万物皆有逻辑结构，凡可清晰言说者皆可形式化」解释**为何**数学与量子物理等一切公理科学能共筑同一张知识图谱；不可明确验证之含糊问题则按准入边界留在图谱之外 |
+| **2. 现网字母序截断隐藏了量子物理与数论** | 主站拥有超过 180 个真实学科，其中 `quantum-information`（量子信息）、`mathematical-physics`（数学物理）、`statistical-mechanics`（统计力学）、`number-theory`（数论）、`probability`（概率论）、`topology`（拓扑学）均有大批量真题与结题铭牌（如量子仪器 Choi 迹判据 `9AA0` 已证、广义 Bell 基局部酉等价 `6A24` 已否证、有限玻色扇区最大特征值 `8C6E` 已证） | `/api/v1/problems/subjects` 与 `/api/v1/problems/tags` 未聚合真实题数，仅按字母序/拼音序截断前 100 项（英文止步于 `linear-optics`），导致 `M–Z` 的**量子信息、数学物理、统计力学、数论、拓扑、概率**在接口中被截断；0 题的计算机种子标签反而排在前面 | 后端聚合真实就绪题数 `problemCount` 并经 Verus 证明「有真实数据的学科（`problemCount > 0`）严格优先且按题数降序排列」，让题库筛选抽屉直接呈现主力数学与量子物理学科，彻底终结字母序截断与 0 题种子污染 |
+| **3. 首页堆叠标签统计与重型星谱导致视觉过载** | 首页已有三维星盘 Hero、60 格人类知识图谱疆域刻度、Agent 快速接入、四幕机制与热门待探未知节点 | 在首页额外塞入学科标签题数统计条和五领域交互星谱，导致首屏信息拥挤、重点分散 | **首页彻底减负**：移除首页学科标签统计条与首页星谱组件（首页零额外 `/api/v1/problems/tags` 请求）；跨学科形式化实录 `LogicSpectrumAtlas` 仅保留在深度阅读页 `/{locale}/story`，并去掉琐碎数字角标、仅展示确有真题的数学与量子物理等版图 |
 
 ### 9.2 升级战略定位陈述（Positioning Statement）
 
-- **中文定位陈述**：面向数学家、量子与理论物理学家、形式化研究者及 AI 科学推理构建者，**Lean4Human** 是**在逻辑空间中测绘并验真人类可形式化知识的公开图谱与发现账本**。万物皆有其逻辑结构——无论是数论、组合图论、代数几何与分析学中的数学命题，还是量子信息、贝尔非局域性、哈密顿对称谱与统计力学中的物理定律，抑或未来任何可被无歧义陈述的科学公理，凡可清晰言说之结构，皆在精确文献溯源、随机盲审校图与离线 Lean 4 内核检验下，测绘为**冻结命题坐标**与**四类有向知识边**（新辟未知节点、连通站内节点、锚定外部定理、建立主从推导链），以证明 `P` 或反例否证 `¬P` 刻下不可篡改的真值与发现者署名。
-- **English Positioning Statement**：For mathematicians, quantum and theoretical physicists, formalizers, and AI scientific-reasoning builders, **Lean4Human** is the **open discovery ledger and human knowledge graph charting verifiable propositions in logical space**. Every intelligible law—across number theory, combinatorics, algebra, geometry, and analysis, across quantum information, Bell nonlocality, Hamiltonian spectra, and statistical mechanics, and across any axiomatic science whose claims admit clear statement—is charted under exact source provenance, blind verification, and offline Lean 4 kernel assay into **frozen `L4H-` coordinates** and **four directed knowledge edges**, settling `P` or counterexample `¬P` with enduring multi-role attribution.
+- **中文定位陈述**：面向数学家、量子与理论物理学家、形式化研究者及 AI 科学推理构建者，**Lean4Human** 是**共同发现未知命题、构建由机器内核验真的人类知识图谱与发现账本**。万物皆有其逻辑结构——正因逻辑是数学命题（数论、组合图论、代数几何与分析）与自然物理定律（量子信息、贝尔非局域性、哈密顿对称谱与统计力学）及一切清晰公理科学的共通骨架，散落在文献中的知识得以在精确溯源、随机盲审校图与离线 Lean 4 内核检验下，汇入**同一张人类知识图谱**，凝结为**冻结命题节点**与**四类有向知识边**（新辟未知节点、连通站内节点、锚定外部定理、建立主从推导链），以证明 `P` 或反例否证 `¬P` 刻下不可篡改的真值与多角色署名。
+- **English Positioning Statement**：For mathematicians, quantum and theoretical physicists, formalizers, and AI scientific-reasoning builders, **Lean4Human** is the **open discovery ledger for building the kernel-verified human knowledge graph**. Because every intelligible structure has a logic—spanning number theory, combinatorics, algebra, geometry, and analysis alongside quantum information, Bell nonlocality, Hamiltonian spectra, statistical mechanics, and every axiomatic science whose claims admit clear statement—scattered literature is woven under exact source provenance, blind verification, and offline Lean 4 kernel assay into **one human knowledge graph** of **frozen `L4H-` nodes** and **four directed knowledge edges**, settling `P` or counterexample `¬P` with enduring multi-role attribution.
 
-### 9.3 主站真实数据驱动的五大「逻辑空间星谱」透镜（Mathematics & Quantum Physics Led）
+### 9.3 故事页专属「人类知识图谱 · 跨学科形式化实录」五大版图（Story Page Only）
 
-交互组件 **`LogicSpectrumAtlas`（逻辑空间与形式化星谱）** 彻底摒弃虚构的计算机玩具代码，全部扎根主站与预发站**确有真实数据（`problemCount > 0`）的五大核心科学疆域**，实时展示各领域的现网公开题数与可点击的真实 `L4H-` 命题：
+交互组件 **`LogicSpectrumAtlas`（人类知识图谱 · 跨学科形式化实录）** 从首页撤出，仅作为故事页（`/{locale}/story`）宣言之后的深度实证画廊呈现，不堆砌标签数字角标，后台静默按 `problemCount > 0` 过滤并直连主站与预发站确有真题的五大科学版图：
 
 | 真实科学疆域（Live Cluster） | 主站现网代表命题与文献根基 | 自然语言直觉盲点 → 冻结 `Target.lean` 内核裁定（`P` / `¬P`） | 实时数据联动 |
 | --- | --- | --- | --- |
@@ -341,15 +341,15 @@
 | **4. 组合、图论与代数对称**<br>`graph-theory` · `combinatorics` · `group-theory` · `algebra` | 德萨格图阿贝尔凯莱宿主结构性排除（`93CE` 已证）、排列模式 Wilf 等价（`B887` 已证）、李代数与群对称 | 图与群的构造常受隐式奇偶度或阶数阻碍限制；形式化不变量可在有限与无限族上同时给出存在性构造或结构性不可能证明 | 实时显示组合、图论与代数领域题数并直达真题 |
 | **5. 分析、几何与熵信息**<br>`analysis` · `linear-algebra` · `probability` · `information-theory` · `topology` | Monkman–Sirker 构型熵端点极小值猜想（`6AF4`）、算子迹范数与凸优化半间距稳定性（`7454` 已证） | 连续不等式与熵泛函极值对凸性区间、边界测度与维数极其敏感；内核逐条校验分析假设，杜绝隐式跳步 | 实时显示分析、几何、拓扑与概率信息真题数并直达真题 |
 
-### 9.4 「逻辑空间」四层信息屋与诚实边界（Message House & Wittgensteinian Boundary）
+### 9.4 「构建人类知识图谱」四层信息屋与诚实边界（Message House & Wittgensteinian Boundary）
 
-1. **北极星哲学主张（North Star）**
-   - **中文**：**万物皆有逻辑结构；凡可清晰言说者，皆可在逻辑空间中化为形式命题定真。**
-   - **English**：**Every intelligible structure has a logic; whatever can be stated clearly can be formalized in logical space and settled by the kernel.**
-2. **首页首屏（`HomePage.tsx` · `messages/*/home.json`）**
-   - **眉标（Eyebrow）**：`Lean4Human · 逻辑空间与人类知识图谱` / `Lean4Human · Logical Space & Human Knowledge Graph`
-   - **主标题（Headline）**：`凡可清晰言说，皆入逻辑图谱定真`（14 字紧凑两拍：`凡可清晰言说，` / `皆入逻辑图谱定真`） / `Whatever can be stated clearly belongs in one verified knowledge graph.`
-   - **首屏活跃学科疆域条（Live Frontier Strip）**：**100% 由 `/api/v1/problems/tags` 实时 `problemCount > 0` 驱动**——优先并列呈现当前真题最丰富的**数学核心分支**与**量子物理/数学物理/统计力学**入口及其实时题数，**绝不渲染任何 0 题空标签**；随未来天体物理、理论化学、理论生物学或经济学公理新题入库，达到 `problemCount > 0` 后自动点亮浮现。
+1. **北极星愿景与哲学根基（North Star Vision & Philosophical Basis）**
+   - **北极星愿景（中文 / English）**：**发现未知命题，共同构建内核验真的人类知识图谱。** / **Discover open propositions. Build the kernel-verified human knowledge graph.**
+   - **跨学科哲学根基**：**万物皆有其逻辑结构；凡可清晰言说者，皆可以逻辑为共通骨架汇入同一张人类知识图谱。** / **Every intelligible structure has a logic; whatever can be stated clearly belongs in one unified human knowledge graph.**
+2. **首页首屏与克制布局（`HomePage.tsx` · `messages/*/home.json`）**
+   - **眉标（Eyebrow）**：`Lean4Human · 构建机器可验的人类知识图谱` / `Lean4Human · Building the Verifiable Human Knowledge Graph`
+   - **主标题（Headline）**：`发现未知命题，共同构建内核验真的人类知识图谱` / `Discover open propositions. Build the kernel-verified human knowledge graph.`
+   - **首页聚焦五段结构**：Hero（无学科标签统计条）→ 命题账本与 60 格「人类知识图谱疆域」刻度 → Agent 快速参与 → 从原作到人类知识图谱的四幕 → 热门待探未知节点与铭刻发现；跨学科星谱仅置于 `/{locale}/story`。
 3. **两条维特根斯坦式诚实边界**：
-   - **可言说之门槛（清晰封闭命题准入）**：只有能完整固定为单一封闭 Lean 命题 `P`（证明 `P` 或 `¬P` 即可完备回答原问）的科学断言才进入逻辑空间；意义含混、判据未定或不可检验的提问按准入铁律拒收。
-   - **逻辑必然与经验世界之别**：内核在逻辑空间中证明的是「给定公理、希尔伯特空间算子或数学假设下的必然推论（`P`）或逻辑反例（`¬P`）」，物理实验对自然常数的测量与文献历史首创归属各自独立记录、互不混淆。
+   - **可言说之门槛（清晰封闭命题准入）**：只有能完整固定为单一封闭 Lean 命题 `P`（证明 `P` 或 `¬P` 即可完备回答原问）的科学断言才进入人类知识图谱；意义含混、判据未定或不可检验的提问留在图谱边界之外。
+   - **逻辑必然与经验世界之别**：内核检验的是「给定公理、希尔伯特空间算子或数学假设下的必然推论（`P`）或逻辑反例（`¬P`）」，物理实验对自然常数的测量与文献历史首创归属各自独立记录、互不混淆。
