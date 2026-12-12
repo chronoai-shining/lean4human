@@ -8,7 +8,7 @@ const contracts = new Map([
     'spec/template-contract.zh.md', 'api/tests/fixtures/mathesis/template-contract.json'
   ] }],
   [template, { branch: 'main', paths: [
-    workflow, 'lean/targets.json', '.github/workflows/paper-proof.yml',
+    '.github/workflows/layer-lean4human-contract.yml', 'lean/targets.json', '.github/workflows/paper-proof.yml',
     '.github/workflows/paper-publish.yml', '.chrono-harness/template-answers.yml',
     'lean/engineering/.chrono-harness/template-answers.yml'
   ] }]
@@ -28,9 +28,20 @@ module.exports = async function guard(github, context, authorization) {
   const repo = context.repo
   const slug = repo.owner + '/' + repo.repo
   const contract = contracts.get(slug)
-  const { base, head, number } = context.payload.pull_request
+  if (!contract) throw Error('Invalid repository')
+  const run = context.payload.workflow_run
+  const requested = context.payload.inputs?.pr
+  const candidates = run
+    ? await github.paginate(github.rest.pulls.list, {
+        ...repo, state: 'open', base: contract.branch, head: run.head_repository.owner.login + ':' + run.head_branch
+      })
+    : [(await github.rest.pulls.get({ ...repo, pull_number: Number(requested) })).data]
+  const matches = candidates.filter(pr => pr.state === 'open' && pr.base.ref === contract.branch &&
+    (run ? pr.head.sha === run.head_sha && pr.head.repo?.id === run.head_repository.id : pr.number === Number(requested)))
+  if (matches.length !== 1) throw Error('Expected one open PR with the requested head')
+  const { base, head, number } = matches[0]
   const oid = /^[0-9a-f]{40}$/
-  if (!contract || contract.branch !== base.ref || !Number.isSafeInteger(number) || number < 1 ||
+  if (!Number.isSafeInteger(number) || number < 1 ||
       !oid.test(head.sha) || !oid.test(base.sha)) throw Error('Invalid repository or PR coordinates')
 
   const check = {

@@ -15,10 +15,12 @@ function request(repo, change, authorization) {
   const ref = repo === site ? 'dev' : 'main'
   const context = {
     repo: { owner, repo: name }, runId: 1,
-    payload: { pull_request: { number: 12, base: { ref, sha: base }, head: { sha: head } } }
+    payload: { workflow_run: { head_sha: head, head_branch: 'test', head_repository: { id: 42, owner: { login: owner } } } }
   }
   const checks = []
-  const github = { rest: {
+  const pull = { state: 'open', number: 12, base: { ref, sha: base }, head: { sha: head, repo: { id: 42 } } }
+  const github = { paginate: async () => [pull], rest: {
+    pulls: { get: async () => ({ data: pull }) },
     repos: { compareCommitsWithBasehead: async args => {
       assert.equal(args.basehead, base + '...' + head)
       return { data: { merge_base_commit: { sha: common } } }
@@ -32,8 +34,18 @@ function request(repo, change, authorization) {
     } },
     checks: { create: async value => checks.push(value) }
   } }
-  return { checks, run: () => guard(github, context, authorization) }
+  return { checks, context, run: () => guard(github, context, authorization) }
 }
+
+test('stale events cannot select a different PR, manual recovery uses the current PR', async () => {
+  const { run, context, checks } = request(site, () => {})
+  context.payload.workflow_run.head_sha = common
+  await assert.rejects(run, /one open PR/)
+  assert.equal(checks.length, 0)
+  context.payload = { inputs: { pr: '12' } }
+  await run()
+  assert.equal(checks[0].head_sha, head)
+})
 
 test('unrelated changes use the PR fork point, not a moving target tip', async () => {
   const { checks, run } = request(site, data => data.tree.push({ path: 'README.md', sha: head }))
@@ -60,7 +72,7 @@ test('both callers, the contract fixture, the guard and template inputs are prot
   for (const [repo, paths] of [
     [site, [workflow, '.github/template-contract.cjs', '.github/template-contract.test.cjs',
       'api/tests/fixtures/mathesis/template-contract.json']],
-    [template, [workflow, 'lean/targets.json', '.github/workflows/paper-proof.yml',
+    [template, ['.github/workflows/layer-lean4human-contract.yml', 'lean/targets.json', '.github/workflows/paper-proof.yml',
       '.github/workflows/paper-publish.yml', '.chrono-harness/template-answers.yml',
       'lean/engineering/.chrono-harness/template-answers.yml']]
   ]) {

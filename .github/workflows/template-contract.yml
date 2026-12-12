@@ -1,8 +1,14 @@
 name: Template contract
 on:
-  pull_request_target:
-    branches: [dev]
-    types: [opened, synchronize, reopened, ready_for_review, edited]
+  workflow_run:
+    workflows: ['Publish Nyx app']
+    types: [requested]
+  workflow_dispatch:
+    inputs:
+      pr:
+        type: number
+        required: true
+        description: Open pull request number
   pull_request:
     paths:
       - .github/template-contract*.cjs
@@ -20,17 +26,18 @@ jobs:
           persist-credentials: false
       - run: node --test .github/template-contract.test.cjs
   authorize:
-    if: github.event_name == 'pull_request_target' && github.repository == 'the-omega-institute/lean4human'
+    if: (github.event.workflow_run.event == 'pull_request' || github.event_name == 'workflow_dispatch') && github.ref_name == github.event.repository.default_branch && github.repository == 'the-omega-institute/lean4human'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
       checks: write
+      pull-requests: read
     steps:
       # Only the trusted guard is checked out. Candidate trees are read as Git data.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.sha }}
           sparse-checkout: .github/template-contract.cjs
           sparse-checkout-cone-mode: false
           persist-credentials: false
