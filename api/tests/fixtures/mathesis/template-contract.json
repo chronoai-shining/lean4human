@@ -11,13 +11,13 @@
       "lean_toolchain": "leanprover/lean4:v4.35.0",
       "mathlib_revision": "56a005855ea17e0b0958f73ec801ae140b0a1679"
     },
-    "harness_revision": "f415a814c3444d318fe37245d6995e954c6a7799",
+    "harness_revision": "84009d86218d9cbd7ae39fa138402d8f2b212e07",
     "repository": "the-omega-institute/lean4human-prover-template",
     "schema": "mathesis.paper-targets.v1",
     "targets": {}
   },
-  "proofSha256": "7ab471ce6c59fe9380f4ac44569539a385376bfc0bf2a53a0dda0fd96eb8751d",
-  "publishSha256": "9011b38cced0040b8342ce2923e78dd06676e34e87020c1ed15942b1f22dd73c",
+  "proofSha256": "bd410478fb806f7fd65b7938e032d97800add62935327dadf7dce21d8c490a0a",
+  "publishSha256": "5a7cf89dbbc8a4c2881d1c556df08aeeb3fba664df5edd633441cf99d33d5ea3",
   "receiptUploadStep": 18,
   "resolveUpstream": true
 }

@@ -40,7 +40,7 @@
 
 ## 准备推送与正式检查
 
-[Mathesis f415a81](https://github.com/the-omega-institute/mathesis/commit/f415a814c3444d318fe37245d6995e954c6a7799) 按题仓组织核对模板全名和数字 ID。`lean4human` 只接受生产模板（`1479728351`），`lean4human-staging` 只接受预发布模板（`1494331159`）。仅当非 fork 题仓的 main 普通推送由指定 App 发送和签名，父提交唯一、文件清单只有 `problem.json`、登记未变且仍为空或准备中的匹配校正时，才按准备推送处理。其余情况保留完整证明作业。此判断不产生准入或证明回执。旧题仍按各自检查器版本和工作流摘要核验。
+[Mathesis 84009d8](https://github.com/the-omega-institute/mathesis/commit/84009d86218d9cbd7ae39fa138402d8f2b212e07) 按题仓组织核对模板全名和数字 ID。`lean4human` 只接受生产模板（`1479728351`）和 `lean4human[bot]`（`363727369`），`lean4human-staging` 只接受预发布模板（`1494331159`）和 `lean4human-staging[bot]`（`366727284`）。仅当非 fork 题仓的 main 普通推送由指定 App 发送和签名，父提交唯一、文件清单只有 `problem.json`、登记未变且仍为空或准备中的匹配校正时，才按准备推送处理。其余情况保留完整证明作业。此判断不产生准入或证明回执。旧题仍按各自检查器版本和工作流摘要核验。
 
 ## 固定输入与证据
 
