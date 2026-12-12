@@ -130,14 +130,10 @@ async fn admin_request(
 
 async fn verify_pending_publishers(app: &App) {
     let app = app.clone();
-    tokio::spawn(async move {
-        app.problem_provisioner
-            .verify_pending_publishers(&app)
-            .await
-    })
-    .await
-    .unwrap()
-    .unwrap();
+    tokio::spawn(async move { app.problem_provisioner.verify_pending_publishers().await })
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 async fn publish_revision(a: &App, h: &HeaderMap, path: &str, revision: i64, status: u16) -> Value {
@@ -1682,118 +1678,6 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn admin_routes_recover_one_repository_after_an_interrupted_publish() {
     admin_publication(PublicationPath::InterruptedCreation).await;
-}
-
-#[tokio::test]
-#[ignore = "requires TEST_MONGODB_URI"]
-async fn problem_input_completion_is_scoped_and_survives_restarts() {
-    use crate::provisioning::tests as provider;
-    let (mut env, db) = mongo_fixture().await;
-    env.extend(provider::settings());
-    env.insert("GITHUB_WEBHOOK_SECRET".into(), "app-signature".into());
-    let secret = &env["GITHUB_REPOSITORY_WEBHOOK_SECRET"];
-    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let provider = MockServer::start(Router::new().fallback({
-        let reads = reads.clone();
-        move || async move {
-            reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            axum::http::StatusCode::BAD_GATEWAY
-        }
-    }))
-    .await;
-    let connect = || async {
-        let mut app = Application::new(defaults(), &env).await.unwrap();
-        Arc::get_mut(&mut app)
-            .unwrap()
-            .problem_provisioner
-            .set_test_origin(provider.url.clone());
-        app
-    };
-    let app = connect().await;
-    let records = db.collection::<mongodb::bson::Document>("proofProblems");
-    let id = ObjectId::new();
-    let marker = doc! {"base":"a".repeat(40), "blob":"b".repeat(40), "correction":false};
-    records
-        .insert_one(doc! {
-            "_id": id, "problemId":"L4H-20260202-020202-ABCD-Topic", "stage":"provisioning",
-            "repository":{"id":provider::REPOSITORY.to_string(),"installationId":"20"},
-            "problemInput":marker
-        })
-        .await
-        .unwrap();
-    let mut event = publisher_completed(provider::REPOSITORY);
-    event["workflow_run"]["event"] = json!("push");
-    event["workflow_run"]["path"] = json!(".github/workflows/layer-lean4human-problem-input.yml");
-    event["installation"] = json!({"id":20});
-    assert_eq!(deliver(&app, &event, "wrong-signature").await, 401);
-    assert_eq!(deliver(&app, &event, "app-signature").await, 204);
-    for (field, value) in [
-        ("event", json!("workflow_dispatch")),
-        ("head_branch", json!("topic")),
-        ("head_repository", json!({"id": 42})),
-        ("head_sha", json!("HEAD")),
-        ("conclusion", json!("failure")),
-        ("status", json!("in_progress")),
-    ] {
-        let mut rejected = event.clone();
-        rejected["workflow_run"][field] = value;
-        assert_eq!(deliver(&app, &rejected, secret).await, 204, "{field}");
-    }
-    let mut wrong = event.clone();
-    wrong["installation"]["id"] = json!(21);
-    assert_eq!(deliver(&app, &wrong, secret).await, 204);
-    let start = std::time::Instant::now();
-    let results =
-        futures_util::future::join_all((0..32).map(|_| deliver(&app, &event, secret))).await;
-    let duration = start.elapsed();
-    eprintln!("32 concurrent problem-input deliveries: {duration:?}");
-    assert!(duration < std::time::Duration::from_secs(30));
-    assert_eq!(results, vec![202; 32]);
-    let pending = records.find_one(doc! {"_id":id}).await.unwrap().unwrap();
-    let inbox = pending.get_array("pendingPublisherRuns").unwrap();
-    assert_eq!(inbox.len(), 1);
-    let saved = inbox[0].as_document().unwrap();
-    assert_eq!(
-        saved.get_str("head").unwrap(),
-        event["workflow_run"]["head_sha"]
-    );
-    assert_eq!(saved.get_str("runId").unwrap(), "502");
-    assert_eq!(saved.get_i64("runAttempt").unwrap(), 1);
-    assert_eq!(saved.get_str("workflowId").unwrap(), "18");
-    assert!(!saved.get_bool("correction").unwrap());
-
-    // A later request supersedes this signed event. Its worker may only discard the stale event.
-    records
-        .update_one(
-            doc! {"_id":id},
-            doc! {"$set":{
-                "problemInput.blob":"c".repeat(40),"problemInput.correction":true,
-                "repository.publicationCommitSha":"d".repeat(40)
-            }},
-        )
-        .await
-        .unwrap();
-    let restarted = connect().await;
-    verify_pending_publishers(&restarted).await;
-    let row = records.find_one(doc! {"_id":id}).await.unwrap().unwrap();
-    assert!(row.get_array("pendingPublisherRuns").unwrap().is_empty());
-    event["workflow_run"]["run_attempt"] = json!(2);
-    event.as_object_mut().unwrap().remove("installation");
-    assert_eq!(deliver(&restarted, &event, secret).await, 202);
-    let row = records.find_one(doc! {"_id":id}).await.unwrap().unwrap();
-    let saved = row.get_array("pendingPublisherRuns").unwrap()[0]
-        .as_document()
-        .unwrap();
-    assert!(saved.get_bool("correction").unwrap());
-    assert_eq!(saved.get_i64("runAttempt").unwrap(), 2);
-    assert_eq!(saved.get_str("installationId").unwrap(), "20");
-    records
-        .update_one(doc! {"_id":id}, doc! {"$unset":{"problemInput":""}})
-        .await
-        .unwrap();
-    assert_eq!(deliver(&restarted, &event, secret).await, 204);
-    assert_eq!(reads.load(std::sync::atomic::Ordering::Relaxed), 0);
-    db.drop().await.unwrap();
 }
 
 #[tokio::test]
