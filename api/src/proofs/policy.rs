@@ -47,31 +47,6 @@ pub fn source_review_wakeup(
     completed && (succeeded || skipped || failed) && exact_workflow && pull_target
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(accept =>
-    ensures accept <==> successful && repository_signed && same_repository && main && push,
-))]
-pub fn problem_input_wakeup(
-    successful: bool,
-    repository_signed: bool,
-    same_repository: bool,
-    main: bool,
-    push: bool,
-) -> bool {
-    successful && repository_signed && same_repository && main && push
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(keep =>
-    ensures keep <==> !repeated && (transport || server || uncertain_read),
-))]
-pub fn retry_problem_input(
-    repeated: bool,
-    transport: bool,
-    server: bool,
-    uncertain_read: bool,
-) -> bool {
-    !repeated && (transport || server || uncertain_read)
-}
-
 /// An outer None ignores the event. An inner None reconciles every open PR.
 #[cfg_attr(verus_keep_ghost, verus_spec(scope =>
     ensures
