@@ -7,8 +7,13 @@ const count = z.number().int().nonnegative()
 const optionalText = text.optional()
 const jsonObject = z.record(text, z.unknown())
 const pointForm = z.enum(['proved-in-source', 'conjecture', 'open-question', 'definition', 'other'])
+const externalFields = {
+  externalEvidence: z.enum(['lean', 'legacy-lean', 'reference']).optional(),
+  leanDeclaration: optionalText,
+}
 const disposition = z.object({
   kind: z.enum(dispositions), reason: text, searchEvidence: text, target: optionalText,
+  ...externalFields,
   publication: jsonObject.optional(), proposal: jsonObject.optional(),
 })
 const point = z.object({
@@ -79,6 +84,7 @@ const topologyEdge = z.object({
   locator: text, locatorLabel: optionalText, form: pointForm,
   kind: z.enum(['create', 'local', 'external', 'derived']),
   target: optionalText, problemId: optionalText, problemTitle: optionalText,
+  ...externalFields,
   problemStatus: z.enum(workProblemStatuses).optional(), publicationStage: optionalText,
 })
 const workTopology = z.object({
@@ -163,6 +169,17 @@ export type PaperWork = z.infer<typeof work>
 export type PaperWorkDetail = z.infer<typeof paperWorkDetail>
 export type WorkTopology = z.infer<typeof workTopology>
 export type TopologyEdge = z.infer<typeof topologyEdge>
+
+// A receipt can use the proposal's evidence only when both point to the same source.
+export function externalSource(item?: Pick<TopologyEdge, 'target' | 'externalEvidence' | 'leanDeclaration'>, target = item?.target) {
+  if (target && item?.target === target) {
+    const type = item.externalEvidence
+    if (type === 'lean' && item.leanDeclaration?.trim()) return { type, declaration: item.leanDeclaration } as const
+    if (type === 'legacy-lean' || type === 'reference') return { type } as const
+  }
+  return { type: 'unknown' } as const
+}
+
 export type StoredReport = z.infer<typeof report>
 type ReviewCounts = z.infer<typeof reviewCounts>
 type PaperHistoryRecord = z.infer<typeof history>

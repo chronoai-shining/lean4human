@@ -28,6 +28,7 @@ fn field<'a>(row: &'a Document, name: &str) -> Result<&'a str> {
 struct Item {
     receipt: Document,
     draft: Option<Document>,
+    external: Option<workflow::ExternalEvidence>,
 }
 
 // verus-boundary 5d045a74e62bcdd5acac3155ddea3f6809c1a1adaa3f6154e2291cc56f970e74 Decodes the frozen BSON points, validates statement uniqueness and dependency resolution, obtains reviewed targets and constructs the stored plan and receipts.
@@ -66,6 +67,7 @@ fn prepare(round: &Document) -> Result<Vec<Item>> {
         }
         let mut draft = None;
         let mut parent = None;
+        let mut external = None;
         match kind {
             "create" => {
                 // The full statement includes the assumptions. A textual match
@@ -109,14 +111,8 @@ fn prepare(round: &Document) -> Result<Vec<Item>> {
             }
             "external" => {
                 let target = field(decision, "target")?;
-                let url = url::Url::parse(target).map_err(|_| INVALID)?;
-                if url.scheme() != "https"
-                    || url.host_str().is_none()
-                    || !url.username().is_empty()
-                    || url.password().is_some()
-                {
-                    return Err(INVALID);
-                }
+                let declaration = decision.get_str("leanDeclaration").ok();
+                external = Some(super::external_evidence(target, declaration));
                 receipt.insert("target", target);
             }
             "derived" => {
@@ -128,7 +124,11 @@ fn prepare(round: &Document) -> Result<Vec<Item>> {
             _ => return Err(INVALID),
         }
         dependencies.push(parent);
-        items.push(Item { receipt, draft });
+        items.push(Item {
+            receipt,
+            draft,
+            external,
+        });
     }
     let parents = dependencies
         .into_iter()
@@ -210,6 +210,15 @@ async fn insert_numbered(c: &Collection<Document>, source: &Document) -> Result<
 
 // verus-boundary f77760c6e6f973a68aa18f05a68c3d1ec2d3bf86c52b9bde270bf42c5cbc3352 Looks up an existing numbered publication before applying valid_new_slug and the verified draft insertion decision to its MongoDB write.
 async fn handle_item(c: &Collection<Document>, item: &Item, commit: bool) -> Result<Document> {
+    if item
+        .external
+        .is_some_and(|e| e != workflow::ExternalEvidence::Lean)
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "paper_external_lean_required",
+        ));
+    }
     let mut receipt = item.receipt.clone();
     if let Some(draft) = &item.draft {
         let found = inspect_draft(c, draft).await?;

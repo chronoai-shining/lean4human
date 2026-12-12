@@ -746,6 +746,7 @@ pub(super) async fn reviewer_history(
                 "report.checks.locator":1, "report.checks.faithful":1, "report.checks.evidence":1,
                 "report.checks.sourceDigest":1, "report.checks.targetDigest":1,
                 "report.checks.disposition.kind":1, "report.checks.disposition.target":1,
+                "report.checks.disposition.leanDeclaration":1,
                 "report.checks.disposition.reason":1, "report.checks.disposition.searchEvidence":1,
                 "report.findings.locator":1, "report.findings.claim":1, "report.findings.evidence":1,
                 "report.responses.id":1, "report.responses.verdict":1, "report.responses.evidence":1,

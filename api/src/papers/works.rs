@@ -209,6 +209,7 @@ fn topology_lookup(locale: &str, work: &str) -> Document {
                 "planResults":{"$slice":[{"$filter":{"input":"$planResults","as":"receipt",
                     "cond":{"$in":["$$receipt.kind",["create","local","external","derived"]]}}},TOPOLOGY_LIMIT]},
                 "points.locator":1,"points.locatorLabel":1,"points.form":1,"points.disposition.target":1,
+                "points.disposition.leanDeclaration":1,
             }},
             {"$lookup":{"from":"proofProblems","localField":"planResults.problemId","foreignField":"problemId",
                 "pipeline":[{"$match":problems::ready()},{"$project":{"_id":0,"problemId":1,
@@ -275,7 +276,17 @@ fn topology(row: &Document) -> Result<Value> {
             target.filter(|_| show_problem || matches!(kind, "external" | "derived"))
         {
             edge["target"] = json!(target);
+            if kind == "external" {
+                if let Some(declaration) = point
+                    .and_then(|(_, p)| p.get_document("disposition").ok())
+                    .filter(|d| d.get_str("target").ok() == Some(target))
+                    .and_then(|d| d.get_str("leanDeclaration").ok())
+                {
+                    edge["leanDeclaration"] = json!(declaration);
+                }
+            }
         }
+        super::describe_external(&mut edge);
         if show_problem {
             let problem = problem.ok_or(DATA)?;
             edge["problemId"] = json!(text_field(problem, "problemId")?);

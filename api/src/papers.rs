@@ -134,9 +134,15 @@ struct Disposition {
     /// Describe what you found in the surrounding prose, including searches with no matches.
     #[schema(examples("This search returned no matches in mathlib4 at review time. https://github.com/search?q=repo%3Aleanprover-community%2Fmathlib4%20grid_4d_partition&type=code"))]
     search_evidence: String,
-    /// A public problem ID, fixed external URL, or parent locator as chosen by kind.
+    /// A public problem ID, parent locator, or (external only) a GitHub source permalink
+    /// https://github.com/OWNER/REPO/blob/COMMIT/PATH.lean#Lstart[-Lend] at a full lowercase SHA.
+    /// Bibliographic references belong in searchEvidence. Compare hypotheses and coverage in reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     target: Option<String>,
+    /// Required only for external, both on submission and independent review.
+    /// Fully qualified Lean declaration read at target, for example Nat.add_zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lean_declaration: Option<String>,
     /// Publication material for this new target. The reviewed point form is inherited
     /// when absent from tags. A different primary form is rejected at submission.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -160,6 +166,76 @@ fn source_url(raw: &str) -> Result<url::Url> {
     }
     Ok(u)
 }
+// Decode the original permalink without accepting a path normalized by the URL parser.
+fn lean_lines(target: &str) -> Option<(u32, u32)> {
+    use crate::repository_policy::{identifier_field, IdentifierField};
+    let url = source_url(target).ok()?;
+    if url.as_str() != target || url.query().is_some() || !target.starts_with("https://github.com/")
+    {
+        return None;
+    }
+    let mut path = url.path_segments()?;
+    for _ in 0..2 {
+        let component = path.next()?;
+        if component.is_empty()
+            || !identifier_field(component.as_bytes(), IdentifierField::Component)
+        {
+            return None;
+        }
+    }
+    if path.next()? != "blob" {
+        return None;
+    }
+    let commit = path.next()?;
+    if commit.len() != 40 || !identifier_field(commit.as_bytes(), IdentifierField::LowerHex) {
+        return None;
+    }
+    let stem = path.next_back()?.strip_suffix(".lean")?;
+    if path
+        .chain([stem])
+        .any(|part| part.is_empty() || part.to_ascii_lowercase().contains("%2f"))
+    {
+        return None;
+    }
+    let line = |s: &str| {
+        let number = s.strip_prefix('L')?;
+        let value = number.parse::<u32>().ok()?;
+        (value.to_string() == number).then_some(value)
+    };
+    let fragment = url.fragment()?;
+    let (first, last) = fragment.split_once('-').unwrap_or((fragment, fragment));
+    Some((line(first)?, line(last)?))
+}
+
+fn external_evidence(target: &str, declaration: Option<&str>) -> workflow::ExternalEvidence {
+    let lines = lean_lines(target);
+    let (first, last) = lines.unwrap_or_default();
+    let named = declaration.is_some_and(|name| {
+        checked_text(name, 512)
+            && name.split('.').all(|part| {
+                let mut chars = part.chars();
+                chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
+                    && chars.all(|c| c.is_alphanumeric() || matches!(c, '_' | '\'' | '₀'..='₉'))
+            })
+    });
+    workflow::external_evidence(lines.is_some(), first, last, named)
+}
+
+fn describe_external(data: &mut Value) {
+    if data["kind"] != "external" {
+        return;
+    }
+    let evidence = external_evidence(
+        data["target"].as_str().unwrap_or_default(),
+        data["leanDeclaration"].as_str(),
+    );
+    data["externalEvidence"] = json!(match evidence {
+        workflow::ExternalEvidence::Lean => "lean",
+        workflow::ExternalEvidence::LegacyLean => "legacy-lean",
+        workflow::ExternalEvidence::Reference => "reference",
+    });
+}
+
 impl Disposition {
     // A derived target is a displayed parent locator. Local IDs and external URLs have their own parsers.
     // verus-boundary e3a54adef82d54af818fb5dce0fc800236da43ce0c9b751f2aafedb842a10ee4 Decodes the disposal kind and routes the displayed locator and localized reading fields to their display validators.
@@ -170,6 +246,7 @@ impl Disposition {
             proposal,
             reason: _,
             search_evidence: _,
+            lean_declaration: _,
             publication: _,
         } = self;
         if let Some(proposal) = proposal {
@@ -186,7 +263,13 @@ impl Disposition {
         let target = self.target.as_deref();
         let (required, valid_target) = match self.kind {
             DispositionKind::Local => (true, target.map(problem_ids::valid)),
-            DispositionKind::External => (true, target.map(|t| source_url(t).is_ok())),
+            DispositionKind::External => (
+                true,
+                target.map(|t| {
+                    external_evidence(t, self.lean_declaration.as_deref())
+                        == workflow::ExternalEvidence::Lean
+                }),
+            ),
             DispositionKind::Derived => (true, target.map(|t| checked_text(t, 512))),
             DispositionKind::Create | DispositionKind::Uncertain => (false, target.map(|_| false)),
         };
@@ -196,7 +279,7 @@ impl Disposition {
             required,
             valid_target,
         );
-        if valid {
+        if valid && (self.kind == DispositionKind::External || self.lean_declaration.is_none()) {
             Ok(())
         } else {
             Err(BAD)
@@ -613,6 +696,11 @@ fn inventory_view(row: &Document, purpose: MaterialUse) -> Result<Value> {
             .iter_mut()
             .zip(row.get_array("points").map_err(|_| DATA)?)
         {
+            if matches!(purpose, MaterialUse::Read) {
+                if let Some(disposition) = point.get_mut("disposition") {
+                    describe_external(disposition);
+                }
+            }
             if point["disposition"]["kind"] == "create" {
                 let material = publishing::paper_review::material(
                     row,
@@ -1265,7 +1353,8 @@ fn approves(
             check.faithful,
             saved.kind != DispositionKind::Uncertain,
             saved.kind == check.disposition.kind,
-            saved.target == check.disposition.target,
+            saved.target == check.disposition.target
+                && saved.lean_declaration == check.disposition.lean_declaration,
         );
         if check.faithful
             && saved.kind == DispositionKind::Create
