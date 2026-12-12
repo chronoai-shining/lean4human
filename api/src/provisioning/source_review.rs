@@ -130,7 +130,7 @@ pub(super) async fn verify_site_pull(
     Ok(source)
 }
 
-// verus-boundary ce24a69a999e1adb329cd79d4041a7e16170b7928e6b46b38b31669fb78815fc Binds PR and merger observations to the verified source or portal actor with site_review_pull.
+// verus-boundary 4efd4c4c54984bc23556095cd65157dc6318fe675cb7424b70b18e12ca3e9b2d Binds PR and merger observations to the verified source or repository-specific portal actor with site_review_pull.
 fn check_site_pull(
     evidence: &ReviewSource,
     repo: &Repository,
@@ -143,7 +143,7 @@ fn check_site_pull(
         .unwrap_or(positive(&source["author"]["id"])?);
     let is_author = |user: &Value| {
         user["id"] == actor
-            && (evidence.generated_actor.is_none() || user["login"] == "lean4human[bot]")
+            && (evidence.generated_actor.is_none() || problem_input::portal_author(repo, user))
     };
     require(
         crate::repository_policy::site_review_pull(crate::repository_policy::SiteReviewPull {

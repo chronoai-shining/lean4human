@@ -319,10 +319,10 @@ pub(crate) fn problem_input_confirmed(
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
-    ok == (bot && login && id == 363727369),
+    ok == (bot && login && ((staging && id == 366727284) || (!staging && id == 363727369))),
 ))]
-pub(crate) fn problem_input_author(id: u64, bot: bool, login: bool) -> bool {
-    bot && login && id == 363727369
+pub(crate) fn problem_input_author(id: u64, bot: bool, login: bool, staging: bool) -> bool {
+    bot && login && id == if staging { 366727284 } else { 363727369 }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(required => ensures
