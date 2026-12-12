@@ -14,6 +14,7 @@ const contracts = new Map([
     'lean/engineering/.chrono-harness/template-answers.yml'
   ] }]
 ])
+contracts.set(template + '-staging', contracts.get(template))
 
 async function snapshot(github, repo, sha, paths) {
   const { data } = await github.rest.git.getTree({ ...repo, tree_sha: sha, recursive: '1' })
