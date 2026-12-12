@@ -355,7 +355,8 @@ function Detail({ locale, subject, id, route, copy, hash }: {
         <p>{report.coverage}</p>{report.checks.map(check => <div key={check.locator}>
           <p><strong>{check.locatorLabel ?? check.locator}</strong> · {check.evidence}</p>
           {check.disposition && <><p>{copy['kind-' + check.disposition.kind]} · {check.disposition.reason}</p>
-            {check.disposition.target && <ResultTarget kind={check.disposition.kind} target={check.disposition.target} locale={locale} points={paper.points} />}
+            {check.disposition.target && <ResultTarget kind={check.disposition.kind} target={check.disposition.target} locale={locale}
+              points={paper.points} disposition={check.disposition} copy={copy} />}
             <p>{check.disposition.searchEvidence}</p></>}
         </div>)}</details>)}
       {paper.canComment && <PublicRoundRecords key={paper.id + refresh + 'versions'} kind="versions" paper={paper} copy={copy} locale={locale} onLatest={setLatest} />}

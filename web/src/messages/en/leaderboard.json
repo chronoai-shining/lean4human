@@ -42,7 +42,7 @@
   "pillarNodes": "First proofs on nodes",
   "pillarPapers": "Charted paper works",
   "pillarNodesNote": "Each proposition node inscribes only the first proof or disproof that passes the Lean kernel and merges into its repository. Rankings come from the scheduled leaderboard snapshot.",
-  "pillarPapersNote": "Each paper inventory that passes blind review records which of its items it linked to external theorems, site nodes and new nodes. Rounds are read live and never count toward the first-proof rankings.",
+  "pillarPapersNote": "After blind review, each live round records new propositions, links to existing claims, external links and derivations. Charting credit is separate from first solutions.",
   "papersTitle": "Recently verified paper charts",
   "papersIntro": "The newest public rounds and the knowledge edges they verified, read live from the papers page rather than from the leaderboard snapshot.",
   "papersOpenRound": "Open this round’s inventory",

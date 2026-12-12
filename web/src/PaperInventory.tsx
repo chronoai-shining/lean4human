@@ -5,7 +5,7 @@ import { ChevronDown } from 'lucide-react'
 import { MathText } from './MathText'
 import type { Locale } from './locale'
 import { contributionTermsHref, dispositions, paperHref, type DispositionKind, type PaperRoute } from './paperRoutes'
-import { hasPublicProblem, roundProblemItems, type Paper, type PaperPoint, type PlanResult } from './papers'
+import { externalSource, hasPublicProblem, roundProblemItems, type Paper, type PaperPoint, type PlanResult } from './papers'
 import { problemHref } from './problems'
 import './paperInventory.css'
 
@@ -18,11 +18,17 @@ export function PaperSubmission({ label, prompt, locale, copy }: { label: string
   </>
 }
 
-export function ResultTarget({ kind, target, locale, points }: {
+export function ResultTarget({ kind, target, locale, points, disposition, copy }: {
   kind: DispositionKind; target: string; locale: Locale; points: PaperPoint[]
+  disposition?: PaperPoint['disposition']; copy: Copy
 }) {
   if (kind === 'local') return <a href={problemHref(locale, target)}>{target}</a>
-  if (kind === 'external' && target.startsWith('https://')) return <a href={target} rel="noopener noreferrer" target="_blank">{target}</a>
+  if (kind === 'external' && target.startsWith('https://')) {
+    const source = externalSource(disposition, target)
+    return <span>{copy['external-' + source.type]} · <a href={target} rel="noopener noreferrer" target="_blank" translate="no">
+      {source.type === 'lean' ? <code>{source.declaration}</code> : target}
+    </a></span>
+  }
   const index = kind === 'derived' ? points.findIndex(point => point.locator === target) : -1
   return index >= 0 ? <a href={'#point-' + (index + 1)}>{points[index].locatorLabel ?? target}</a> : <span>{target}</span>
 }
@@ -53,11 +59,12 @@ export function RoundProblems({ paper, results, locale, copy }: {
   </div>
 }
 
-function Receipt({ copy, result, paper, locale }: { copy: Copy; result: PlanResult; paper: Paper; locale: Locale }) {
+function Receipt({ copy, result, paper, locale, point }: { copy: Copy; result: PlanResult; paper: Paper; locale: Locale; point: PaperPoint }) {
   return <p className="paper-receipt"><strong>{copy.result} · {copy['result-' + result.kind]}</strong>{' '}
     {result.draftId && <><span>{copy.draftId} </span><code>{result.draftId}</code>{' '}</>}
     <ProblemPublication result={result} locale={locale} copy={copy} />
-    {result.target && result.target !== result.problemId && <ResultTarget kind={result.kind} target={result.target} locale={locale} points={paper.points} />}
+    {result.target && result.target !== result.problemId && <ResultTarget kind={result.kind} target={result.target} locale={locale}
+      points={paper.points} disposition={point.disposition} copy={copy} />}
   </p>
 }
 
@@ -94,7 +101,7 @@ function ItemReading({ point, paper, locale, copy, statement, result }: {
     {d && <div className="inventory-decision">
       <h4>{copy.proposed} · {copy['kind-' + d.kind]}</h4>
       <MathText text={d.reason} />
-      {d.target && <ResultTarget kind={d.kind} target={d.target} locale={locale} points={paper.points} />}
+      {d.target && <ResultTarget kind={d.kind} target={d.target} locale={locale} points={paper.points} disposition={d} copy={copy} />}
       <details><summary>{copy.searchEvidence}</summary><MathText text={d.searchEvidence} /></details>
       {d.kind === 'create' && !point.reviewMaterial && <p>{copy.unavailableMaterial}</p>}
       {d.kind === 'create' && d.publication && <details><summary>{copy.targetReview}</summary>
@@ -109,7 +116,7 @@ function ItemReading({ point, paper, locale, copy, statement, result }: {
     {paper.canComment && <details><summary>{copy.correctPoint}</summary>
       <PaperSubmission locale={locale} label={copy.correctPoint} copy={copy} prompt={paperCommentPrompt(locale, paper.id, point.locatorLabel ? undefined : point.locator)} />
     </details>}
-    {result && <Receipt result={result} paper={paper} copy={copy} locale={locale} />}
+    {result && <Receipt result={result} paper={paper} copy={copy} locale={locale} point={point} />}
   </div>
 }
 
@@ -163,7 +170,7 @@ export function PaperInventory({ paper, results, locale, copy, route, hash }: {
               {title && <small>{point.locatorLabel ?? point.locator}</small>}
             </span>
             <span className="inventory-item-meta">{copy[point.form] ?? point.form}
-              {kind && <span>{copy['kind-' + kind]}</span>}
+              {kind && <span>{kind === 'external' ? copy['external-' + externalSource(point.disposition).type] : copy['kind-' + kind]}</span>}
             </span>
             <ChevronDown size={17} aria-hidden="true" />
           </button></h3>

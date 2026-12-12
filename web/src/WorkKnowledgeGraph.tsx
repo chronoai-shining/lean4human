@@ -23,6 +23,7 @@ function octagonPoints(cx: number, cy: number, radius: number) {
 }
 
 function statusLabel(item: GraphItem, copy: Copy) {
+  if (item.source) return copy['external-' + item.source.type]
   if (!item.status) return undefined
   return item.status === 'admission' ? copy['graphStatus-admission'] : copy['proof-' + item.status]
 }
@@ -52,7 +53,8 @@ function Action({ item, locale, copy, roundHref }: { item: GraphItem; locale: Lo
   }
   if (action.type === 'external') {
     return <a className="kg-action" href={action.url} target="_blank" rel="noopener noreferrer">
-      {copy.graphOpenExternal}<ArrowUpRight size={15} aria-hidden="true" />
+      {item.source?.type === 'lean' ? <code translate="no">{item.source.declaration}</code> : copy.graphOpenExternal}
+      <ArrowUpRight size={15} aria-hidden="true" />
     </a>
   }
   if (action.type === 'point') {

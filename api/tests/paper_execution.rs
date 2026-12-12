@@ -36,6 +36,9 @@ async fn setup() -> (App, MockServer, Arc<AsyncMutex<provider::Mock>>) {
 
 fn point(locator: &str, statement: &str, kind: &str, target: Option<&str>) -> Value {
     let mut d = json!({"kind":kind,"reason":"Checked the result, prior work and its hypotheses.","searchEvidence":"Compared the catalogue and source bibliography."});
+    if kind == "external" {
+        d["leanDeclaration"] = json!("Example.add_zero");
+    }
     if let Some(target) = target {
         d["target"] = json!(target);
     }
@@ -67,7 +70,7 @@ fn inventory(statement: &str) -> Value {
         "sourceSha256":mathesis_verifier::digest(&id.to_hex()),"points":[create,
         point("Corollary 2","The identity holds for n=1.","derived",Some("Theorem 1")),
         point("Lemma 3","The opposite identity holds.","local",Some(OLD)),
-        point("Lemma 4","The source records a separate theorem.","external",Some("https://example.org/src/commit/123/Lemma"))]})
+        point("Lemma 4","The source records a separate theorem.","external",Some("https://github.com/example/library/blob/900ec6ff98a3e6cd0511f378495b8fc8023bd06c/Example.lean#L10"))]})
 }
 
 // Source text of the first create item in public round 6b17ecd029676c97f0c62451,
@@ -520,6 +523,46 @@ async fn paper_execution_blocks_broken_progress_and_derived_cycles_before_number
     let (a, _upstream, _provider) = setup().await;
     let rounds = a.store.db.collection::<Document>("papers");
     let problems = a.store.problems().await.unwrap();
+    let legacy = verified(&a, inventory(STATEMENT)).await;
+    let paper = "https://arxiv.org/pdf/2104.09406v1#page=2";
+    rounds
+        .update_one(
+            doc! {"_id":legacy},
+            doc! {
+                "$set":{"status":"materializing","planCursor":3,
+                    "planResults":[{"locator":"Theorem 1","kind":"create","problemId":OLD},
+                        {"locator":"Corollary 2","kind":"derived","target":"Theorem 1"},
+                        {"locator":"Lemma 3","kind":"local","problemId":OLD}],
+                    "points.3.disposition.target":paper},
+                "$unset":{"points.3.disposition.leanDeclaration":""}
+            },
+        )
+        .await
+        .unwrap();
+    execute(&a, legacy).await.unwrap();
+    let row = rounds.find_one(doc! {"_id":legacy}).await.unwrap().unwrap();
+    assert_eq!(
+        row.get_str("blockedReason").unwrap(),
+        "paper_external_lean_required"
+    );
+    assert_eq!(row.get_str("blockedLocator").unwrap(), "Lemma 4");
+    let path = format!("{PAPERS}/{}", legacy.to_hex());
+    let detail = expect(&a, M::GET, &path, &HeaderMap::new(), Value::Null, 200).await;
+    assert_eq!(detail["planResults"].as_array().unwrap().len(), 3);
+    assert_eq!(detail["planResults"][0]["problemId"], OLD);
+    assert_eq!(
+        detail["points"][3]["disposition"]["externalEvidence"],
+        "reference"
+    );
+    assert_eq!(detail["points"][3]["disposition"]["target"], paper);
+    rounds.update_one(doc! {"_id":legacy}, doc! {"$set":{
+        "points.3.disposition.target":"https://github.com/example/library/blob/900ec6ff98a3e6cd0511f378495b8fc8023bd06c/Example.lean#L10"
+    }}).await.unwrap();
+    let detail = expect(&a, M::GET, &path, &HeaderMap::new(), Value::Null, 200).await;
+    assert_eq!(
+        detail["points"][3]["disposition"]["externalEvidence"],
+        "legacy-lean"
+    );
     let id = verified(&a, inventory(STATEMENT)).await;
     // A restored cursor cannot authorize numbering if its prefix has a different length.
     rounds.update_one(doc! {"_id":id}, doc! {"$set":{

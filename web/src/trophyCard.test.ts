@@ -337,7 +337,7 @@ test('work card lists the four edge kinds, a pending source and the short curato
   assert.equal(model.content.kind, 'paper_work')
   if (model.content.kind !== 'paper_work') return
   assert.deepEqual(model.content.metrics.map(({ label, value }) => [label, value]),
-    [['外部定理锚定', '10'], ['主从推导边', '4'], ['站内节点连通', '3'], ['新辟命题节点', '1']])
+    [['外部关联', '10'], ['主从推导边', '4'], ['站内节点连通', '3'], ['新辟命题节点', '1']])
   assert.deepEqual(model.content.total, { label: '核定知识关系', value: '18' })
   assert.equal(model.content.source.value, '出处待确认')
   assert.deepEqual(model.content.nodes, { label: '命题节点', value: 'Lean 已证 2 · 待证 1' })
@@ -355,7 +355,7 @@ test('work citation, README excerpt and X caption carry the edges and the perman
     'Lean4Human',
     '有限群表示的一个分类定理 · WORK arxiv.2401.01234',
     '出处 出处待确认 (https://arxiv.org/abs/2401.01234)',
-    '核定知识关系 18 (外部定理锚定 10 · 主从推导边 4 · 站内节点连通 3 · 新辟命题节点 1)',
+    '核定知识关系 18 (外部关联 10 · 主从推导边 4 · 站内节点连通 3 · 新辟命题节点 1)',
     '命题节点 Lean 已证 2 · 待证 1',
     '论文测绘代号 abc12345…90ef · 采纳公开纠错 2',
     'Lean4Human 记录本站为这篇作品核定的知识连边。论文结论请引用原文献。',

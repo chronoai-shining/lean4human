@@ -195,7 +195,7 @@ fn round_summary(row: &Document) -> Result<Value> {
 
 const TOPOLOGY_LIMIT: i32 = 200;
 
-// verus-boundary 9c3cc944467f3ecc49de3076bc84727d54a76c34b15bc991abca81948af51698 Queries the newest public round with an execution receipt and joins only ready problem targets in the bounded result.
+// verus-boundary 16a04b4b551a5ca1b1ff4fc99a76abde722b96f0848c52da5eedf6eee2fa6df4 Queries the newest public round with an execution receipt and joins only ready problem targets in the bounded result.
 fn topology_lookup(locale: &str, work: &str) -> Document {
     let mut eligible = corrections::public_filter(&["changes-requested"]);
     eligible.extend(doc! {"workSource.id":work,"planResults":{"$type":"array"}});
@@ -209,6 +209,7 @@ fn topology_lookup(locale: &str, work: &str) -> Document {
                 "planResults":{"$slice":[{"$filter":{"input":"$planResults","as":"receipt",
                     "cond":{"$in":["$$receipt.kind",["create","local","external","derived"]]}}},TOPOLOGY_LIMIT]},
                 "points.locator":1,"points.locatorLabel":1,"points.form":1,"points.disposition.target":1,
+                "points.disposition.leanDeclaration":1,
             }},
             {"$lookup":{"from":"proofProblems","localField":"planResults.problemId","foreignField":"problemId",
                 "pipeline":[{"$match":problems::ready()},{"$project":{"_id":0,"problemId":1,
@@ -220,7 +221,7 @@ fn topology_lookup(locale: &str, work: &str) -> Document {
     }}
 }
 
-// verus-boundary 1756c3d2ee749ad58958fcb476ae30b3f16975a532e4bede69b5a26e1dd117fe Joins BSON receipt and locator fields, then applies topology_problem_fields before encoding public node details.
+// verus-boundary 72424f884846112190bbb0d9947d8fbc009201ec1ff0ecd402fe13a33c6d1db6 Joins BSON receipt and locator fields, then applies topology_problem_fields before encoding public node details.
 fn topology(row: &Document) -> Result<Value> {
     let ready: BTreeMap<_, _> = row
         .get_array("readyProblems")
@@ -275,7 +276,17 @@ fn topology(row: &Document) -> Result<Value> {
             target.filter(|_| show_problem || matches!(kind, "external" | "derived"))
         {
             edge["target"] = json!(target);
+            if kind == "external" {
+                if let Some(declaration) = point
+                    .and_then(|(_, p)| p.get_document("disposition").ok())
+                    .filter(|d| d.get_str("target").ok() == Some(target))
+                    .and_then(|d| d.get_str("leanDeclaration").ok())
+                {
+                    edge["leanDeclaration"] = json!(declaration);
+                }
+            }
         }
+        super::describe_external(&mut edge);
         if show_problem {
             let problem = problem.ok_or(DATA)?;
             edge["problemId"] = json!(text_field(problem, "problemId")?);

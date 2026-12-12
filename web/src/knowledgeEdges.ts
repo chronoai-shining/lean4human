@@ -35,13 +35,13 @@ function pluralKey(locale: string, count: number) {
   return new Intl.PluralRules(locale).select(count) === 'one' ? 'one' : 'other'
 }
 
-// One count with its plural template, e.g. edgeCount-external-other → "10 external theorem anchors".
+// One count with its plural template, e.g. edgeCount-external-other → "10 external links".
 export function countText(copy: Copy, base: string, locale: string, count: number): string {
   const template = copy[base + '-' + pluralKey(locale, count)] ?? copy[base + '-other'] ?? '{count}'
   return template.replace('{count}', new Intl.NumberFormat(locale).format(count))
 }
 
-// "14 verified knowledge edges: 10 external theorem anchors · 4 derivation edges"
+// "14 verified knowledge edges: 10 external links · 4 derivation edges"
 export function edgeSummaryText(counts: EdgeCounts, locale: string, copy: Copy): string {
   const total = edgeTotal(counts)
   if (total === 0) return copy.edgeNone ?? ''
