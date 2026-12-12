@@ -1,0 +1,57 @@
+name: Recover a registered paper proof receipt
+
+on:
+  workflow_dispatch:
+    inputs:
+      pull_request:
+        description: Registered proof PR number
+        required: true
+        type: string
+      proof_run:
+        description: Registered original Actions run ID
+        required: true
+        type: string
+      proof_attempt:
+        description: Registered original run attempt
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: mathesis-historical-paper-recovery
+  cancel-in-progress: false
+
+jobs:
+  preserve:
+    if: github.ref == 'refs/heads/main' && github.ref_protected && github.event.repository.default_branch == 'main'
+    permissions:
+      actions: read
+      checks: read
+      contents: write
+      pull-requests: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: the-omega-institute/mathesis
+          ref: 8eff6811b2cb5165b8128291fc11ac4803c7765d
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0
+        with:
+          toolchain: 1.95.0
+      - run: cargo build --locked --release --manifest-path sdk/proof-harness/Cargo.toml
+      - name: Preserve the original receipt with exact execution provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROOF_PR: ${{ inputs.pull_request }}
+        run: |
+          set -euo pipefail
+          [[ "$PROOF_PR" =~ ^[1-9][0-9]{0,19}$ ]]
+          git init --bare "$RUNNER_TEMP/paper-git"
+          git -C "$RUNNER_TEMP/paper-git" -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            fetch --no-tags --no-recurse-submodules "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" \
+            refs/heads/main "refs/pull/$PROOF_PR/head"
+          sdk/proof-harness/target/release/mathesis-proof-harness paper-publish \
+            "$GITHUB_EVENT_PATH" "$GITHUB_REPOSITORY" --recover-proof "$RUNNER_TEMP/paper-git"

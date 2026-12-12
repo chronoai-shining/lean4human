@@ -41,6 +41,9 @@ const OWNER_UNVERIFIED: &str = "repository_owner_unverified";
 const INVALID_UPGRADE: &str = "invalid_topic_policy_upgrade";
 pub(super) use policy::{maintenance_verdict, POLICY_UPGRADE, TITLE_ERRATUM};
 const TARGET_REGISTRY: &str = "lean/targets.json";
+const RECOVERY_WORKFLOW: &str = ".github/workflows/paper-proof-recovery.yml";
+// Mathesis #307, rendered by paper-recovery-workflow with the reviewed merge SHA.
+const RECOVERY_PUBLISHER: &str = "8eff6811b2cb5165b8128291fc11ac4803c7765d";
 const UPLOAD_STEP: &str = "Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02";
 const SOURCE_QUERY: &str = r#"
 query($suite:ID!) {
@@ -59,6 +62,11 @@ query($suite:ID!) {
 "#;
 
 pub(super) type Verification<T> = std::result::Result<T, &'static str>;
+
+enum MaintenanceSource {
+    BookTemplate(String),
+    RecoveryPublisher,
+}
 
 pub(super) use policy::retryable;
 
@@ -463,7 +471,7 @@ impl Attempt<'_> {
         }
     }
 
-    // verus-boundary 5f7f97fe4e6e614516625af0ec21055607bc67fc508b9e627ec1c6f0d6195f6b Downloads the named artifact and reads its archive, then assembles BSON citations for the verified target.
+    // verus-boundary 78dd5793825f7c90949141f9d62bea047eb507fbaab68bbc9eb58f2e151de450 Downloads the named artifact and reads its archive, then assembles BSON citations for the verified target.
     async fn verify_receipt(
         &self,
         app: &App,
@@ -485,7 +493,7 @@ impl Attempt<'_> {
             let (topic, _) = self
                 .check_topic(access, run, pull, &identity, &upload)
                 .await?;
-            let (next_checker, book_release, erratum) =
+            let (next_checker, source, erratum) =
                 self.check_policy_change(app, access, &identity).await?;
             let verdict = if erratum.is_some() {
                 TITLE_ERRATUM
@@ -512,11 +520,18 @@ impl Attempt<'_> {
             if let Some(signed) = erratum {
                 citation.insert("titleErratum", signed);
             }
-            if let Some(revision) = book_release {
-                citation
+            if let Some(source) = source {
+                let evidence = citation
                     .get_document_mut("receiptEvidence")
-                    .map_err(|_| INVALID_UPGRADE)?
-                    .insert("bookTemplateRevision", revision);
+                    .map_err(|_| INVALID_UPGRADE)?;
+                match source {
+                    MaintenanceSource::BookTemplate(revision) => {
+                        evidence.insert("bookTemplateRevision", revision);
+                    }
+                    MaintenanceSource::RecoveryPublisher => {
+                        evidence.insert("recoveryPublisherRevision", RECOVERY_PUBLISHER);
+                    }
+                }
             }
             return Ok((citation, bytes));
         }
@@ -631,13 +646,13 @@ impl Attempt<'_> {
         Ok(())
     }
 
-    // verus-boundary 14d29b66adfa4395392c56bf1cddd50cb09e7049d6b86a74d62c8e9217803c72 Reads the fixed Git trees, workflows and registries and passes their facts to the registered maintenance change checks.
+    // verus-boundary b0d83b9ad3d16cda305e9d481b816576da39e239dca33521cbaabe6bd4d15862 Reads the fixed Git trees, workflows and registries and passes their facts to the registered maintenance change checks.
     async fn check_policy_change(
         &self,
         app: &App,
         access: &ProofAccess<'_>,
         identity: &Identity,
-    ) -> Verification<(&'static str, Option<String>, Option<Document>)> {
+    ) -> Verification<(&'static str, Option<MaintenanceSource>, Option<Document>)> {
         let prefix = format!("repos/{}", self.slug);
         let base = &identity.base;
         let head = &identity.head;
@@ -653,6 +668,38 @@ impl Attempt<'_> {
             raw_file(access, &prefix, TARGET_REGISTRY, base),
             raw_file(access, &prefix, TARGET_REGISTRY, head),
         )?;
+        let checker = migration_checker(&identity.harness_revision);
+        if comparison["files"].as_array().is_some_and(|files| {
+            files
+                .iter()
+                .any(|file| file["filename"] == RECOVERY_WORKFLOW)
+        }) {
+            if !policy::recovery_install(
+                self.repository,
+                self.slug,
+                base,
+                checker,
+                identity.contributor_id,
+                original == candidate,
+            ) || serde_json::from_slice::<Registry>(&original)
+                .map_err(|_| INVALID_UPGRADE)?
+                .harness_revision
+                != identity.harness_revision
+            {
+                return Err(INVALID_UPGRADE);
+            }
+            check_upgrade_paths(&comparison, &tree, base, &[RECOVERY_WORKFLOW], "added")?;
+            let workflow = raw_file(access, &prefix, RECOVERY_WORKFLOW, head).await?;
+            if !policy::recovery_workflow_digest(&hash(&workflow)) {
+                return Err(INVALID_UPGRADE);
+            }
+            let paper = paper_policy(&identity.harness_revision).ok_or(INVALID_UPGRADE)?;
+            return Ok((
+                paper.checker,
+                Some(MaintenanceSource::RecoveryPublisher),
+                None,
+            ));
+        }
         if comparison["files"]
             .as_array()
             .is_some_and(|files| files.iter().any(|file| file["filename"] == "README.md"))
@@ -661,13 +708,18 @@ impl Attempt<'_> {
             let checker = paper_policy(&identity.harness_revision)
                 .ok_or(INVALID_UPGRADE)?
                 .checker;
-            check_upgrade_paths(&comparison, &tree, base, &["README.md", TARGET_REGISTRY])?;
+            check_upgrade_paths(
+                &comparison,
+                &tree,
+                base,
+                &["README.md", TARGET_REGISTRY],
+                "modified",
+            )?;
             let signed = self
                 .check_title_erratum(app, access, identity, &original, &candidate)
                 .await?;
             return Ok((checker, None, Some(signed)));
         }
-        let checker = migration_checker(&identity.harness_revision);
         if original == candidate && policy::managed_template_checker(checker) {
             let paper = paper_policy(&identity.harness_revision).ok_or(INVALID_UPGRADE)?;
             let publication = matches!(checker, policy::Checker::Publication);
@@ -691,7 +743,11 @@ impl Attempt<'_> {
                 let (topic_base, official) =
                     tokio::try_join!(tree_at(self.slug, base), tree_at(SOURCE, release),)?;
                 book_template::verify(checker, &topic_base, &tree, &official, &official, false)?;
-                return Ok((paper.checker, Some(release.to_owned()), None));
+                return Ok((
+                    paper.checker,
+                    Some(MaintenanceSource::BookTemplate(release.to_owned())),
+                    None,
+                ));
             }
             let (topic_base, old_manifest, new_manifest) = tokio::try_join!(
                 tree_at(self.slug, base),
@@ -728,7 +784,11 @@ impl Attempt<'_> {
                     .map(|(old, new)| (old.as_slice(), new.as_slice())),
             )
             .await?;
-            return Ok((paper.checker, Some(release), None));
+            return Ok((
+                paper.checker,
+                Some(MaintenanceSource::BookTemplate(release)),
+                None,
+            ));
         }
         let next = check_upgrade_registry(&original, &candidate, &identity.harness_revision)?;
         let paths: &[_] = if identity.harness_revision == next {
@@ -736,7 +796,7 @@ impl Attempt<'_> {
         } else {
             &[TARGET_REGISTRY, PROOF_WORKFLOW, PUBLISH_WORKFLOW]
         };
-        check_upgrade_paths(&comparison, &tree, base, paths)?;
+        check_upgrade_paths(&comparison, &tree, base, paths, "modified")?;
         let policy = paper_policy(next).ok_or(INVALID_UPGRADE)?;
         let (proof_workflow, publish_workflow) = tokio::try_join!(
             raw_file(access, &prefix, PROOF_WORKFLOW, head),
@@ -2675,12 +2735,13 @@ fn corrected_readme_titles(original: &str, en: &str, zh: &str) -> Option<String>
     .ok()
 }
 
-// verus-boundary f2500ac5bdf65e0859e94f7fe9d860eac00bffde06a7d0165b935c26a40388a9 Normalizes GitHub comparison and tree JSON for upgrade_trees and upgrade_paths.
+// verus-boundary 1e522abaa0c82c608811d885d9fdccdb380520bdd37c1ff520f66a419ce192a4 Normalizes GitHub comparison and tree JSON for upgrade_trees and upgrade_paths.
 fn check_upgrade_paths(
     comparison: &Value,
     tree: &Value,
     base: &str,
     paths: &[&str],
+    status: &str,
 ) -> Verification<()> {
     if !policy::upgrade_trees(
         comparison["base_commit"]["sha"] == base,
@@ -2697,7 +2758,7 @@ fn check_upgrade_paths(
         paths.iter().all(|path| {
             changes
                 .iter()
-                .any(|file| file["filename"] == *path && file["status"] == "modified")
+                .any(|file| file["filename"] == *path && file["status"] == status)
                 && files.iter().any(|file| {
                     file["path"] == *path && file["type"] == "blob" && file["mode"] == "100644"
                 })
