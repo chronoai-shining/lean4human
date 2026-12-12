@@ -150,6 +150,7 @@ pub struct Application {
     public_problems: Arc<problems::PublicProblems>,
     problem_votes: Arc<votes::ProblemVotes>,
     leaderboard_feed: live::Feed,
+    research: std::sync::Mutex<std::sync::Weak<live::Research>>,
     hot_feed: votes::HotFeed,
     live_slots: Arc<tokio::sync::Semaphore>,
     leaderboard: ActorRef<leaderboard::ContributorBoard>,
@@ -174,7 +175,7 @@ pub struct Application {
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary fcf33b6f241f2bb8150faa265a412ff82f2124ea6b9d2e8f741ae94921be29bd Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
+    // verus-boundary 8868a54530a018a644dcb893722933fa5b8c4d47a0155a25094ee3ac88c574d1 Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
@@ -298,6 +299,7 @@ impl Application {
             store,
             public_stats,
             leaderboard_feed,
+            research: Default::default(),
             hot_feed,
             live_slots: Arc::new(tokio::sync::Semaphore::new(live::MAX_CONNECTIONS)),
             public_problems,
@@ -305,7 +307,7 @@ impl Application {
         }))
     }
 }
-// verus-boundary 9a14541120597d4c14a317205cc901a923d4b38970e7cb84044098ea3b984850 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
+// verus-boundary a6d81ecfed83423da62505196d3c63ff951951885d1358dae0e23088e3f19cd6 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
 fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
     let routes = catalog::routes()
         .route("/api/auth/nyxid/login", get(auth::login))
@@ -332,6 +334,7 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
         .route("/api/v1/account/honors", get(honors::read))
         .route("/api/v1/contributors/{githubId}", get(contributors::read))
         .route("/api/v1/leaderboard/live", get(live::leaderboard))
+        .route("/api/v1/research/live", get(live::research))
         .route("/api/v1/problems/overview/live", get(live::overview))
         .route("/api/v1/problems/hot/live", get(live::hot))
         .route("/api/v1/leaderboard", get(leaderboard::read))

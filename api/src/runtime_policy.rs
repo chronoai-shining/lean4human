@@ -7,6 +7,12 @@ pub fn publish_live_frame(same_payload: bool, unavailable: bool) -> bool {
     !same_payload || unavailable
 }
 
+/// A truncated review list could hide the only round an account may review.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (rows <= 4096)))]
+pub fn complete_research_page(rows: usize) -> bool {
+    rows <= 4096
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(emit => ensures
     emit == (!health || status < 200 || status >= 300),
 ))]
