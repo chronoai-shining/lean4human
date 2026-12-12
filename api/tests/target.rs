@@ -53,6 +53,7 @@ const INITIAL_FILEMAP: &str = r#"{
 #[derive(Default)]
 pub(crate) struct TargetMock {
     pub(super) input_workflow: bool,
+    pub(super) input_declaration: Option<&'static str>,
     pub(super) input_script: Option<&'static str>,
     preparation_ancestry_reads: usize,
     pub(super) repository: MockRepository,
@@ -1019,6 +1020,11 @@ impl TargetMock {
                     json!({"path":path,"mode":mode,"type":kind,"sha":oid})
                 })
                 .collect::<Vec<_>>();
+            if let Some(sha) = self.input_declaration.filter(|_| initial) {
+                entries.push(json!({
+                    "path":".github/problem-input.json","mode":"100644","type":"blob","sha":sha
+                }));
+            }
             if initial && self.input_workflow {
                 entries.push(json!({
                     "path":".github/workflows/problem-input.yml","mode":"100644","type":"blob",

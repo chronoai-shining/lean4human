@@ -9,7 +9,7 @@
 ```text
 模板 main -> 初始文件树 -> 网站 GitHub App -> 永久题号对应的题仓 main
                               |                 |
-                              | 写冻结稿与准备登记   | 维护 PR 和正式检查
+                              | 写 problem.json   | Actions 生成原稿、登记
                               v                 v
                          已签来源审核 ------> 已合并的单个目标
                                                 |
@@ -21,11 +21,20 @@
 | 交接 | 生产者交付的内容 | 接收方必须核对的结果 |
 | --- | --- | --- |
 | 建仓 | [公开模板](https://github.com/the-omega-institute/lean4human-prover-template)的默认分支 `main`、根树、`README.md` 和下列初始化输入 | [网站](../api/src/provisioning/github.rs)固定模板身份、提交及树。只认本次创建且根树匹配的公开仓。仓名等于永久题号，记录仓库与安装数字 ID。 |
-| 初始化 | 模板交付 `lean/targets.json`、根目录和 `lean/engineering/` 下各一份 `.chrono-harness/template-answers.yml` | 网站将两份应答中唯一的 `repository: ` 行和登记表仓名改为实际题仓。保留环境。存在 `.chrono-harness/FILEMAP.json` 时按已核对的登记添加文件。只有已验证的树确实没有该文件时才省略。 |
-| 冻结 | 网站用已检查的分支 head 写入根 README、`lean/preparation/portal-publication/{README.md,Target.lean}`，再用原稿提交和摘要登记准备目标 | 题仓提交必须保留冻结 Lean 字节和来源。空登记、`preparing` 及缺少准入凭据的题不公开。 |
+| 初始化 | 网站向已核验的题仓提交一份公开的 `problem.json`。模板预留生成路径，提供空登记、两份应答和生成工作流 | 题仓重新绑定登记和两份应答中的仓名，保留原环境。网站核对原仓、原树和签名。 |
+| 冻结 | 题仓 Actions 写入根 README、`lean/preparation/portal-publication/{README.md,Target.lean}`，有登记时同时写目标，再用原稿提交和摘要登记准备目标 | 题仓提交必须保留冻结 Lean 字节和来源。空登记、`preparing` 及缺少准入凭据的题不公开。 |
 | 审核 | [网站](../api/src/provisioning/source_review.rs)绑定审核主体、原稿提交、目标摘要、维护 PR、base 和 head。提交 `lean/preparation/proposition/{proposal.json,audit.json}`、`lean/targets/proposition/Target.lean` 和登记 | 题仓按 `mathesis.paper-target-proposal.v1`、`mathesis.paper-target-audit.v1` 核验。网站核对 `Paper contribution checks`、必要步骤和受保护合并结果，保留实际合并 SHA。 |
 | 准入 | 题仓发布 `paper-elaboration-<合并 SHA>`，附 `admission.json` 与 `elaboration.json` | 网站按下节核对后将单一目标 `proposition` 与题目 `ready` 原子写入。通过审核本身不产生证明结论。 |
 | 解答 | 题仓 PR 交付验证计划、回执及原始内核日志 | [网站](../api/src/proofs/receipt.rs)核对提交、环境和数学证据，记录 `proved` 或 `disproved`、PR 作者及原运行。合入资格另按[首解规则](catalog.zh.md#查询固定目标的已验证证明及贡献者)判断。 |
+
+## 单文件初始化与校正
+
+1. 网站固定官方模板的实际提交和树。受保护的 `.github/problem-input.json` 是单行 `{"schema":"lean4human.problem.v1"}`，以 LF 结尾。它与 `.github/problem-input.cjs`、`.github/workflows/problem-input.yml` 必须都是普通文件。三者都没有时沿用原版网站写入流程，按原登记追加必要文件。组合残缺、版本未知、树不完整时停止。已创建题仓始终使用自己的初始树。兼容的模板升级无需在网站更新生成器摘要。
+2. 正常创建由门户调用一次 Generate。网站核验题仓、登记 webhook 和配置 Pages 后，用仅限该仓的 Contents 写权限向 main 提交一次 `problem.json`。门户初始化不调用 GraphQL。令牌、配置、读取、题仓 Actions 提交及正式审核分别计量。有登记时 Actions 用两次带预期 head 的签名提交，将第二次登记指向第一次原稿。无登记时只写原稿。
+3. [编码器](../api/src/provisioning/problem_input.rs)只公开版本 `schema`、仓名 `repository`、父提交 `base`、原树 `templateTree`、题名 `title`、题面 `statement`、来源 `source`、假设 `assumptions`、原始 `lean` 和可空的 `paperCitation`、`registration`、`manuscript`。登记只含 kind、authors、locator、priorCredit、value 和 reading。私有账号、替换申请人和授权凭据不进入题仓。原稿保留模板指南或论文引用。
+4. 首次输入的父提交必须是原始模板提交。校正要求旧登记、原稿和文件一致，输入携带旧原稿 `previousRevision`，PUT 比对旧文件 blob。仅更新内容发生变化的文件，题名变更保留 Lean 字节，换题后重新审核。GitHub Contents 不提供分支 head 原子条件，收到提交后还须核对唯一父提交，冲突不得认定成功。
+5. [网站验收](../api/src/provisioning/verify_generation.rs)核对已签名的 App 输入和 Actions 原稿及登记、唯一父链、同仓 main 推送、同次成功的生成任务和步骤、输出路径及字节、登记中的原稿提交和摘要。签名 webhook 仅触发回查。只有核验成功才以版本条件保存原稿和运行凭据。来源审核、维护 PR 与正式准入仍独立执行。
+6. 题号和输入意图写入 MongoDB。授权失败尚未写入时可恢复，已发送但响应不明时保留原记录，按原提交、输入摘要和运行尝试回查。生成中断可在原运行重放，已签输出前缀逐文件一致才续写。缺证、失败或冲突不得改写已确认版本。
 
 ## 固定输入与证据
 
@@ -37,7 +46,9 @@
 
 ## 授权和发布顺序
 
-[检查器](../.github/template-contract.cjs)列出两仓受保护路径。网站保护本文、验收样本、检查器及其测试和工作流。模板保护初始登记、两份应答、两份工作流和授权入口。文件改名、删除和模式变化同样受控。业务代码的行为由网站测试和题仓正式验收验证，未列入清单的代码仍须遵守本文。
+[检查器](../.github/template-contract.cjs)列出两仓受保护路径。网站保护本文、验收样本、检查器及其测试和工作流。模板保护初始登记、两份应答、证明和发布工作流、输入声明、生成脚本、生成工作流和授权入口。文件改名、删除和模式变化同样受控。业务代码的行为由网站测试和题仓正式验收验证，未列入清单的代码仍须遵守本文。
+
+网站从同仓 `hotfix/` 分支向 `main` 单发时，在默认分支按该 PR 号手动运行检查。该 PR 的授权坐标独立于 dev。普通模板升级仍由模板仓逐个 PR 验权。
 
 1. 变更前取得用户对具体差异的显式授权，在相应 Issue 记录范围、依据、存量影响、迁移和回退。没有授权就保持原版，不自行写授权值。授权不能跨仓复用。
 2. 由有权维护目标仓 Actions secrets 的管理员按用户授权将仓库级 `L4H_TEMPLATE_CONTRACT_AUTHORIZATION` 设为单行 `OWNER/REPO#PR号@完整baseSHA..完整headSHA`。默认留空。用同一 PR 的当前坐标重新触发检查。变更任一坐标须重新核对。验完及时移除，撤销时重新触发检查并阻止旧候选合入。

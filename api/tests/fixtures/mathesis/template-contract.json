@@ -1,4 +1,8 @@
 {
+  "problemInput": {
+    "schema": "lean4human.problem.v1",
+    "declarationBlob": "2345c254469db3a5cd6b957988b83a80a0df1bb0"
+  },
   "registry": {
     "allow_solution_updates": true,
     "auto_merge": false,

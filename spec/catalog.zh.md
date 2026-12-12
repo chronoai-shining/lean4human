@@ -156,7 +156,8 @@
 - 核对初始提交的树与模板树一致后，保存初始提交及十进制字符串形式的仓库 ID 和 App 安装 ID。模板的固定目标验证通过前，题目保留供应中状态。[需求 #6](https://github.com/the-omega-institute/lean4human/issues/6)
 - 交给目标初始化前，使用仅限已核验仓库 ID 且授予 Webhooks 写入的令牌，在该仓配置订阅 `workflow_run` 和 `pull_request` 事件的 JSON webhook。向 HTTPS 门户的 `/api/github/webhook` 投递仓库密钥签名的事件。保存 webhook ID，响应不明时按原发布标识恢复该 webhook，保留其他 webhook。公开证明状态以核验后的 `proved` 回执为准。[需求 #9](https://github.com/the-omega-institute/lean4human/issues/9)
 - 写入首次题目发布提交前，为已核验题仓开通 GitHub Pages，将发布源设为 GitHub Actions。仓库 Website 为空时，填写 GitHub 返回的 Pages 站点地址。重试时复用已配置的站点，并保留已有的 Website。开通令牌只对该仓库 ID 申请 Pages 和 Administration 写入权限。
-- 仓库和 webhook 核验后，在同一个 GitHub 提交中改绑空的 Mathesis 登记表和两个 harness 应答文件，写入冻结的准备文件，并将命题放到仓库 README 开头，并在目标仓的 FILEMAP 中登记新增文件。经核验的模板树没有 FILEMAP 时可直接发布。仅为已核验的仓库 ID 申请 Contents 写入权限，按已检查的分支提交核对后写入。恢复时核对原仓及其分支，尚无就绪目标的工作区可补齐发布文件和登记，保留已有文件、登记内容及已保存的准备链接。
+- 仓库和 webhook 核验后，按[初始化契约](template-contract.zh.md#单文件初始化与校正)选择写入方。新版门户调用一次 Generate，再向已核验仓库单次写入公开的 `problem.json`，初始化不消耗门户 GraphQL。题仓 Actions 负责绑定登记和应答、生成 README 和 Lean 文件。校正只更新同一输入文件，收到签名通知后回查同次生成结果。仓库配置、题仓工作流和正式验收独立计量。
+- 旧题沿用原模板和原发布路径。网站仍核验原仓、分支和字节，改绑空登记和两份应答，按现有 FILEMAP 追加必要文件，保留原准备链接。新旧路径都只对已核验的仓库 ID 申请 Contents 写入权限。
 - 空登记表、准备中的目标或尚缺匹配默认分支演绎证据的目标留在公开题库之外。仅采纳单一已准入的开放命题，且 `Target.lean` 与由冻结格式和文本生成的 Lean 文件逐字节相同。核验原始来源和审核材料、维护者 PR 和固定 Mathesis 演绎记录属于同一仓库及基线，再原子保存目标和 `ready` 状态。
 
 ## 用 Nyx Assistant 文字聊天、语音通话和操作门户
