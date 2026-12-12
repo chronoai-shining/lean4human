@@ -1,0 +1,23 @@
+{
+  "problemInput": {
+    "schema": "lean4human.problem.v1",
+    "declarationBlob": "2345c254469db3a5cd6b957988b83a80a0df1bb0"
+  },
+  "registry": {
+    "allow_solution_updates": true,
+    "auto_merge": false,
+    "branch": "main",
+    "environment": {
+      "lean_toolchain": "leanprover/lean4:v4.35.0",
+      "mathlib_revision": "56a005855ea17e0b0958f73ec801ae140b0a1679"
+    },
+    "harness_revision": "676bb69f43c79d642fdce8ac64d6c82ec9d3ef67",
+    "repository": "the-omega-institute/lean4human-prover-template",
+    "schema": "mathesis.paper-targets.v1",
+    "targets": {}
+  },
+  "proofSha256": "b08b1a1dc8f8f7511cc295015110630da09978532a53c05725531aee6ecf8179",
+  "publishSha256": "85b78bbc6e47d461f933e0fd14f4646c4d6d4e4d418ce72efc1b87a0a0e22b68",
+  "receiptUploadStep": 18,
+  "resolveUpstream": true
+}

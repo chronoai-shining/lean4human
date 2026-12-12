@@ -2009,6 +2009,79 @@ impl Session<'_> {
         Ok(())
     }
 
+    // verus-boundary 242ce19f78e330e50025400ea89c40fa3dcbda90fc40ec7c97bc2c0c04aea04d Obtains the repository-scoped contents write grant before claiming the pending input.
+    pub(super) async fn problem_input_token(
+        &self,
+        repository: &Repository,
+    ) -> Result<String, Failure> {
+        self.reader
+            .github
+            .repository_token(
+                &self.installation_id,
+                repository.id,
+                json!({"contents":"write"}),
+            )
+            .await
+    }
+
+    // GitHub Contents can compare the old blob but cannot guard the branch head.
+    // Check the returned parent before handing the commit to the publication worker.
+    // verus-boundary 17d5d5c44905e6c79fa02d4eb33a7034b025eaeed66322a9ab4d7e3bf927fd05 Sends one GitHub Contents PUT and applies problem_input_status and problem_input_confirmed to the response.
+    pub(super) async fn put_problem_input(
+        &self,
+        repository: &Repository,
+        token: &str,
+        bytes: &[u8],
+        previous_blob: Option<&str>,
+        expected_head: &str,
+    ) -> Result<String, Failure> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+
+        if !valid_sha(expected_head) || previous_blob.is_some_and(|sha| !valid_sha(sha)) {
+            return Err(FailureCode::TargetWorkspaceConflict.into());
+        }
+        let mut body = json!({
+            "branch": repository.default_branch,
+            "message": "Publish Lean4Human problem.json",
+            "content": STANDARD.encode(bytes),
+        });
+        if let Some(sha) = previous_blob {
+            body["sha"] = json!(sha);
+        }
+        let status = crate::repository_policy::problem_input_status(previous_blob.is_some());
+        let status = StatusCode::from_u16(status).expect("GitHub Contents response status");
+        let github = self.reader.github;
+        let error = FailureCode::TargetInitializationUnconfirmed;
+        let response: Value = read(
+            github
+                .request(
+                    Method::PUT,
+                    &format!("repos/{}/contents/problem.json", repository.full_name),
+                )
+                .bearer_auth(token)
+                .json(&body),
+            status,
+            error,
+        )
+        .await?;
+        let content = &response["content"];
+        let commit = &response["commit"];
+        let sha = commit["sha"].as_str().ok_or(error)?;
+        let parents = commit["parents"].as_array().map(Vec::as_slice);
+        if crate::repository_policy::problem_input_confirmed(
+            content["type"] == "file",
+            content["path"] == "problem.json",
+            content["sha"] == super::target::git_blob_oid(bytes),
+            matches!(parents, Some([parent]) if parent["sha"] == expected_head),
+            valid_sha(sha),
+            sha != expected_head,
+        ) {
+            Ok(sha.to_owned())
+        } else {
+            Err(error.into())
+        }
+    }
+
     // verus-boundary 8ed557a39acdafeda17357910efead6eb1a2ca28142244a97d8a9cd65e982169 Forwards the target preparation additions to the expected-head GitHub commit writer.
     pub(super) async fn commit_target_preparation(
         &self,
@@ -2931,6 +3004,135 @@ mod proof_merge_rules_tests {
     use super::*;
     use std::io::{self, Write};
     use tracing::instrument::WithSubscriber;
+
+    #[tokio::test]
+    async fn problem_input_put_scopes_one_write_and_checks_the_exact_receipt() {
+        use axum::{extract::Request, Json, Router};
+
+        let parent = "1".repeat(40);
+        let previous = "2".repeat(40);
+        let created = "3".repeat(40);
+        let input = b"{}\n";
+        let receipt = json!({
+            "content": {"type":"file","path":"problem.json","sha":super::super::target::git_blob_oid(input)},
+            "commit": {"sha":created,"parents":[{"sha":parent}]}
+        });
+        let reply = Arc::new(Mutex::new((StatusCode::CREATED, receipt.clone())));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let endpoint = Router::new().fallback({
+            let reply = reply.clone();
+            let requests = requests.clone();
+            move |request: Request| {
+                let reply = reply.clone();
+                let requests = requests.clone();
+                async move {
+                    let (parts, body) = request.into_parts();
+                    let body = axum::body::to_bytes(body, 4096).await.unwrap();
+                    let token = parts.uri.path() == "/app/installations/20/access_tokens";
+                    requests.lock().unwrap().push((
+                        parts.method,
+                        parts.uri.to_string(),
+                        parts.headers["authorization"].to_str().unwrap() == "Bearer scoped",
+                        serde_json::from_slice::<Value>(&body).unwrap(),
+                    ));
+                    if token {
+                        return (
+                            StatusCode::CREATED,
+                            Json(json!({
+                                "token":"scoped", "expires_at":"2099-01-01T00:00:00Z"
+                            })),
+                        );
+                    }
+                    let (status, response) = reply.lock().unwrap().clone();
+                    (status, Json(response))
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let github = crate::provisioning::tests::github_at(
+            format!("http://{}/", listener.local_addr().unwrap())
+                .parse()
+                .unwrap(),
+        );
+        let (stop, end) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, endpoint)
+                .with_graceful_shutdown(async {
+                    let _ = end.await;
+                })
+                .await
+                .unwrap();
+        });
+        let repository = serde_json::from_value::<Repository>(json!({
+            "id":42, "owner":{"id":1,"login":"lean4human"}, "private":false,
+            "full_name":"lean4human/example", "default_branch":"main"
+        }))
+        .unwrap();
+        let session = Session {
+            reader: ReadSession::new(&github, "reader".into(), ReadScope::Generate),
+            owner_id: "1".into(),
+            installation_id: "20".into(),
+        };
+        for (old, head) in [(None, "bad"), (Some("bad"), parent.as_str())] {
+            assert!(session
+                .put_problem_input(&repository, "unused", input, old, head)
+                .await
+                .is_err());
+        }
+        assert!(requests.lock().unwrap().is_empty());
+        let token = session.problem_input_token(&repository).await.unwrap();
+        let put = |old| session.put_problem_input(&repository, &token, input, old, &parent);
+        assert_eq!(put(None).await.unwrap(), created);
+        *reply.lock().unwrap() = (StatusCode::OK, receipt.clone());
+        assert_eq!(put(Some(&previous)).await.unwrap(), created);
+        {
+            let calls = requests.lock().unwrap();
+            assert_eq!(calls.len(), 3);
+            assert_eq!(calls[0].0, Method::POST);
+            assert_eq!(
+                calls[0].3,
+                json!({"permissions":{"contents":"write"},"repository_ids":[42]})
+            );
+            let mut expected = json!({"content":"e30K","branch":"main","message":"Publish Lean4Human problem.json"});
+            for call in &calls[1..] {
+                assert_eq!(call.0, Method::PUT);
+                assert_eq!(call.1, "/repos/lean4human/example/contents/problem.json");
+                assert!(call.2);
+                assert_eq!(call.3, expected);
+                expected["sha"] = json!(previous);
+            }
+        }
+        for (path, value) in [
+            ("/content/path", json!("README.md")),
+            ("/content/type", json!("symlink")),
+            ("/content/sha", json!(previous)),
+            ("/commit", Value::Null),
+            ("/commit/sha", json!("bad")),
+            ("/commit/sha", json!(parent)),
+            ("/commit/parents", json!([{"sha":previous}])),
+            ("/commit/parents", json!([{"sha":parent},{"sha":previous}])),
+        ] {
+            let mut invalid = receipt.clone();
+            *invalid.pointer_mut(path).unwrap() = value;
+            *reply.lock().unwrap() = (StatusCode::CREATED, invalid);
+            let before = requests.lock().unwrap().len();
+            assert!(put(None).await.is_err(), "{path}");
+            assert_eq!(requests.lock().unwrap().len(), before + 1);
+        }
+        for status in [
+            StatusCode::OK,
+            StatusCode::CONFLICT,
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::BAD_GATEWAY,
+        ] {
+            *reply.lock().unwrap() = (status, receipt.clone());
+            let before = requests.lock().unwrap().len();
+            assert!(put(None).await.is_err(), "{status}");
+            assert_eq!(requests.lock().unwrap().len(), before + 1);
+        }
+        stop.send(()).unwrap();
+        server.await.unwrap();
+    }
 
     #[tokio::test]
     async fn installation_grants_share_only_live_exact_scopes_and_evict_rejected_credentials() {

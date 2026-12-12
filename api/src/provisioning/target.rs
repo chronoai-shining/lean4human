@@ -44,7 +44,8 @@ pub(crate) const INDEX_COVERAGE_CHECKER: &str = "3c7feca4c5b3db77c2eb837228d8c32
 pub(crate) const DIAGNOSTICS_CHECKER: &str = "ebca77581295188aca5dceb294420bf00c804263";
 pub(crate) const SHARED_IMAGE_CHECKER: &str = "7c4d354f939d2feac97eac7fb0ee0a1ef09fe091";
 pub(crate) const SIX_HOUR_PROOF_CHECKER: &str = "d1b183641e0034958572fd9d11ea0f424bd7d938";
-const CURRENT_TEMPLATE_CHECKER: &str = "cf9d775bf15aa5f62dc9b0f89fcf0de95401c122";
+const PRE_INPUT_CHECKER: &str = "cf9d775bf15aa5f62dc9b0f89fcf0de95401c122";
+const CURRENT_TEMPLATE_CHECKER: &str = "676bb69f43c79d642fdce8ac64d6c82ec9d3ef67";
 pub(crate) const PUBLISH_WORKFLOW: &str = ".github/workflows/paper-publish.yml";
 pub(crate) const PROOF_WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 
@@ -61,7 +62,7 @@ pub(crate) struct PaperPolicy {
 }
 
 // SHA-256 of the proof and publication workflows emitted by paper-init at each pinned checker.
-pub(crate) const PAPER_POLICIES: [PaperPolicy; 17] = [
+pub(crate) const PAPER_POLICIES: [PaperPolicy; 18] = [
     PaperPolicy {
         checker: CHECKER,
         supports_site_review: false,
@@ -223,12 +224,22 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 17] = [
         resolve_upstream: true,
     },
     PaperPolicy {
-        checker: CURRENT_TEMPLATE_CHECKER,
+        checker: PRE_INPUT_CHECKER,
         supports_site_review: true,
         migration: None,
         receipt_upload_step: 18,
         proof_digest: "83289c37234ed51d2d236b968b40c336fa83ed4eb3f2062ede5fb020d9211e89",
         publish_digest: "24de168c944a0c63a1a411499852790c72ce3fccecbaa3bcda807c371f7eb633",
+        allow_solution_updates: true,
+        resolve_upstream: true,
+    },
+    PaperPolicy {
+        checker: CURRENT_TEMPLATE_CHECKER,
+        supports_site_review: true,
+        migration: None,
+        receipt_upload_step: 18,
+        proof_digest: "b08b1a1dc8f8f7511cc295015110630da09978532a53c05725531aee6ecf8179",
+        publish_digest: "85b78bbc6e47d461f933e0fd14f4646c4d6d4e4d418ce72efc1b87a0a0e22b68",
         allow_solution_updates: true,
         resolve_upstream: true,
     },
@@ -525,13 +536,14 @@ pub(super) async fn read_review_workspace(
     .await
 }
 
-// verus-boundary 6b70ae23434a96f5927c4b963e75e3eecb2aaee465a28c733da64ffec29dfd26 Reconciles pinned template files, submits the preparation CAS and verifies its observed commit and publication contents.
+// verus-boundary 42393c0b7773e1da491a6f5e3b6edd7b75c7d913531e6441938f6aeccc253479 Reuses the initial Git tree and performs the original expected-head publication and recovery reads.
 pub(super) async fn initialize(
     session: &Session<'_>,
     repository: &Repository,
     verified: &VerifiedRepository,
     frozen: &Frozen,
     lean: &str,
+    initial_tree: Option<GitTree>,
 ) -> Result<Workspace, Failure> {
     let reader = &session.reader;
     let (rebound, answers) = workspace_base(reader, repository, verified).await?;
@@ -626,11 +638,15 @@ pub(super) async fn initialize(
     if frozen.target_registration.is_some() {
         inputs.push((TARGET_LEAN, lean.as_bytes()));
     }
+    let tree = match initial_tree {
+        Some(tree) if tree.sha == parent.commit.tree.sha => tree,
+        _ => git_tree(reader, repository, &parent.commit.tree.sha).await?,
+    };
     let (files, prepared_filemap) = publication_additions(
         reader,
         repository,
         verified,
-        &parent,
+        (&parent, &tree),
         &inputs,
         &original_guide,
         None,
@@ -671,11 +687,12 @@ pub(super) async fn initialize(
     let registry = rebound_registry(reader, repository, head, &rebound, &answers)
         .await
         .inspect_err(|_| log_failure("registry_readback"))?;
+    let committed_tree = git_tree(reader, repository, &commit.commit.tree.sha).await?;
     publication_additions(
         reader,
         repository,
         verified,
-        &commit,
+        (&commit, &committed_tree),
         &inputs,
         &original_guide,
         Some(&prepared_filemap),
@@ -786,7 +803,7 @@ async fn target_files(
     )
 }
 
-// verus-boundary eea6a5b8764ca83072f9d94c35b0e0154808c5eed27aa2b9c13ad4df0ab19cea Reads the pinned manuscript and constructs the Mathesis target entry for this frozen registration.
+// verus-boundary 112ff914e313d0a6d5129d4e5375694a8722e1a5e2a26000ddadef407fbd526b Reads the pinned manuscript and target before constructing the Mathesis registration.
 async fn registered_entry(
     reader: &ReadSession<'_>,
     repository: &Repository,
@@ -795,7 +812,6 @@ async fn registered_entry(
     frozen: &Frozen,
     lean: &str,
 ) -> Result<Value, Failure> {
-    let registration = frozen.target_registration.as_ref().ok_or(WORKSPACE)?;
     let ((source, target), template) = tokio::try_join!(
         target_files(reader, repository, source_commit, MANUSCRIPT),
         file(reader, repository, MANUSCRIPT, &verified.initial_commit_sha),
@@ -808,10 +824,21 @@ async fn registered_entry(
         target == lean.as_bytes(),
         FailureCode::TargetPropositionMismatch,
     )?;
+    registration_entry(source_commit, frozen, lean, &source)
+}
+
+// verus-boundary 2ccbe8f93eba9c074b223661a84222cda87632031b2f28c5177ad55b5ae8d63f Serializes frozen registration fields and SHA-256 digests into the Mathesis target format.
+fn registration_entry(
+    source_commit: &str,
+    frozen: &Frozen,
+    lean: &str,
+    source: &[u8],
+) -> Result<Value, Failure> {
+    let registration = frozen.target_registration.as_ref().ok_or(WORKSPACE)?;
     let fields = &registration.registration;
     Ok(json!({
         "kind": fields.kind, "state": "preparing", "target_digest": sha256(lean.as_bytes()),
-        "source": {"revision":source_commit, "path":MANUSCRIPT, "sha256":sha256(&source),
+        "source": {"revision":source_commit, "path":MANUSCRIPT, "sha256":sha256(source),
                    "authors":fields.authors, "locator":fields.locator, "prior_credit":fields.prior_credit},
         "reading":registration.reading,
     }))
@@ -1172,7 +1199,7 @@ async fn rebound_registry(
 }
 
 #[derive(Deserialize)]
-struct GitTree {
+pub(super) struct GitTree {
     sha: String,
     truncated: bool,
     tree: Vec<TreeEntry>,
@@ -1220,8 +1247,8 @@ impl GitTree {
     }
 }
 
-// verus-boundary 89ed117834718f78363b0cf1e747c36c90dd54eecb7e7f1a0ab8ca5ae1f3fc93 Retrieves a recursive GitHub tree for the checked revision and rejects truncated provider results.
-async fn git_tree(
+// verus-boundary c3103020c0b5f13c99fe7ea1985b24a089699f2645a6ec37109e14e489fe31b5 Reads and decodes a GitHub recursive tree for the exact expected SHA.
+pub(super) async fn git_tree(
     session: &ReadSession<'_>,
     repository: &Repository,
     sha: &str,
@@ -1242,17 +1269,16 @@ enum PreparedFilemap {
     AbsentFromInitialTree,
 }
 
-// verus-boundary 69a1f44cc098c7ea340bd1b0e0b3413481b11c7f51fd96e8dc0a8adaa5ac9f81 Reads the GitHub tree, preserves registered paths, and calls initial_filemap_read_required before loading the original tree.
+// verus-boundary 2e225f92d27a1e0d35955fe47e34ddaa028936759d894d3688862bd3b4bcc4b9 Maps verified tree entries to GitHub file changes using publication_blob_write and initial_filemap_read_required.
 async fn publication_additions(
     session: &ReadSession<'_>,
     repository: &Repository,
     verified: &VerifiedRepository,
-    head: &Commit,
+    (head, tree): (&Commit, &GitTree),
     inputs: &[(&str, &[u8])],
     original_guide: &[u8],
     prepared_filemap: Option<&PreparedFilemap>,
 ) -> Result<(Vec<Value>, PreparedFilemap), Failure> {
-    let tree = git_tree(session, repository, &head.commit.tree.sha).await?;
     if head.sha == verified.initial_commit_sha {
         require(
             !tree.tree.iter().any(|entry| {
@@ -1607,6 +1633,8 @@ fn addition(path: &str, bytes: &[u8]) -> Value {
     json!({"path":path,"contents":STANDARD.encode(bytes)})
 }
 
+#[path = "problem_input.rs"]
+pub(super) mod problem_input;
 #[path = "source_correction.rs"]
 mod source_correction;
 pub(super) use source_correction::{
@@ -2140,8 +2168,8 @@ async fn read_pinned(
     }
 }
 
-// verus-boundary 7c06ed08b02959101381e4704be3cd8505d2f1754104078e80bea5620f991ecc Hashes the Git blob header and raw bytes with the provider object format.
-fn git_blob_oid(bytes: &[u8]) -> String {
+// verus-boundary 9b98f52c63af8f6e724906b4f8c26e927fb0eb314e0796961f747117f7331eac Hashes the Git blob header and raw bytes with the provider object format.
+pub(super) fn git_blob_oid(bytes: &[u8]) -> String {
     let mut digest = DigestContext::new(&SHA1_FOR_LEGACY_USE_ONLY);
     digest.update(format!("blob {}\0", bytes.len()).as_bytes());
     digest.update(bytes);
@@ -2438,6 +2466,7 @@ mod tests {
             (super::DIAGNOSTICS_CHECKER, true),
             (super::SHARED_IMAGE_CHECKER, true),
             (super::SIX_HOUR_PROOF_CHECKER, true),
+            (super::PRE_INPUT_CHECKER, true),
             (super::CURRENT_TEMPLATE_CHECKER, true),
             ("unknown", false),
         ] {
@@ -2452,19 +2481,22 @@ mod tests {
 
     #[test]
     fn new_topic_accepts_the_current_template_registry() {
-        let mut registry = json!({
-            "allow_solution_updates": true,
-            "auto_merge": false,
-            "branch": "main",
-            "environment": {
-                "lean_toolchain": "leanprover/lean4:v4.35.0",
-                "mathlib_revision": "56a005855ea17e0b0958f73ec801ae140b0a1679",
-            },
-            "harness_revision": super::CURRENT_TEMPLATE_CHECKER,
-            "repository": super::TEMPLATE,
-            "schema": "mathesis.paper-targets.v1",
-            "targets": {},
-        });
+        let contract: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/mathesis/template-contract.json"
+        ))
+        .unwrap();
+        let mut registry = contract["registry"].clone();
+        let revision = registry["harness_revision"].as_str().unwrap();
+        assert_eq!(revision, super::CURRENT_TEMPLATE_CHECKER);
+        let previous = super::paper_policy(super::PRE_INPUT_CHECKER).unwrap();
+        let policy = super::paper_policy(revision).unwrap();
+        assert_ne!(previous.proof_digest, policy.proof_digest);
+        assert_ne!(previous.publish_digest, policy.publish_digest);
+        assert!(super::supports_site_review(&registry));
+        assert_eq!(contract["proofSha256"], policy.proof_digest);
+        assert_eq!(contract["publishSha256"], policy.publish_digest);
+        assert_eq!(contract["receiptUploadStep"], policy.receipt_upload_step);
+        assert_eq!(contract["resolveUpstream"], policy.resolve_upstream);
         let bytes = serde_json::to_vec(&registry).unwrap();
         assert_eq!(
             super::workspace_registry(&bytes, super::TEMPLATE, "main").unwrap(),

@@ -249,6 +249,7 @@
       "title": "Provision a repository for a proposition with its permanent ID",
       "behavior": "Provision a public lean4human repository whose name exactly matches the published proposition ID from the registered public proof template using the publishing organization's GitHub App. Reuse the same published proposition ID and durable creation evidence on every retry.",
       "acceptance": [
+        "Keep the proof template and website contract in spec/template-contract.zh.md frozen. A change requires explicit user authorization for that specific PR and revision. Existing topic repositories retain their pinned evidence.",
         "Before generation, verify that the installation covers newly created repositories and grants Repository creation write and Contents read. Mint a token scoped to those permissions and Metadata read. Verify the public template and save its default-branch commit and tree alongside a creation identifier.",
         "After an ambiguous generation response, check the public repository identity and creation identifier, and verify the template ID whenever GitHub supplies it. An unexplained same-name repository stays untouched and the administrator can see a conflict.",
         "Record the positive repository and App installation IDs as decimal strings and save the initial commit only when its tree matches the pinned template tree. A successfully checked repository stays in provisioning until the template's initialized target has been verified.",
