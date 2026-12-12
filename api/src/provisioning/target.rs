@@ -2452,19 +2452,18 @@ mod tests {
 
     #[test]
     fn new_topic_accepts_the_current_template_registry() {
-        let mut registry = json!({
-            "allow_solution_updates": true,
-            "auto_merge": false,
-            "branch": "main",
-            "environment": {
-                "lean_toolchain": "leanprover/lean4:v4.35.0",
-                "mathlib_revision": "56a005855ea17e0b0958f73ec801ae140b0a1679",
-            },
-            "harness_revision": super::CURRENT_TEMPLATE_CHECKER,
-            "repository": super::TEMPLATE,
-            "schema": "mathesis.paper-targets.v1",
-            "targets": {},
-        });
+        let contract: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/mathesis/template-contract.json"
+        ))
+        .unwrap();
+        let mut registry = contract["registry"].clone();
+        let revision = registry["harness_revision"].as_str().unwrap();
+        let policy = super::paper_policy(revision).unwrap();
+        assert!(super::supports_site_review(&registry));
+        assert_eq!(contract["proofSha256"], policy.proof_digest);
+        assert_eq!(contract["publishSha256"], policy.publish_digest);
+        assert_eq!(contract["receiptUploadStep"], policy.receipt_upload_step);
+        assert_eq!(contract["resolveUpstream"], policy.resolve_upstream);
         let bytes = serde_json::to_vec(&registry).unwrap();
         assert_eq!(
             super::workspace_registry(&bytes, super::TEMPLATE, "main").unwrap(),

@@ -1,0 +1,41 @@
+name: Template contract
+on:
+  pull_request_target:
+    branches: [dev]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  pull_request:
+    paths:
+      - .github/template-contract*.cjs
+      - .github/workflows/template-contract.yml
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: node --test .github/template-contract.test.cjs
+  authorize:
+    if: github.event_name == 'pull_request_target' && github.repository == 'the-omega-institute/lean4human'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      # Only the trusted guard is checked out. Candidate trees are read as Git data.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          sparse-checkout: .github/template-contract.cjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        env:
+          AUTHORIZATION: ${{ secrets.L4H_TEMPLATE_CONTRACT_AUTHORIZATION }}
+        with:
+          script: await require('./.github/template-contract.cjs')(github, context, process.env.AUTHORIZATION)

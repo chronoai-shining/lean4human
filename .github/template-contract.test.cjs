@@ -1,0 +1,90 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const guard = require('./template-contract.cjs')
+
+const site = 'the-omega-institute/lean4human'
+const template = site + '-prover-template'
+const base = 'a'.repeat(40)
+const head = 'b'.repeat(40)
+const common = 'c'.repeat(40)
+const path = 'spec/template-contract.zh.md'
+const workflow = '.github/workflows/template-contract.yml'
+
+function request(repo, change, authorization) {
+  const [owner, name] = repo.split('/')
+  const ref = repo === site ? 'dev' : 'main'
+  const context = {
+    repo: { owner, repo: name }, runId: 1,
+    payload: { pull_request: { number: 12, base: { ref, sha: base }, head: { sha: head } } }
+  }
+  const checks = []
+  const github = { rest: {
+    repos: { compareCommitsWithBasehead: async args => {
+      assert.equal(args.basehead, base + '...' + head)
+      return { data: { merge_base_commit: { sha: common } } }
+    } },
+    git: { getTree: async ({ tree_sha, recursive }) => {
+      assert.ok([common, head].includes(tree_sha))
+      assert.equal(recursive, '1')
+      const data = { truncated: false, tree: [{ path, mode: '100644', sha: base }] }
+      if (tree_sha === head) change(data)
+      return { data }
+    } },
+    checks: { create: async value => checks.push(value) }
+  } }
+  return { checks, run: () => guard(github, context, authorization) }
+}
+
+test('unrelated changes use the PR fork point, not a moving target tip', async () => {
+  const { checks, run } = request(site, data => data.tree.push({ path: 'README.md', sha: head }))
+  await run()
+  assert.equal(checks.length, 1)
+  assert.equal(checks[0].head_sha, head)
+  assert.equal(checks[0].conclusion, 'success')
+})
+
+test('deletion, rename, content and mode changes need authorization', async () => {
+  for (const change of [
+    data => data.tree.pop(),
+    data => { data.tree[0].path = 'unprotected.md' },
+    data => { data.tree[0].mode = '120000' },
+    data => { data.tree[0].sha = head }
+  ]) {
+    const { checks, run } = request(site, change)
+    await assert.rejects(run, /authorization/)
+    assert.equal(checks[0].conclusion, 'failure')
+  }
+})
+
+test('both callers, the contract fixture, the guard and template inputs are protected', async () => {
+  for (const [repo, paths] of [
+    [site, [workflow, '.github/template-contract.cjs', '.github/template-contract.test.cjs',
+      'api/tests/fixtures/mathesis/template-contract.json']],
+    [template, [workflow, 'lean/targets.json', '.github/workflows/paper-proof.yml',
+      '.github/workflows/paper-publish.yml', '.chrono-harness/template-answers.yml',
+      'lean/engineering/.chrono-harness/template-answers.yml']]
+  ]) {
+    for (const file of paths) {
+      const { run } = request(repo, data => data.tree.push({ path: file, sha: head }))
+      await assert.rejects(run, /authorization/, file)
+    }
+  }
+})
+
+test('authorization is scoped to one repository, PR, base and head', async () => {
+  const change = data => data.tree.pop()
+  const grant = site + '#12@' + base + '..' + head
+  await request(site, change, grant).run()
+  for (const invalid of ['', 'true', grant.replace(site, template), grant.replace('#12', '#11'),
+    grant.replace(base, common), grant.replace(head, common), grant + '\n']) {
+    await assert.rejects(request(site, change, invalid).run, /authorization/)
+  }
+})
+
+test('missing evidence cannot be authorized, and copies cannot use this check', async () => {
+  const grant = site + '#12@' + base + '..' + head
+  const { run, checks } = request(site, data => { data.truncated = true }, grant)
+  await assert.rejects(run, /tree/)
+  assert.equal(checks[0].conclusion, 'failure')
+  await assert.rejects(request('lean4human/example', () => {}).run, /repository/)
+})
