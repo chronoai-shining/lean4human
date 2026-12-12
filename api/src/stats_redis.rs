@@ -14,6 +14,92 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(1);
 const LEASE: Duration = Duration::from_secs(15);
 const MAX_VOTE_IDS: usize = 64;
 
+pub(crate) const RESEARCH_FAMILIES: [&str; 5] = ["gpt", "claude", "gemini", "deepseek", "other"];
+
+#[derive(Clone, Copy)]
+pub(crate) enum ResearchLease {
+    Register,
+    Renew,
+    Release,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ResearchPresence {
+    pub(crate) online: u64,
+    pub(crate) working: u64,
+    pub(crate) waiting: u64,
+    pub(crate) observed_at: String,
+    pub(crate) families_observed_at: String,
+    pub(crate) families: Vec<FamilyCount>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct FamilyCount {
+    pub(crate) family: String,
+    pub(crate) sessions: u64,
+}
+
+// One expiring owner key per session fences replaced sockets. Renew can rebuild
+// missing state after a Redis reset. A short tombstone fences delayed renewals
+// even after a replacement socket has already closed.
+const RESEARCH_LEASE: &str = r#"
+local session, owner, action, working, family = unpack(ARGV)
+local current = redis.call('GET', KEYS[1])
+if action ~= 'register' and current and current ~= owner then return 0 end
+local ttl = 60000
+if action == 'release' then
+    if not current then return 0 end
+    redis.call('SET', KEYS[1], 'closed', 'PX', ttl)
+    for i = 2, #KEYS do redis.call('ZREM', KEYS[i], session) end
+    return 1
+end
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+local expires = now + ttl
+redis.call('SET', KEYS[1], owner, 'PX', ttl)
+-- Bound the sweep independently of churn. Reads always filter by deadline.
+local stale = redis.call('ZRANGEBYSCORE', KEYS[2], '-inf', now, 'LIMIT', 0, 16)
+for i = 2, #KEYS do
+    if #stale > 0 then redis.call('ZREM', KEYS[i], unpack(stale)) end
+    if i == 2 or (i == 3 and working == '1') or (i >= 4 and ARGV[i + 2] == family) then
+        redis.call('ZADD', KEYS[i], expires, session)
+        redis.call('PEXPIRE', KEYS[i], ttl)
+    else
+        redis.call('ZREM', KEYS[i], session)
+    end
+end
+return 1
+"#;
+
+// Numbers of online and working sessions are current. Model families use the
+// first sample in each UTC minute, suppressed and rounded before caching.
+const RESEARCH_SAMPLE: &str = r#"
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+local function count(i)
+    return redis.call('ZCOUNT', KEYS[i], '(' .. now, '+inf')
+end
+local snapshot = redis.call('GET', KEYS[1])
+local families
+if snapshot then
+    families = cjson.decode(snapshot)
+else
+    families = {now}
+    for i = 4, #KEYS do
+        local rounded = math.floor(count(i) / 5) * 5
+        if rounded > 0 then
+            table.insert(families, ARGV[i - 3])
+            table.insert(families, rounded)
+        end
+    end
+    redis.call('SET', KEYS[1], cjson.encode(families), 'PX', 60000 - now % 60000)
+end
+local observed = table.remove(families, 1)
+local online, working = count(2), count(3)
+return {online, working, online - working, now, observed, families}
+"#;
+
 pub(crate) use crate::catalog_policy::FeedKind;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -223,6 +309,72 @@ impl SiteRedis {
     // verus-boundary b9ffaab4216adaa2c4eeed105175a14c4790a0b8dc479282cb7e5f9b48417ce6 Samples the independent review-agent activity key.
     pub(crate) async fn review_presence(&self, owner: Option<&str>) -> RedisResult<(u64, i64)> {
         self.recent_accounts("review-agents", owner).await
+    }
+
+    // verus-boundary ecd4caecd7c0fbadabf2952b286fdae76d7229cc158023886f1672a32b099586 Route all per-session and aggregate keys to this deployment's existing Redis hash tag.
+    fn research_command(&self, script: &str, suffix: &str) -> redis::Cmd {
+        let mut cmd = redis::cmd("EVAL");
+        cmd.arg(script).arg(3 + RESEARCH_FAMILIES.len());
+        for key in [suffix, "online", "working"]
+            .into_iter()
+            .chain(RESEARCH_FAMILIES)
+        {
+            cmd.arg(format!("{}:research:{key}", self.channel));
+        }
+        cmd
+    }
+
+    // verus-boundary 8316812ac9eca92370a46e9bce88c098b0816834f81d58d3a95f244260006b55 Encode the socket operation and invoke the atomic Redis owner check and lease update.
+    pub(crate) async fn research_lease(
+        &self,
+        session: Uuid,
+        owner: Uuid,
+        action: ResearchLease,
+        working: bool,
+        family: &str,
+    ) -> RedisResult<bool> {
+        let session = session.to_string();
+        self.execute(
+            self.research_command(RESEARCH_LEASE, &session)
+                .arg(&session)
+                .arg(owner.to_string())
+                .arg(match action {
+                    ResearchLease::Register => "register",
+                    ResearchLease::Renew => "renew",
+                    ResearchLease::Release => "release",
+                })
+                .arg(u8::from(working))
+                .arg(family)
+                .arg(&RESEARCH_FAMILIES[..]),
+        )
+        .await
+    }
+
+    // verus-boundary d1e873704f37b64d3f304c84a6ffcc5fe71ae6fc8995ab2533401858f9af0c8f Decode the two Redis-clock samples into public counts and RFC3339 observation times.
+    pub(crate) async fn research_presence(&self) -> RedisResult<ResearchPresence> {
+        type Sample = (u64, u64, u64, i64, i64, Vec<(String, u64)>);
+        let (online, working, waiting, now, sampled, families): Sample = self
+            .execute(
+                self.research_command(RESEARCH_SAMPLE, "families")
+                    .arg(&RESEARCH_FAMILIES[..]),
+            )
+            .await?;
+        let timestamp = |ms| {
+            bson::DateTime::from_millis(ms)
+                .try_to_rfc3339_string()
+                .map_err(|_| invalid_reply())
+        };
+        Ok(ResearchPresence {
+            online,
+            working,
+            waiting,
+            observed_at: timestamp(now)?,
+            families_observed_at: timestamp(sampled)?,
+            families: families
+                .into_iter()
+                .map(|(family, sessions)| FamilyCount { family, sessions })
+                .collect(),
+        })
     }
 
     #[cfg(test)]
@@ -505,6 +657,94 @@ mod tests {
             panic!("expected sole producer");
         };
         ticket
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_REDIS_URL"]
+    async fn research_session_takeover_fences_old_heartbeats_and_disconnects() {
+        use ResearchLease::*;
+        let (a, b) = replicas();
+        let session = Uuid::new_v4();
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let old = |action| a.research_lease(session, first, action, false, "gpt");
+        let new = |action, working| b.research_lease(session, second, action, working, "claude");
+        assert!(old(Register).await.unwrap());
+        assert!(new(Register, true).await.unwrap());
+        assert!(!old(Renew).await.unwrap());
+        assert!(!old(Release).await.unwrap());
+        let sample = a.research_presence().await.unwrap();
+        assert_eq!((sample.online, sample.working, sample.waiting), (1, 1, 0));
+        assert!(sample.families.is_empty());
+        assert!(new(Renew, false).await.unwrap());
+        let sample = a.research_presence().await.unwrap();
+        assert_eq!((sample.online, sample.working, sample.waiting), (1, 0, 1));
+        assert!(new(Release, false).await.unwrap());
+        assert!(!old(Renew).await.unwrap());
+        assert_eq!(a.research_presence().await.unwrap().online, 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_REDIS_URL"]
+    async fn research_session_loss_and_expiry_do_not_require_a_background_sweep() {
+        use ResearchLease::*;
+        let (a, b) = replicas();
+        let session = Uuid::new_v4();
+        let owner = Uuid::new_v4();
+        let write = |action| a.research_lease(session, owner, action, true, "undisclosed");
+        assert!(write(Register).await.unwrap());
+        let prefix = format!("{}:research", a.channel);
+        let key = format!("{prefix}:{session}");
+        let ttl: i64 = a.execute(redis::cmd("PTTL").arg(&key)).await.unwrap();
+        assert!((1..=60_000).contains(&ttl));
+        for name in ["online", "working"] {
+            a.execute::<()>(
+                redis::cmd("ZADD")
+                    .arg(format!("{prefix}:{name}"))
+                    .arg(0)
+                    .arg(session.to_string()),
+            )
+            .await
+            .unwrap();
+        }
+        let sample = b.research_presence().await.unwrap();
+        assert_eq!((sample.online, sample.working, sample.waiting), (0, 0, 0));
+        a.execute::<()>(redis::cmd("DEL").arg(&key)).await.unwrap();
+        assert!(write(Renew).await.unwrap());
+        assert!(!b
+            .research_lease(session, Uuid::new_v4(), Renew, false, "gpt")
+            .await
+            .unwrap());
+        assert_eq!(b.research_presence().await.unwrap().working, 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_REDIS_URL"]
+    async fn research_session_public_families_are_opt_in_thresholded_and_rounded() {
+        let (a, b) = replicas();
+        for (family, count) in [("gpt", 9), ("claude", 4), ("other", 5), ("undisclosed", 10)] {
+            for _ in 0..count {
+                assert!(a
+                    .research_lease(
+                        Uuid::new_v4(),
+                        Uuid::new_v4(),
+                        ResearchLease::Register,
+                        false,
+                        family
+                    )
+                    .await
+                    .unwrap());
+            }
+        }
+        let sample = b.research_presence().await.unwrap();
+        assert_eq!(sample.online, 28);
+        assert_eq!(
+            serde_json::to_value(sample.families).unwrap(),
+            serde_json::json!([
+                {"family": "gpt", "sessions": 5}, {"family": "other", "sessions": 5}
+            ])
+        );
+        assert_eq!(sample.families_observed_at, sample.observed_at);
     }
 
     #[tokio::test]
