@@ -89,7 +89,7 @@ test('both callers, the contract fixture, the guard and template inputs are prot
     [site, [workflow, '.github/template-contract.cjs', '.github/template-contract.test.cjs',
       'api/tests/fixtures/mathesis/template-contract.json']],
     [template, ['.github/workflows/layer-lean4human-contract.yml', 'lean/targets.json', '.github/workflows/paper-proof.yml',
-      '.github/workflows/problem-input.yml', '.github/problem-input.cjs', '.github/problem-input.json',
+      '.github/workflows/layer-lean4human-problem-input.yml', '.github/problem-input.cjs', '.github/problem-input.json',
       '.github/workflows/paper-publish.yml', '.chrono-harness/template-answers.yml',
       'lean/engineering/.chrono-harness/template-answers.yml']]
   ]) {

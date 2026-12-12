@@ -40,7 +40,7 @@ pub(in crate::provisioning) fn supports_input(tree: &GitTree) -> Result<bool, Fa
 impl ProblemProvisioner {
     // Explicit admin recovery is allowed to locate a lost workflow notification.
     // It must not write the input again, including after a lost PUT response.
-    // verus-boundary fccba2b26c084101f3352332483b277d9a7a746a382e39e5c382bcdbafe80ddf Looks up the original input push and workflow attempt for an authorized recovery without rewriting the file.
+    // verus-boundary 8dd0f2f5610f22c18bd1a3de9530064636b87ad773d1770da46790aca130e9da Looks up the original input push and workflow attempt for an authorized recovery without rewriting the file.
     pub(crate) async fn recover_problem_input(
         &self,
         app: &crate::App,
@@ -87,7 +87,7 @@ impl ProblemProvisioner {
             &reader,
             &repo,
             &format!(
-                "actions/workflows/problem-input.yml/runs?event=push&head_sha={commit}&per_page=2"
+                "actions/workflows/layer-lean4human-problem-input.yml/runs?event=push&head_sha={commit}&per_page=2"
             ),
         )
         .await?;

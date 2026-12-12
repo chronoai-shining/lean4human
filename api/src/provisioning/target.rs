@@ -44,7 +44,8 @@ pub(crate) const INDEX_COVERAGE_CHECKER: &str = "3c7feca4c5b3db77c2eb837228d8c32
 pub(crate) const DIAGNOSTICS_CHECKER: &str = "ebca77581295188aca5dceb294420bf00c804263";
 pub(crate) const SHARED_IMAGE_CHECKER: &str = "7c4d354f939d2feac97eac7fb0ee0a1ef09fe091";
 pub(crate) const SIX_HOUR_PROOF_CHECKER: &str = "d1b183641e0034958572fd9d11ea0f424bd7d938";
-const CURRENT_TEMPLATE_CHECKER: &str = "cf9d775bf15aa5f62dc9b0f89fcf0de95401c122";
+const PRE_INPUT_CHECKER: &str = "cf9d775bf15aa5f62dc9b0f89fcf0de95401c122";
+const CURRENT_TEMPLATE_CHECKER: &str = "676bb69f43c79d642fdce8ac64d6c82ec9d3ef67";
 pub(crate) const PUBLISH_WORKFLOW: &str = ".github/workflows/paper-publish.yml";
 pub(crate) const PROOF_WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 
@@ -61,7 +62,7 @@ pub(crate) struct PaperPolicy {
 }
 
 // SHA-256 of the proof and publication workflows emitted by paper-init at each pinned checker.
-pub(crate) const PAPER_POLICIES: [PaperPolicy; 17] = [
+pub(crate) const PAPER_POLICIES: [PaperPolicy; 18] = [
     PaperPolicy {
         checker: CHECKER,
         supports_site_review: false,
@@ -223,12 +224,22 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 17] = [
         resolve_upstream: true,
     },
     PaperPolicy {
-        checker: CURRENT_TEMPLATE_CHECKER,
+        checker: PRE_INPUT_CHECKER,
         supports_site_review: true,
         migration: None,
         receipt_upload_step: 18,
         proof_digest: "83289c37234ed51d2d236b968b40c336fa83ed4eb3f2062ede5fb020d9211e89",
         publish_digest: "24de168c944a0c63a1a411499852790c72ce3fccecbaa3bcda807c371f7eb633",
+        allow_solution_updates: true,
+        resolve_upstream: true,
+    },
+    PaperPolicy {
+        checker: CURRENT_TEMPLATE_CHECKER,
+        supports_site_review: true,
+        migration: None,
+        receipt_upload_step: 18,
+        proof_digest: "b08b1a1dc8f8f7511cc295015110630da09978532a53c05725531aee6ecf8179",
+        publish_digest: "85b78bbc6e47d461f933e0fd14f4646c4d6d4e4d418ce72efc1b87a0a0e22b68",
         allow_solution_updates: true,
         resolve_upstream: true,
     },
@@ -2484,6 +2495,7 @@ mod tests {
             (super::DIAGNOSTICS_CHECKER, true),
             (super::SHARED_IMAGE_CHECKER, true),
             (super::SIX_HOUR_PROOF_CHECKER, true),
+            (super::PRE_INPUT_CHECKER, true),
             (super::CURRENT_TEMPLATE_CHECKER, true),
             ("unknown", false),
         ] {
@@ -2504,7 +2516,11 @@ mod tests {
         .unwrap();
         let mut registry = contract["registry"].clone();
         let revision = registry["harness_revision"].as_str().unwrap();
+        assert_eq!(revision, super::CURRENT_TEMPLATE_CHECKER);
+        let previous = super::paper_policy(super::PRE_INPUT_CHECKER).unwrap();
         let policy = super::paper_policy(revision).unwrap();
+        assert_ne!(previous.proof_digest, policy.proof_digest);
+        assert_ne!(previous.publish_digest, policy.publish_digest);
         assert!(super::supports_site_review(&registry));
         assert_eq!(contract["proofSha256"], policy.proof_digest);
         assert_eq!(contract["publishSha256"], policy.publish_digest);

@@ -1027,7 +1027,7 @@ impl TargetMock {
             }
             if initial && self.input_workflow {
                 entries.push(json!({
-                    "path":".github/workflows/problem-input.yml","mode":"100644","type":"blob",
+                    "path":".github/workflows/layer-lean4human-problem-input.yml","mode":"100644","type":"blob",
                     "sha":"02a639830bb28ca01c6463b923ff718cc74f2454"
                 }));
                 if let Some(sha) = self.input_script {

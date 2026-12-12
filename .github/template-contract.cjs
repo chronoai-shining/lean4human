@@ -8,7 +8,7 @@ const contracts = new Map([
     'spec/template-contract.zh.md', 'api/tests/fixtures/mathesis/template-contract.json'
   ] }],
   [template, { branch: 'main', paths: [
-    '.github/workflows/problem-input.yml', '.github/problem-input.cjs', '.github/problem-input.json',
+    '.github/workflows/layer-lean4human-problem-input.yml', '.github/problem-input.cjs', '.github/problem-input.json',
     '.github/workflows/layer-lean4human-contract.yml', 'lean/targets.json', '.github/workflows/paper-proof.yml',
     '.github/workflows/paper-publish.yml', '.chrono-harness/template-answers.yml',
     'lean/engineering/.chrono-harness/template-answers.yml'
