@@ -105,27 +105,46 @@ pub(in crate::provisioning) fn source_review_branch(
     ))
 }
 
-// verus-boundary c8adbe5082b60254c2246e768126b07ac83627cdd625e46ad94e9da51a7a7907 Reads the signed source commit and submits GitHub identity and branch observations to site_review_pull.
+pub(super) struct ReviewSource {
+    commit: Value,
+    generated_actor: Option<u64>,
+}
+
+// verus-boundary 21741187a81fa385d97dc174733aff6f6f84a350e36fb14bacdc3bdcf81bc994 Reads the registered source SHA and resolves its signed portal input before checking the PR.
 pub(super) async fn verify_site_pull(
     reader: &ReadSession<'_>,
     repo: &Repository,
     pull: &Value,
     review: &SourceReview,
-) -> Result<Value, Failure> {
-    let source =
+) -> Result<ReviewSource, Failure> {
+    let commit =
         repository_json(reader, repo, &format!("commits/{}", review.source_revision)).await?;
+    let generated_actor =
+        problem_input::generated_review_actor(reader, repo, &commit, &review.source_revision)
+            .await?;
+    let source = ReviewSource {
+        commit,
+        generated_actor,
+    };
     check_site_pull(&source, repo, pull, review)?;
     Ok(source)
 }
 
-// verus-boundary df88875ad737f3fbdc60fb665828edaffd7ce65f448d1ad6b9282c06fbbef39e Binds the immutable source-commit response to this observed PR using the verified site_review_pull policy.
+// verus-boundary ce24a69a999e1adb329cd79d4041a7e16170b7928e6b46b38b31669fb78815fc Binds PR and merger observations to the verified source or portal actor with site_review_pull.
 fn check_site_pull(
-    source: &Value,
+    evidence: &ReviewSource,
     repo: &Repository,
     pull: &Value,
     review: &SourceReview,
 ) -> Result<(), Failure> {
-    let actor = positive(&source["author"]["id"])?;
+    let source = &evidence.commit;
+    let actor = evidence
+        .generated_actor
+        .unwrap_or(positive(&source["author"]["id"])?);
+    let is_author = |user: &Value| {
+        user["id"] == actor
+            && (evidence.generated_actor.is_none() || user["login"] == "lean4human[bot]")
+    };
     require(
         crate::repository_policy::site_review_pull(crate::repository_policy::SiteReviewPull {
             commit: source["sha"] == review.source_revision,
@@ -136,10 +155,10 @@ fn check_site_pull(
             base_repository: pull["base"]["repo"]["id"] == repo.id,
             base_ref: pull["base"]["ref"] == repo.default_branch,
             pull_bot: pull["user"]["type"] == "Bot",
-            same_author: pull["user"]["id"] == actor,
+            same_author: is_author(&pull["user"]),
             merged: pull["merged"] == true,
             merge_bot: pull["merged_by"]["type"] == "Bot",
-            same_merger: pull["merged_by"]["id"] == actor,
+            same_merger: is_author(&pull["merged_by"]),
         }),
         ADMISSION,
     )

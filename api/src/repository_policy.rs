@@ -287,6 +287,112 @@ pub(crate) fn target_commit_confirmed(
     distinct_write && advanced && includes_write
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(status => ensures
+    status == if update { 200u16 } else { 201u16 },
+))]
+pub(crate) fn problem_input_status(update: bool) -> u16 {
+    if update {
+        200
+    } else {
+        201
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(confirmed => ensures
+    confirmed == (regular_file && exact_path && exact_blob && single_expected_parent
+        && valid_commit && distinct_commit),
+))]
+pub(crate) fn problem_input_confirmed(
+    regular_file: bool,
+    exact_path: bool,
+    exact_blob: bool,
+    single_expected_parent: bool,
+    valid_commit: bool,
+    distinct_commit: bool,
+) -> bool {
+    regular_file
+        && exact_path
+        && exact_blob
+        && single_expected_parent
+        && valid_commit
+        && distinct_commit
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (bot && login && id == 363727369),
+))]
+pub(crate) fn problem_input_author(id: u64, bot: bool, login: bool) -> bool {
+    bot && login && id == 363727369
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(required => ensures
+    required == (id == 41_898_282 || actions_login || generated_message),
+))]
+pub(crate) fn requires_input_author(id: u64, actions_login: bool, generated_message: bool) -> bool {
+    id == 41_898_282 || actions_login || generated_message
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    (result == Some(true)) == (workflow && script && declared && supported),
+    (result == Some(false)) == (!workflow && !script && !declared),
+    result.is_none() == ((workflow || script || declared) && !(workflow && script && declared && supported)),
+))]
+pub(crate) fn problem_input_template(
+    workflow: bool,
+    script: bool,
+    declared: bool,
+    supported: bool,
+) -> Option<bool> {
+    if !workflow && !script && !declared {
+        Some(false)
+    } else if workflow && script && declared && supported {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (signed && author && message && exact_sha && only_parent && paths),
+))]
+pub(crate) fn generated_commit(
+    signed: bool,
+    author: bool,
+    message: bool,
+    exact_sha: bool,
+    only_parent: bool,
+    paths: bool,
+) -> bool {
+    signed && author && message && exact_sha && only_parent && paths
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (run && single_job && same_attempt && same_head && complete && steps),
+))]
+pub(crate) fn generation_job(
+    run: bool,
+    single_job: bool,
+    same_attempt: bool,
+    same_head: bool,
+    complete: bool,
+    steps: bool,
+) -> bool {
+    run && single_job && same_attempt && same_head && complete && steps
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (guide && (correction || ((registered && unique_paths == 7)
+        || (!registered && unique_paths == 6)))),
+))]
+pub(crate) fn generated_paths(
+    correction: bool,
+    registered: bool,
+    guide: bool,
+    unique_paths: usize,
+) -> bool {
+    guide && (correction || unique_paths == if registered { 7 } else { 6 })
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(latest => ensures
     latest >= observed, current matches Some(old) ==> latest >= old,
     latest == observed || current == Some(latest),
