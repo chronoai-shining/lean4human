@@ -4,7 +4,7 @@ use mongodb::bson::{doc, oid::ObjectId, Document};
 
 #[path = "verify_generation.rs"]
 mod verification;
-pub(super) use verification::generated_review_actor;
+pub(super) use verification::{generated_review_actor, portal_author};
 
 const PATH: &str = "problem.json";
 const GENERATOR: &str = ".github/problem-input.cjs";

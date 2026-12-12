@@ -46,8 +46,28 @@ fn generation_run(
     )
 }
 
-// verus-boundary 7ab646a418d6cab2aa2a286d5dd75a6a56ec8cb43249bcd490a78ec96d9e254b Decodes the GitHub commit author and parent via problem_input_author, actions_bot and generated_commit.
+// verus-boundary 74ce0091e95c2d97340aaef2f30f29146234b2b44ae09e2b2ac838f1e077ede5 Decodes the topic organization and GitHub author JSON for problem_input_author.
+pub(in crate::provisioning::target) fn portal_author(repo: &Repository, actor: &Value) -> bool {
+    let owner = &repo.owner.login;
+    let staging = owner.eq_ignore_ascii_case("lean4human-staging");
+    let login = if staging {
+        "lean4human-staging[bot]"
+    } else if owner.eq_ignore_ascii_case("lean4human") {
+        "lean4human[bot]"
+    } else {
+        return false;
+    };
+    problem_input_author(
+        actor["id"].as_u64().unwrap_or_default(),
+        actor["type"] == "Bot",
+        actor["login"] == login,
+        staging,
+    )
+}
+
+// verus-boundary b4b65a2122c2fbc984ba85dc291813259fc0678868603eec35f1c3e07f9a9d8e Checks the repository-specific portal or Actions author and decodes the signed parent for generated_commit.
 fn signed_parent<'a>(
+    repo: &Repository,
     commit: &'a Value,
     sha: &str,
     message: &str,
@@ -55,11 +75,7 @@ fn signed_parent<'a>(
 ) -> Result<&'a str, Failure> {
     let actor = &commit["author"];
     let author = if message == "Publish Lean4Human problem.json" {
-        problem_input_author(
-            actor["id"].as_u64().unwrap_or_default(),
-            actor["type"] == "Bot",
-            actor["login"] == "lean4human[bot]",
-        )
+        portal_author(repo, actor)
     } else {
         actions_bot(actor)
     };
@@ -115,7 +131,7 @@ fn manuscript_changes(commit: &Value, correction: bool, registered: bool) -> boo
     )
 }
 
-// verus-boundary 4e63564a6e8e01015d216baf9e27a8f8c411ca1854371485d5473b829627ac61 Reads the pinned Actions attempt, signed commit chain, recursive tree and template bytes through GitHub REST.
+// verus-boundary 021020c539b70c2c7888d04fddae223a7a3103e8f825642896724f9f1dc8d607 Reads the pinned Actions attempt, organization-bound signed commit chain, recursive tree and template bytes through GitHub REST.
 pub(in crate::provisioning) async fn verify_generation(
     reader: &ReadSession<'_>,
     repo: &Repository,
@@ -166,6 +182,7 @@ pub(in crate::provisioning) async fn verify_generation(
     generation_run(run, repo.id, &details, &jobs)?;
     let status = if correction { "modified" } else { "added" };
     let input_parent = signed_parent(
+        repo,
         &input,
         run.head,
         "Publish Lean4Human problem.json",
@@ -177,6 +194,7 @@ pub(in crate::provisioning) async fn verify_generation(
     let source;
     let (manuscript, revision) = if registered {
         let sha = signed_parent(
+            repo,
             &head,
             final_sha,
             REGISTER,
@@ -188,6 +206,7 @@ pub(in crate::provisioning) async fn verify_generation(
         (&head, final_sha)
     };
     let previous = signed_parent(
+        repo,
         manuscript,
         revision,
         GENERATE,
@@ -240,7 +259,7 @@ pub(in crate::provisioning) async fn verify_generation(
 
 // Only the source SHA already registered by the successful generation receipt
 // may bridge the Actions manuscript author to a different PR actor.
-// verus-boundary f9011d9831479621b299533f692a27acbb19ef3ef440b93478fddccb2560c004 Resolves a signed parent on GitHub through requires_input_author and generated_commit.
+// verus-boundary e7e339d66cd581bda024a4116c7a51e033eff108d863e8bf33cb2e51ed7bcdfa Resolves the registered manuscript and its signed portal parent for the verified topic organization.
 pub(in crate::provisioning::target) async fn generated_review_actor(
     reader: &ReadSession<'_>,
     repo: &Repository,
@@ -257,6 +276,7 @@ pub(in crate::provisioning::target) async fn generated_review_actor(
     }
     let correction = manuscript_changes(source, true, true);
     let input_sha = signed_parent(
+        repo,
         source,
         revision,
         GENERATE,
@@ -265,6 +285,7 @@ pub(in crate::provisioning::target) async fn generated_review_actor(
     let input = repository_json(reader, repo, &format!("commits/{input_sha}")).await?;
     let status = if correction { "modified" } else { "added" };
     signed_parent(
+        repo,
         &input,
         input_sha,
         "Publish Lean4Human problem.json",
@@ -285,15 +306,24 @@ mod tests {
 
     #[tokio::test]
     async fn generated_manuscript_requires_one_exact_run_chain_and_tree_via_rest() {
-        exercise_generation(false).await;
+        exercise_generation(false, "lean4human").await;
+        exercise_generation(false, "lean4human-staging").await;
     }
 
     #[tokio::test]
     async fn generated_title_correction_requires_the_previous_manuscript_and_keeps_lean() {
-        exercise_generation(true).await;
+        exercise_generation(true, "lean4human").await;
+        exercise_generation(true, "lean4human-staging").await;
     }
 
-    async fn exercise_generation(correction: bool) {
+    async fn exercise_generation(correction: bool, owner: &'static str) {
+        let production = json!({"id":363727369, "login":"lean4human[bot]", "type":"Bot"});
+        let staging = json!({"id":366727284, "login":"lean4human-staging[bot]", "type":"Bot"});
+        let (app, other) = if owner == "lean4human" {
+            (production, staging)
+        } else {
+            (staging, production)
+        };
         let base = "1".repeat(40);
         let previous = "6".repeat(40);
         let root = if correction {
@@ -306,14 +336,14 @@ mod tests {
         let head = "4".repeat(40);
         let tree = "5".repeat(40);
         let repo: Repository = serde_json::from_value(json!({
-            "id":42, "owner":{"id":1,"login":"lean4human"}, "private":false,
-            "full_name":"lean4human/example", "default_branch":"main"
+            "id":42, "owner":{"id":1,"login":owner}, "private":false,
+            "full_name":format!("{owner}/example"), "default_branch":"main"
         }))
         .unwrap();
         let verified = VerifiedRepository {
             id: "42".to_owned(),
             installation_id: "20".to_owned(),
-            url: "https://github.com/lean4human/example".to_owned(),
+            url: format!("https://github.com/{owner}/example"),
             default_branch: "main".to_owned(),
             initial_commit_sha: root.clone(),
             initial_tree_sha: "a".repeat(40),
@@ -385,11 +415,11 @@ mod tests {
             (REGISTRY, git_blob_oid(registry.to_string().as_bytes())),
             (
                 ANSWERS[0],
-                git_blob_oid(b"repository: lean4human/example\n"),
+                git_blob_oid(format!("repository: {owner}/example\n").as_bytes()),
             ),
             (
                 ANSWERS[1],
-                git_blob_oid(b"repository: lean4human/example\n"),
+                git_blob_oid(format!("repository: {owner}/example\n").as_bytes()),
             ),
             (PATH, blob.clone()),
         ] {
@@ -413,7 +443,7 @@ mod tests {
             "Publish Lean4Human problem.json",
             json!([{"filename":PATH,"status":"added","sha":blob}]),
         );
-        push["author"] = json!({"type":"Bot","login":"lean4human[bot]","id":363727369});
+        push["author"] = app.clone();
         if correction {
             push["files"][0]["status"] = json!("modified");
         }
@@ -468,7 +498,7 @@ mod tests {
                 async move {
                     let uri = request.uri().to_string();
                     let path = uri
-                        .strip_prefix("/repos/lean4human/example/")
+                        .strip_prefix(&format!("/repos/{owner}/example/"))
                         .unwrap_or(&uri);
                     requests
                         .lock()
@@ -526,7 +556,14 @@ mod tests {
             proposal: json!({}),
             audit: json!({}),
         };
-        let app = json!({"id":363727369, "login":"lean4human[bot]", "type":"Bot"});
+        for forged in [
+            other.clone(),
+            json!({"id":app["id"],"type":"Bot","login":other["login"]}),
+        ] {
+            responses.lock().unwrap().get_mut(&push_path).unwrap()["author"] = forged;
+            assert!(verify().await.is_err());
+        }
+        responses.lock().unwrap().get_mut(&push_path).unwrap()["author"] = app.clone();
         let pull = json!({
             "head":{"repo":{"id":42},"ref":source_review::source_review_branch(&review).unwrap()},
             "base":{"repo":{"id":42},"ref":"main"},
