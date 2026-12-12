@@ -69,7 +69,8 @@ pub(crate) fn source_link(
 }
 
 /// A pinned source alone identifies code, without establishing which result it proves.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
+#[cfg_attr(not(verus_keep_ghost), derive(PartialEq))]
 pub(crate) enum ExternalEvidence {
     Reference,
     LegacyLean,
