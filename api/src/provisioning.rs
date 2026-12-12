@@ -36,7 +36,8 @@ pub(crate) use github::{repository_owner, ProofAccess};
 const CREATION_PREFIX: &str = "Lean4Human publication ";
 const SOURCE_REVIEW_MERGE_AUTHORIZED: &str = "sourceReviewMergeAuthorized";
 pub(crate) const SOURCE_CORRECTION_WRITING: &str = "sourceCorrection.writing";
-pub(crate) const PROBLEM_INPUT_WORKFLOW: &str = ".github/workflows/problem-input.yml";
+pub(crate) const PROBLEM_INPUT_WORKFLOW: &str =
+    ".github/workflows/layer-lean4human-problem-input.yml";
 
 const PUBLISHER_WORKER: &str = "publication-completion";
 const PUBLISHER_LEASE_MS: i64 = 120_000;
