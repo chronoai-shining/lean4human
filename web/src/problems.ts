@@ -107,40 +107,8 @@ export type ProblemTag = { category: TagCategory; key: string; en: string; zh: s
 export type TagOption = ProblemTag & { aliases?: string[]; problemCount?: number }
 export type ActiveSubject = TagOption & { category: 'subject'; problemCount: number }
 
-// The first populated key in each list sets the scope of the atlas count and query.
-export const realmSubjects = {
-  'quantum-physics': ['quantum-information', 'quantum-information-theory', 'bell-nonlocality',
-    'entanglement-concentration', 'linear-optics', 'quantum-physics', 'physics'],
-  'number-theory': ['number-theory', 'analytic-number-theory', 'algebraic-number-theory', 'additive-number-theory', 'arithmetic'],
-  'mathematical-physics': ['mathematical-physics', 'statistical-mechanics', 'integrable-systems', 'hamiltonian-systems', 'hamiltonian-dynamics'],
-  'combinatorics-algebra': ['graph-theory', 'combinatorics', 'enumerative-combinatorics', 'group-theory',
-    'algebra', 'linear-algebra', 'lie-algebras', 'spectral-graph-theory'],
-  'analysis-information': ['analysis', 'real-analysis', 'functional-analysis', 'topology', 'probability',
-    'probability-theory', 'information-theory', 'convex-optimization'],
-}
-
-const physics = new Set([...realmSubjects['quantum-physics'], ...realmSubjects['mathematical-physics'], 'quantum-mechanics', 'theoretical-physics'])
-const mathematics = new Set([...realmSubjects['number-theory'], ...realmSubjects['combinatorics-algebra'],
-  ...realmSubjects['analysis-information'], 'mathematics', 'geometry', 'algebraic-geometry'])
-
 export function isActiveSubject(tag: TagOption): tag is ActiveSubject {
   return tag.category === 'subject' && Number.isFinite(tag.problemCount) && (tag.problemCount ?? 0) > 0
-}
-
-export function selectActiveFrontierDomains(tags: readonly TagOption[]) {
-  const ranked = tags.filter(isActiveSubject).sort((a, b) => b.problemCount - a.problemCount)
-  const physical = ranked.filter(tag => physics.has(tag.key))
-  const mathematical = ranked.filter(tag => mathematics.has(tag.key))
-  const selected = new Map<string, ActiveSubject>()
-  // Alternate the two pillars, then let any discipline take the remaining places.
-  for (let i = 0; i < 3; i++) {
-    for (const tag of [physical[i], mathematical[i]]) if (tag) selected.set(tag.key, tag)
-  }
-  for (const tag of ranked) {
-    if (selected.size === 8) break
-    selected.set(tag.key, tag)
-  }
-  return [...selected.values()]
 }
 
 export function subjectFilters(key: string): ProblemFilters {

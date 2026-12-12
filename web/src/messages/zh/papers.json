@@ -50,7 +50,7 @@
   "paperNavigation": "论文阅读导航",
   "readInventory": "阅读条目（{count}）",
   "sourceRecord": "版本与文件校验",
-  "catalogIntro": "检索数学、量子物理与各学科文献，追踪其中形式化命题的 Lean 证明与否证。",
+  "catalogIntro": "从数学、量子物理与其他公理科学的文献出发，沿人类知识图谱中的复用与推导连边，查阅经 Lean 内核核验的证明与否证。",
   "heading": "公开作品目录",
   "mine": "我的论文",
   "balance": "论文贡献积分 {credits} · 可同时提交 {limit} 篇待核验清单",

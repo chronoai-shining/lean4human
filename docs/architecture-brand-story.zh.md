@@ -349,9 +349,9 @@
 
 ---
 
-## 9. 逻辑空间数据驱动架构：真实题数聚合防截断与数学/量子物理星谱
+## 9. 人类知识图谱跨学科数据架构：真实题数防截断与故事页星谱
 
-本节与[《品牌战略 §09：维特根斯坦「逻辑空间」与主站数学/量子物理实证驱动的知识图谱》](brand-audit-and-strategy.zh.md#09--第四阶段叙事重塑维特根斯坦逻辑空间与主站数学量子物理实证驱动的知识图谱2026-12-13--路线图-1122)配对，严格按照 `.agents/skills/app-frameworks/SKILL.md` 对照 `chrono-kameo-es` `v0.5.1`（`3aff548`）六个示例与恢复边界，根治主站 `lean4human.org`（4,890+ 题）的字母序学科截断与 0 题种子污染问题。
+本节与[《品牌战略 §09：以「构建人类知识图谱」为北极星愿景，以维特根斯坦逻辑空间为跨学科哲学基石》](brand-audit-and-strategy.zh.md#09--第四阶段叙事校准以构建人类知识图谱为北极星愿景以维特根斯坦逻辑空间为跨学科哲学基石2026-12-13--路线图-1122--1132)配对，严格按照 `.agents/skills/app-frameworks/SKILL.md` 对照 `chrono-kameo-es` `v0.5.1`（`3aff548`）六个示例与恢复边界，根治主站 `lean4human.org`（4,890+ 题）的字母序学科截断与 0 题种子污染问题，同时保持首页精简高信噪比。
 
 ### 9.1 现网根因与 `chrono-kameo-es` `v0.5.1` (`3aff548`) 存储一致性选型
 
@@ -372,13 +372,13 @@
    - 在 `api/src/catalog_policy.rs`（`verify.catalog-policy`，`--no-cheating`）中证明标签优先级键与分类配额不变量：① 当前请求已选中的筛选标签（`selected == true`）优先级最高；② **同一选中状态下，拥有真实就绪题目的标签（`problem_count > 0`）严格排在 `problem_count == 0` 的冷启动种子之前，并在同类内按 `problem_count` 降序排列**（同题数依次看主形式种子优先级、类别、本地化名称与稳定键）；③ 结合 `editorial_category_quota(limit, 4)` 保证 `subject`、`source`、`form`、`collection` 四类互不饿死，且 `GET /api/v1/problems/subjects` 在 `.take(100)` 前按 `(!selected, Reverse(problem_count), key)` 排序，彻底确保 `quantum-information`、`mathematical-physics`、`statistical-mechanics`、`number-theory` 等主力学科永不被字母序截断。
    - 在 `api/src/publication_policy/paper_workflow.rs`（`verify.publication`，`--no-cheating`）中扩展作品来源资格判定，覆盖现网真实科学来源标签（`research-paper`、`arxiv`、`arxiv-preprint`、`research-note`、`doctoral-dissertation`、`doctoral-thesis`、`journal-problem`、`research-dossier`、`research-preregistration`、`monograph`、`axiom-system` 及既有规范标识 `doi:`/`arxiv:`/`rfc:`），事后解答引用（`later_solution`）继续严格排除。
 
-### 9.3 前端真实数据驱动的活跃疆域条与「逻辑空间星谱」（`web/src/`）
+### 9.3 精简首页布局与故事页专属「人类知识图谱 · 跨学科形式化实录」（`web/src/`）
 
-1. **首屏真实活跃学科疆域条（`HomePage.tsx`）**：
-   - 复用同源 `GET /api/v1/problems/tags?locale={locale}`，仅选取 `category === 'subject' && problemCount > 0` 的真实有数据学科；在同时覆盖高题量数学分支与量子物理/数学物理/统计力学支柱的前提下展示各自实时题数，点击直达对应非空题库筛选；**`problemCount === 0` 的标签绝不渲染**。
-2. **按需懒加载「逻辑空间与形式化星谱」（`LogicSpectrumAtlas.tsx` + `logicSpectrumModel.ts`）**：
-   - 保持 `React.lazy` 独立分包（零新增 npm 依赖，零 CLS 骨架屏，遵循 `prefers-reduced-motion: reduce`）；
-   - 五大科学透镜对应现网真实主力学科簇（**量子物理与量子信息**、**数学物理与统计力学**、**数论与算术结构**、**组合图论与代数对称**、**分析几何与熵信息**），每组内置经 Lean 4.35 实跑核验的 `P`（定理成立）、`¬P`（反例证伪）与 `sorry`（内核拒收）真实数学物理形式化代码与确定性四边 SVG 星图；
-   - **实时真题联动**：组件根据实时返回的 `tags` 自动优先排列并标记当前站点 `problemCount > 0` 的学科簇，同时对当前激活透镜异步拉取 `GET /api/v1/problems?locale={locale}&tag.status=all&tag.subject={activeKey}` 的真实已发布 `L4H-` 命题卡片（含定真状态与直达链接），让访客一眼看到站内正在被证明和否证的真实数学与量子物理前沿。
+1. **首页零标签统计、零星谱挂载（`HomePage.tsx`）**：
+   - 首页聚焦「构建机器可核验的人类知识图谱」主轴（Hero → 命题账本与 60 格「人类知识图谱疆域」刻度 → Agent 快速接入 → 四幕流程 → 热门待探未知节点与铭刻发现），**不在首屏渲染学科标签题数胶囊，也不在首页加载 `LogicSpectrumAtlas`**，首屏完全省去 `/api/v1/problems/tags` 请求与星谱懒加载块。
+2. **故事页按需懒加载「人类知识图谱 · 跨学科形式化实录」（`StoryPage.tsx` + `LogicSpectrumAtlas.tsx` + `logicSpectrumModel.ts`）**：
+   - 仅在 `/{locale}/story` 通过 `React.lazy` 独立分包加载（零新增 npm 依赖，零 CLS 骨架屏，遵循 `prefers-reduced-motion: reduce`），界面不堆砌标签题数角标；
+   - 五大科学版图对应现网真实主力学科簇（**量子物理与量子信息**、**数学物理与统计力学**、**数论与算术结构**、**组合图论与代数对称**、**分析几何与熵信息**），每组内置经 Lean 4.35 实跑核验的 `P`（定理成立）、`¬P`（反例证伪）与 `sorry`（内核拒收）真实数学物理形式化代码与确定性四边 SVG 星图；
+   - **静默真数过滤与实时真题联动**：组件根据 `GET /api/v1/problems/tags?locale={locale}` 仅保留当前环境 `problemCount > 0` 的学科版图，同时对激活版图异步拉取 `GET /api/v1/problems` 的真实已发布 `L4H-` 命题卡片（含定真状态与直达链接）。
 
-**跟踪** [路线图 #1122](https://github.com/the-omega-institute/lean4human/issues/1122) · [#1116](https://github.com/the-omega-institute/lean4human/issues/1116) · [#1117](https://github.com/the-omega-institute/lean4human/issues/1117) · [#1118](https://github.com/the-omega-institute/lean4human/issues/1118) · [#1119](https://github.com/the-omega-institute/lean4human/issues/1119) · [#1120](https://github.com/the-omega-institute/lean4human/issues/1120)
+**跟踪** [路线图 #1122](https://github.com/the-omega-institute/lean4human/issues/1122) · [#1116](https://github.com/the-omega-institute/lean4human/issues/1116) · [#1117](https://github.com/the-omega-institute/lean4human/issues/1117) · [#1118](https://github.com/the-omega-institute/lean4human/issues/1118) · [#1119](https://github.com/the-omega-institute/lean4human/issues/1119) · [#1120](https://github.com/the-omega-institute/lean4human/issues/1120) · [#1132](https://github.com/the-omega-institute/lean4human/issues/1132)

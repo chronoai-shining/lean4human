@@ -50,7 +50,7 @@
   "paperNavigation": "Paper navigation",
   "readInventory": "Read inventory ({count})",
   "sourceRecord": "Edition and file checksum",
-  "catalogIntro": "Search the literature in mathematics, quantum physics and other sciences. Follow formalized claims to their Lean proofs and disproofs.",
+  "catalogIntro": "Explore the human knowledge graph through papers in mathematics, quantum physics and other axiomatic sciences. Trace reuse and derivation to proofs and disproofs verified by the Lean kernel.",
   "heading": "Public works catalog",
   "mine": "My papers",
   "balance": "{credits} paper credits · up to {limit} pending submissions",

@@ -24,7 +24,7 @@ const icons: Record<LogicDomainKey, LucideIcon> = {
 function LeanFrame({ target, code, locale }: { target?: boolean; code: string; locale: Locale }) {
   const parts = code.split(/(\b(?:def|theorem|by|intro|rintro|have|exact|decide|induction|omega|rw|rfl|simp|sorry|Prop|Nat|Int)\b|[∀∃¬∧∨→])/)
   return <div className="atlas-file" translate="no">
-    <div>{target ? 'Target.lean' : 'Solution.lean'} <span>· {messages(locale, 'home')[target ? 'atlasFrozen' : 'atlasSolution']}</span></div>
+    <div>{target ? 'Target.lean' : 'Solution.lean'} <span>· {messages(locale, 'story')[target ? 'atlasFrozen' : 'atlasSolution']}</span></div>
     <pre><code>{parts.map((part, i) => i % 2 ? <b key={i}>{part}</b> : part)}</code></pre>
   </div>
 }
@@ -105,19 +105,17 @@ function shortCode(id: string) {
 }
 
 function LivePropositions({ locale, subject }: { locale: Locale; subject: ActiveSubject }) {
-  const copy = messages(locale, 'home')
+  const copy = messages(locale, 'story')
   const labels = messages(locale, 'problems')
   const [load] = useState(() => (signal: AbortSignal) => browseProblems(locale, subjectFilters(subject.key), signal))
   const { result, retry } = useCatalogRequest(load)
   const problems = result && 'data' in result ? result.data.problems
     .filter(p => validProblemId(p.problemId) && typeof p.title === 'string' && p.title.trim()).slice(0, 3) : []
-  const count = new Intl.NumberFormat(locale).format(subject.problemCount)
-  const browse = subject.problemCount === 1 ? copy.atlasCatalogOne : copy.atlasCatalog
   return <section className="atlas-live" aria-label={copy.atlasLive}>
     <header>
       <h3>{copy.atlasLive}</h3>
       <a href={catalogHref(locale, subjectFilters(subject.key))}>
-        {tagName(subject, locale)} · {browse.replace('{count}', count)}<ArrowRight size={16} aria-hidden="true" />
+        {copy.atlasCatalog}<ArrowRight size={16} aria-hidden="true" />
       </a>
     </header>
     {!result ? <p role="status">{copy.atlasLoading}</p>
@@ -140,22 +138,19 @@ function LivePropositions({ locale, subject }: { locale: Locale; subject: Active
   </section>
 }
 
-export default function LogicSpectrumAtlas({ locale, surface, tags }: {
-  locale: Locale; surface: 'home' | 'story'; tags: TagOption[]
-}) {
+export default function LogicSpectrumAtlas({ locale, tags }: { locale: Locale; tags: TagOption[] }) {
   const id = useId()
-  const copy = messages(locale, 'home')
+  const copy = messages(locale, 'story')
   const domains = useMemo(() => selectPopulatedRealms(locale, tags), [locale, tags])
   const tabs = useRef<(HTMLButtonElement | null)[]>([])
   const [selected, setSelected] = useState<LogicDomainKey>()
   const [mode, setMode] = useState<AssayVerdictMode>('proved')
   const domain = domains.find(item => item.key === selected) ?? domains[0]
   if (!domain) return null
-  const number = new Intl.NumberFormat(locale)
   const assay = domain.assays[mode]
   const verdicts = { proved: copy.atlasProved, disproved: copy.atlasDisproved, rejected: copy.atlasRejected }
   const modes: [AssayVerdictMode, string][] = [['proved', '⊢ P'], ['disproved', '⊢ ¬P'], ['rejected', '✕']]
-  const agent = (surface === 'home' ? '' : pageHref(locale, 'home')) + '#' + agentQuickstartId
+  const agent = pageHref(locale, 'home') + '#' + agentQuickstartId
 
   return <section className="logic-atlas" aria-labelledby={id}>
     <header className="atlas-intro">
@@ -166,7 +161,7 @@ export default function LogicSpectrumAtlas({ locale, surface, tags }: {
       <p>{copy.atlasLead}</p>
     </header>
     <div className="atlas-tabs" role="tablist" aria-label={copy.atlasDomains}>
-      {domains.map(({ key, title, primary }, i) => {
+      {domains.map(({ key, title }, i) => {
         const Icon = icons[key]
         return <button type="button" key={key} role="tab" id={id + key} aria-controls={id + '-panel'}
           aria-selected={key === domain.key} tabIndex={key === domain.key ? 0 : -1}
@@ -180,7 +175,6 @@ export default function LogicSpectrumAtlas({ locale, surface, tags }: {
           }}>
           <Icon size={22} strokeWidth={1.6} aria-hidden="true" />
           <strong>{title}</strong>
-          <small>{tagName(primary, locale)} <b>{number.format(primary.problemCount)}</b></small>
         </button>
       })}
     </div>
@@ -216,7 +210,7 @@ export default function LogicSpectrumAtlas({ locale, surface, tags }: {
       </div>
       <footer className="atlas-actions">
         {domain.subjects.slice(1, 3).map(tag => <a key={tag.key} href={catalogHref(locale, subjectFilters(tag.key))}>
-          {tagName(tag, locale)} · {number.format(tag.problemCount)}<ArrowRight size={16} aria-hidden="true" />
+          {tagName(tag, locale)}<ArrowRight size={16} aria-hidden="true" />
         </a>)}
         <a href={pageHref(locale, 'papers')}>{copy.atlasWorks}<ArrowRight size={16} aria-hidden="true" /></a>
         <a href={agent}>{copy.atlasAgent}<ArrowRight size={16} aria-hidden="true" /></a>
