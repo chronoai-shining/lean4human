@@ -31,7 +31,7 @@ struct Item {
     external: Option<workflow::ExternalEvidence>,
 }
 
-// verus-boundary 5d045a74e62bcdd5acac3155ddea3f6809c1a1adaa3f6154e2291cc56f970e74 Decodes the frozen BSON points, validates statement uniqueness and dependency resolution, obtains reviewed targets and constructs the stored plan and receipts.
+// verus-boundary 30d35a8fed2f57050e6555a56449d490d9c8421722ed0ed7bbfc47fe44dd15dd Decodes the frozen BSON points, validates statement uniqueness and dependency resolution, obtains reviewed targets and constructs the stored plan and receipts.
 fn prepare(round: &Document) -> Result<Vec<Item>> {
     let round_id = round.get_object_id("_id").map_err(|_| INVALID)?;
     let identity = field(round, "paperIdentity")?;
@@ -208,7 +208,7 @@ async fn insert_numbered(c: &Collection<Document>, source: &Document) -> Result<
     ))
 }
 
-// verus-boundary f77760c6e6f973a68aa18f05a68c3d1ec2d3bf86c52b9bde270bf42c5cbc3352 Looks up an existing numbered publication before applying valid_new_slug and the verified draft insertion decision to its MongoDB write.
+// verus-boundary 49644b270d09f8eae9cebc85792030a33e72866e8ac3da08c4eb325f6e9ca475 Looks up an existing numbered publication before applying valid_new_slug and the verified draft insertion decision to its MongoDB write.
 async fn handle_item(c: &Collection<Document>, item: &Item, commit: bool) -> Result<Document> {
     if item
         .external
