@@ -94,6 +94,7 @@ pub(crate) struct Mock {
     input_puts: Vec<Vec<u8>>,
     input_gate: Option<Arc<Gate>>,
     lose_input_response: bool,
+    reject_input_token_once: bool,
     pub(crate) accept_allocated_name: bool,
     pub(crate) target_read_tokens: u32,
     pub(crate) publisher_gate: Option<Arc<Gate>>,
@@ -347,6 +348,9 @@ pub(crate) async fn mock_github(
                 );
                 assert!(mock.hook.is_some());
                 mock.target.tokens += 1;
+                if std::mem::take(&mut mock.reject_input_token_once) {
+                    return StatusCode::BAD_GATEWAY.into_response();
+                }
                 return (
                     StatusCode::CREATED,
                     Json(json!({"token":"mock-target-contents-token"})),
@@ -1248,6 +1252,37 @@ async fn problem_input_initialization_uses_one_generate_one_put_and_no_graphql()
         assert_eq!(payload["lean"], target_tests::LEAN);
     }
     fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn problem_input_permission_failure_before_put_allows_recovery() {
+    let mut mock = Mock {
+        reject_input_token_once: true,
+        ..Mock::default()
+    };
+    mock.target.input_workflow = true;
+    mock.target.input_script = Some("66c2fc831190a2b9a3f2d9c2a3d010890d283fa1");
+    let fixture = Fixture::new(mock).await;
+    let first = fixture.service().start(fixture.id).await.unwrap();
+    assert!(first.error.is_some());
+    assert!(fixture.mock.lock().await.input_puts.is_empty());
+    let claimed = fixture.saved().await.contains_key("problemInput");
+    let resumed = fixture.service().resume(fixture.id).await.unwrap();
+    let saved = fixture.saved().await;
+    let writes = fixture.mock.lock().await.input_puts.len();
+    fixture.finish(1).await;
+    assert!(!claimed, "no contents request could have been sent");
+    assert!(resumed.error.is_none());
+    assert_eq!(writes, 1);
+    assert_eq!(
+        saved
+            .get_document("problemInput")
+            .unwrap()
+            .get_str("commit")
+            .unwrap(),
+        INPUT_COMMIT
+    );
 }
 
 #[tokio::test]

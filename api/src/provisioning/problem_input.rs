@@ -193,7 +193,7 @@ impl ProblemProvisioner {
         require(applied.matched_count == 1, READ)
     }
 
-    // verus-boundary 3aa43ac058416f63115a73206ccf171ad877559126d36eb04fc470f317b768ed Claims a MongoDB input before one scoped GitHub PUT and saves its observed commit or rejection.
+    // verus-boundary cf85928243cec1dd8a0da8523463cca5ad13482d44a82833b5af62cf6c6b310c Claims a MongoDB input before one scoped GitHub PUT and saves its observed commit or rejection.
     pub(in crate::provisioning) async fn write_problem_input(
         &self,
         mut filter: Document,
@@ -233,6 +233,8 @@ impl ProblemProvisioner {
             frozen,
         )?;
         let blob = git_blob_oid(&bytes);
+        // A failed grant cannot have written the input. Claim only once the PUT is ready.
+        let token = session.problem_input_token(repo).await?;
         filter.insert("problemInput", doc! {"$exists":false});
         let input = doc! {"base":&head.sha, "blob":&blob, "correction":correction};
         let claim = collection
@@ -243,7 +245,7 @@ impl ProblemProvisioner {
             return Ok(());
         }
         let result = session
-            .put_problem_input(repo, &bytes, previous.as_deref(), &head.sha)
+            .put_problem_input(repo, &token, &bytes, previous.as_deref(), &head.sha)
             .await;
         filter.insert("problemInput", input);
         match result {
