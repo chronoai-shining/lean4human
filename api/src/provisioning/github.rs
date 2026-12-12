@@ -37,6 +37,24 @@ pub(crate) fn repository_owner() -> &'static str {
 }
 
 pub(super) const TEMPLATE: &str = "the-omega-institute/lean4human-prover-template";
+const STAGING_TEMPLATE: &str = "the-omega-institute/lean4human-prover-template-staging";
+
+// verus-boundary 48bc042cf95c36c48e281048ba3ebfeb6824e599cb05e5cfc4795d5a36ca95cc Maps the configured GitHub organization to its canonical template repository and numeric ID.
+fn template_source(owner: &str) -> (&'static str, u64) {
+    if owner.eq_ignore_ascii_case("lean4human-staging") {
+        (STAGING_TEMPLATE, 1_494_331_159)
+    } else {
+        (TEMPLATE, 1_479_728_351)
+    }
+}
+
+#[test]
+fn template_source_tracks_the_topic_owner() {
+    assert_eq!(template_source("lean4human"), (TEMPLATE, 1479728351));
+    for owner in ["lean4human-staging", "Lean4Human-Staging"] {
+        assert_eq!(template_source(owner), (STAGING_TEMPLATE, 1494331159));
+    }
+}
 pub(crate) const PROOF_GATE_CONTEXT: &str = "Lean4Human proof-only merge";
 const PROOF_RULESET: &str = "Lean4Human proof-only main";
 const PROOF_UPDATE_RULESET: &str = "Lean4Human App-only topic merges";
@@ -1605,19 +1623,20 @@ impl<'a> ReadSession<'a> {
         Ok(Some(commit))
     }
 
-    // verus-boundary 1abc51900d25fa7185556f8f1c72868409f1cb436a84d8722319af032e348a05 Reads the template repository and branch commit to bind its repository id, commit and tree.
+    // verus-boundary 49b575683abb900b672d1a79cc282e338cf41551e029d56a8f246b772ef5b0dd Checks the selected template name and repository identity before reading its main commit and root tree.
     pub(super) async fn template_pin(&self) -> Result<TemplatePin, Failure> {
+        let (template, expected_id) = template_source(repository_owner());
         let repo: Repository = read(
             self.github
-                .request(Method::GET, &format!("repos/{TEMPLATE}"))
+                .request(Method::GET, &format!("repos/{template}"))
                 .bearer_auth(&self.token),
             StatusCode::OK,
             FailureCode::TemplateUnavailable,
         )
         .await?;
-        if repo.id == 0
+        if repo.id != expected_id
             || repo.private
-            || repo.full_name != TEMPLATE
+            || repo.full_name != template
             || repo.default_branch != "main"
             || repo.visibility.as_deref().is_some_and(|v| v != "public")
         {
@@ -2145,15 +2164,17 @@ impl Session<'_> {
             .ok_or_else(|| error.into())
     }
 
-    // verus-boundary 817fd450a177e4f4ce78b9bc742dd098e13cb7e0da62944a439e72306bb1f657 Sends the GitHub template-generation request and maps rejection or uncertain creation to the durable attempt.
+    // verus-boundary f1eff544241a0b9a1c0ee6036ad2abc977d5cc1024119947a614756cb03a2dd7 Sends the Generate request for the same configured owner and template used for template_pin.
     pub async fn generate(&self, name: &str, description: &str) -> Result<Repository, Failure> {
+        let owner = repository_owner();
+        let (template, _) = template_source(owner);
         let request = self
             .reader
             .github
-            .request(Method::POST, &format!("repos/{TEMPLATE}/generate"))
+            .request(Method::POST, &format!("repos/{template}/generate"))
             .bearer_auth(&self.reader.token)
             .json(&serde_json::json!({
-                "owner": repository_owner(),
+                "owner": owner,
                 "name": name,
                 "description": description,
                 "include_all_branches": false,

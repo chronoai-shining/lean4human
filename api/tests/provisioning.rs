@@ -21,7 +21,7 @@ use tokio::{
 
 pub(crate) const NAME: &str = "L4H-20261201-235959-CDEF-AddZero";
 pub(crate) const REPOSITORY: u64 = 9_007_199_254_740_993;
-const TEMPLATE_ID: u64 = 405;
+const TEMPLATE_ID: u64 = 1479728351;
 const TEMPLATE_COMMIT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const INITIAL_COMMIT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const PINNED_TREE: &str = "cccccccccccccccccccccccccccccccccccccccc";
@@ -105,6 +105,7 @@ pub(crate) struct Mock {
     pub(crate) target: target_tests::TargetMock,
     repository: Option<Value>,
     template_disabled: bool,
+    template_source_id: Option<u64>,
     pub(crate) proof_ruleset: Option<Value>,
     proof_update_ruleset: Option<Value>,
     pub(crate) proof_rule_writes: usize,
@@ -439,14 +440,19 @@ pub(crate) async fn mock_github(
                 return (status, [("x-github-request-id", "AB:42:01")]).into_response();
             }
             Json(json!({
-                "id": TEMPLATE_ID, "owner": {"login": "the-omega-institute", "id": 400},
+                "id": mock.template_source_id.unwrap_or(TEMPLATE_ID), "owner": {"login": "the-omega-institute", "id": 400},
                 "full_name": &SOURCE[7..], "private": false,
                 "default_branch": mock.template_default_branch.unwrap_or("main"),
                 "is_template": !mock.template_disabled
             }))
             .into_response()
         }
-        ("GET", p) if p == format!("/repositories/{TEMPLATE_ID}/commits/refs%2Fheads%2Fmain") => {
+        ("GET", p)
+            if p == format!(
+                "/repositories/{}/commits/refs%2Fheads%2Fmain",
+                mock.template_source_id.unwrap_or(TEMPLATE_ID)
+            ) =>
+        {
             assert_eq!(auth, "Bearer mock-installation-token");
             if let Some(status) = mock.template_commit_error {
                 let mut response = (status, [("x-github-request-id", "AB:42:02")]).into_response();
@@ -1448,6 +1454,21 @@ async fn definite_rejection_can_retry_and_other_preflight_failures_create_nothin
     service.resume(fixture.id).await.unwrap();
     fixture.assert_waiting_target().await;
     fixture.finish(2).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn template_identity_mismatch_never_crosses_deployments() {
+    let fixture = Fixture::new(Mock {
+        template_source_id: Some(1494331159),
+        ..Mock::default()
+    })
+    .await;
+    let result = fixture.service().start(fixture.id).await.unwrap();
+    let writes = fixture.mock.lock().await.generate_calls;
+    fixture.finish(writes).await;
+    assert_eq!(writes, 0);
+    assert_eq!(failure(&result), FailureCode::TemplateUnavailable);
 }
 
 #[tokio::test]
