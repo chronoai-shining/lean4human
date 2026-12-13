@@ -20,7 +20,7 @@ import type { Portal } from './portalTools'
 import { Assistant } from './Assistant'
 import { isAppConfig } from './config'
 import type { AppConfig } from './config'
-import { isPortalPath, languageLocation, navigateTo, navigationEvent, pageHref, portalPages, resolveRoute } from './locale'
+import { isPortalPath, languageLocation, navigateTo, navigationEvent, pageHref, portalPages, resolveRoute, transparencyHref } from './locale'
 import { contributionTermsHref } from './paperRoutes'
 import type { Locale, Page } from './locale'
 import { messages } from './messages'
@@ -173,6 +173,7 @@ function Application() {
         <a href={pageHref(locale, 'papers')}>{t.papers}</a>
         <a href={pageHref(locale, 'leaderboard')}>{t.leaderboard}</a>
         <a href={contributionTermsHref(locale)}>{t.contributionTerms}</a>
+        <a href={transparencyHref(location.hostname)} target="_blank" rel="noreferrer">{t.transparency} <ArrowUpRight size={12} aria-hidden="true" /></a>
         <a href={import.meta.env.VITE_SOURCE_URL} target="_blank" rel="noreferrer">GitHub <ArrowUpRight size={12} aria-hidden="true" /></a>
       </nav>
     </footer>
