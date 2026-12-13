@@ -63,6 +63,13 @@ export const paperDetail = summary.extend({
 })
 export const paperList = z.object({ papers: z.array(summary), nextCursor: text.nullable() })
 export const countedPaperList = paperList.extend({ statusCounts: z.record(z.enum(roundStatuses), count) })
+const observation = z.strictObject({ agents: count, observedAt: z.iso.datetime({ offset: true }) })
+export const reviewActivity = z.strictObject({
+  windowSeconds: z.number().int().positive(),
+  recent: observation.nullable(),
+  workload: observation.extend({ tasks: count, initial: count, adjudicating: count })
+    .refine(data => data.tasks === data.initial + data.adjudicating && data.agents <= data.tasks).nullable(),
+}).refine(data => data.recent !== null || data.workload !== null)
 const sourceLink = z.url({ protocol: /^https?$/ }).nullable()
 const work = z.object({
   id: text, title: text, identityConfirmed: z.boolean(), sourceUrl: sourceLink, roundCount: count,
@@ -114,7 +121,9 @@ const activity = summary.extend({
   ...credit.shape, balanceOnly: z.literal(false).optional(),
   createdAt: text, canReadPaper: z.boolean(),
   submission: z.object({ attribution: z.enum(['proxy', 'browser', 'account']) }).nullable(),
-  assignment: z.object({ at: text.nullable(), expiresAt: text }).nullable(),
+  assignment: z.object({
+    at: text.nullable(), expiresAt: text, claimed: z.boolean(), timeoutPenalty: z.union([z.literal(0), z.literal(1)]),
+  }).nullable(),
   review: z.object({
     approved: z.boolean().nullable(), coverage: text, objectionResponse: text.nullable(), at: text.nullable(),
     confirmedObjection: z.boolean().optional(), materialOnly: z.boolean().optional(), findings: z.array(personalFinding).optional(),
@@ -216,6 +225,23 @@ export function paperProgress(status: string) {
   return { status: known, ...progressByStatus[known] }
 }
 
+const progressSnapshot = z.object({
+  status: text, isOwner: z.boolean(), history, receiptCount: count.nullable(),
+})
+
+export function progressChanged(paper: Paper, value: unknown) {
+  const next = progressSnapshot.parse(value)
+  return next.status !== paper.status || next.isOwner !== paper.isOwner ||
+    next.receiptCount !== (paper.planResults?.length ?? null) ||
+    JSON.stringify(next.history) !== JSON.stringify(paper.history)
+}
+
+export function submissionGroup(status: string) {
+  if (['changes-requested', 'returned', 'blocked'].includes(status)) return 'authorAction'
+  if (['pending', 'adjudicating', 'verified', 'materializing'].includes(status)) return 'awaiting'
+  return 'pastRounds'
+}
+
 export function ownerActions(paper: Paper) {
   return {
     withdraw: Boolean(paper.isOwner && (paper.canWithdraw ?? ['pending', 'adjudicating', 'verified'].includes(paper.status))),
@@ -231,7 +257,7 @@ export async function paperRequest(path: string, subject: string | null, options
   })
   if (!response.ok) {
     const error = await response.json().catch(() => null)
-    throw new Error(typeof error?.error === 'string' ? error.error : 'unavailable')
+    throw Object.assign(new Error(typeof error?.error === 'string' ? error.error : 'unavailable'), { status: response.status })
   }
   // A successful command is acknowledged by its HTTP status. Its callers use no response body.
   if (options.method === 'POST') return

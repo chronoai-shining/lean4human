@@ -104,7 +104,16 @@ export const tagCategories = ['status', 'background', 'contribution', ...editori
 export type TagCategory = (typeof tagCategories)[number]
 export type TagFilter = { category: TagCategory | 'legacy'; key: string }
 export type ProblemTag = { category: TagCategory; key: string; en: string; zh: string }
-export type TagOption = ProblemTag & { aliases?: string[] }
+export type TagOption = ProblemTag & { aliases?: string[]; problemCount?: number }
+export type ActiveSubject = TagOption & { category: 'subject'; problemCount: number }
+
+export function isActiveSubject(tag: TagOption): tag is ActiveSubject {
+  return tag.category === 'subject' && Number.isFinite(tag.problemCount) && (tag.problemCount ?? 0) > 0
+}
+
+export function subjectFilters(key: string): ProblemFilters {
+  return { ...allProblems, tags: [{ category: 'subject', key }] }
+}
 
 export function tagName(tag: ProblemTag, locale: Locale) {
   return locale === 'zh' ? tag.zh : tag.en
@@ -616,5 +625,8 @@ export async function readTags(locale: Locale, filters: Pick<ProblemFilters, 'ta
     (!Array.isArray(tag.aliases) || tag.aliases.some(alias => typeof alias !== 'string')))) {
     throw new Error('Invalid catalog tags')
   }
-  return tags
+  return tags.map(tag => {
+    const value = tag.problemCount
+    return { ...tag, problemCount: typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined }
+  })
 }

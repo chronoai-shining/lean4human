@@ -285,6 +285,19 @@ pub(crate) fn historical_tally(
         && i64::from(yes) + i64::from(no) == count
 }
 
+/// Publish a sample only while the replying generation still holds the lease.
+#[cfg_attr(verus_keep_ghost, verus_spec(load => ensures
+    load.is_some() == (live && same_owner && reply.is_some()),
+    load.is_some() ==> load == reply,
+))]
+pub(crate) fn dispatch_load<T>(live: bool, same_owner: bool, reply: Option<T>) -> Option<T> {
+    if live && same_owner {
+        reply
+    } else {
+        None
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (pending && same_attempt && same_ticket)))]
 pub(crate) fn forget_uncertain(pending: bool, same_attempt: bool, same_ticket: bool) -> bool {
     pending && same_attempt && same_ticket
@@ -643,18 +656,51 @@ pub(crate) fn finding_decision(
     }
 }
 
-/// A published article's identified origin or source of the question can
-/// contribute to its work. Later solution references serve a different role.
+/// Editorial source kinds that can link a problem to a work without a resolver URL.
+#[cfg_attr(not(verus_keep_ghost), derive(serde::Deserialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(rename_all = "kebab-case"))]
+pub(crate) enum WorkSourceTag {
+    ResearchPaper,
+    Arxiv,
+    ArxivPreprint,
+    ResearchNote,
+    DoctoralDissertation,
+    DoctoralThesis,
+    JournalProblem,
+    ResearchDossier,
+    ResearchPreregistration,
+    Monograph,
+    AxiomSystem,
+    ProtocolSpecification,
+    SystemSpecification,
+    Standard,
+    TechnicalReport,
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(eligible => ensures
-    eligible == (is_paper && (has_origin || source_role) && !later_solution)
+    eligible == (source && kind.is_some()),
+))]
+pub(crate) fn work_source_tag(source: bool, kind: Option<WorkSourceTag>) -> bool {
+    source && kind.is_some()
+}
+
+/// An identified origin or source of the question can contribute to a work.
+/// Later solution references serve a different role.
+#[cfg_attr(verus_keep_ghost, verus_spec(eligible => ensures
+    eligible == (has_work_source && (has_origin || source_role) && !later_solution)
 ))]
 pub(crate) fn work_reference(
-    is_paper: bool,
+    has_work_source: bool,
     has_origin: bool,
     source_role: bool,
     later_solution: bool,
 ) -> bool {
-    is_paper && (has_origin || source_role) && !later_solution
+    has_work_source && (has_origin || source_role) && !later_solution
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (digits && leading_nonzero && 1 <= number_length <= 6)))]
+pub(crate) fn rfc_identifier(number_length: usize, digits: bool, leading_nonzero: bool) -> bool {
+    digits && leading_nonzero && (1..=6).contains(&number_length)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures

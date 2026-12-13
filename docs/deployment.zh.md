@@ -32,11 +32,11 @@
 3. 例如改动镜像晋级时，用受控的 GitHub 响应驱动真实选择逻辑，比较并发选择的返回值、分页失败后能否取得生产候选，以及每次选择的 P95。改动数据库查询时，则用本地数据库和代表性的记录量测受影响的查询。阈值和测量对象记入当前 Issue。
 4. 普通开发合入 `dev` 后，按 Issue 的条件完成适用的 staging 验收。改动触发 staging 部署时，在对应的 **Publish Nyx app** 运行核对 staging。作业检查路由、就绪副本和 Web、API 镜像摘要，并从本次部署的 HTTPS 地址读取首页、`/api/app` 和公开讨论列表。通过后上传 `staging-verified` 回执。
 
-   在 staging 做端到端实测，覆盖适用的真实登录、多账号协作、公开和受限业务路径。staging 验收仅在验收条件涉及登录态、多账号协作或 GitHub 操作时，才按需登录或复用已有登录。无需登录即可验证的路径可以直接验收。本机或 Docker 容器内已有且获授权的 `nyxid` 和 GitHub CLI（`gh`）环境均可按需使用。如有需要且清单存在，可查阅 `git rev-parse --path-format=absolute --git-common-dir` 返回目录下的 `lean4human/local-resources.md`。本机没有 Docker 或验收用不到 Docker 时，无需安装或启动 Docker。`ChronoAIProject/NyxID` 仓库保持只读。在 PR 记录运行、提交和结果。如果验收期间 staging 换版，核对已完成的用例对应哪个版本，再在选定版本补验受影响的用例。
+   在 staging 做端到端实测，覆盖适用的真实登录、多账号协作、公开和受限业务路径。staging 验收仅在条件涉及登录态、多账号协作或 GitHub 操作时按需登录或复用已有登录。可匿名验证的路径直接验收。本机没有 Docker 或验收用不到 Docker 时，无需安装或启动。本机、Docker 容器及本地资源清单中已保存或登记的 staging 凭证均已预授权，包括 `nyxid` 连接、`gh` 登录和持久 Chromium 会话（`chromium-profile` 或 `storage-state.json`）。验收需要时直接复用，无需再向用户请示。需要查找凭证时，可从 `git rev-parse --path-format=absolute --git-common-dir` 返回的目录下查看 `lean4human/local-resources.md` 或该文件同目录的 `staging-credentials/`（如有）。测试浏览器登出时使用单独授权的临时 OAuth 会话，避免吊销持久主会话的服务端授权。`ChronoAIProject/NyxID` 仓库保持只读。在 PR 记录运行、提交和结果。如果验收期间 staging 换版，核对已完成的用例对应哪个版本，再在选定版本补验受影响的用例。
 
-   验收通过后，逐项勾选并附证，以完成状态关闭对应的需求 Issue 和子 Issue。父路线图满足全部验收条件时也要附证关闭。回读 GitHub 确认关闭状态，然后结束本次开发任务。
+   验收通过后，立即逐项勾选验收项、附证，并以 `completed` 关闭对应的需求 Issue 和子 Issue。父路线图满足全部验收条件时也按同样方式关闭。回读关闭状态后结束本次开发任务。
 
-生产发布作为单独任务发起，明确这次要上线的改动范围。
+生产发布作为单独任务发起，明确这次要上线的改动范围。发布验收后只关闭本次发布对应的事项。
 
 ### 整批发布
 

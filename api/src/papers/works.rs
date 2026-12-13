@@ -1,4 +1,4 @@
-//! Public works group visible round receipts and ready problem sources at read time.
+//! Public works group visible round receipts and ready problem sources, including protocol and system specifications.
 use super::community::text_field;
 use super::*;
 use bson::Bson;
@@ -314,9 +314,9 @@ fn topology(row: &Document) -> Result<Value> {
 }
 
 #[utoipa::path(get,path="/api/v1/paper-works",operation_id="listPaperWorks",
-params(("q"=Option<String>, Query),("locale"=Option<String>, Query),("cursor"=Option<String>, Query)),
+params(("q"=Option<String>, Query, description="Search by title, citation, DOI, arXiv identifier or RFC number, such as RFC 9000."),("locale"=Option<String>, Query),("cursor"=Option<String>, Query)),
 responses((status=200,description="Public works grouped by bibliographic identity. Returns works, total and nextCursor. Counts use distinct ready problem IDs and current public rounds. Each work includes edgeCounts for create, local, external and derived receipts from its latest charted public round.")))]
-// verus-boundary 851defa3958bf753e82172270b0661e1b33682af3d6e18c802bb004cf17ff505 Decodes public search parameters, executes the work aggregation and serializes its bounded page and total.
+// verus-boundary 31f120217fa9fca88af83f894d775b3b7f6ae74b902456069db69eb829b8d611 Decodes public search parameters, executes the work aggregation and serializes its bounded page and total.
 pub(super) async fn list(
     State(app): State<App>,
     Query(query): Query<Browse>,

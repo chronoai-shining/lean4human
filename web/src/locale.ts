@@ -47,6 +47,7 @@ export function parseContributorId(path: string): string | undefined {
 
 function pageAt(path: string): RoutePage | undefined {
   if (!path) return 'home'
+  if (path === 'honors') return 'leaderboard'
   if (path === 'admin/papers') return path
   if (path.startsWith('problems/')) return 'problems'
   if (path.startsWith('papers/')) return 'papers'
@@ -87,6 +88,7 @@ export function resolveRoute(url: URL, saved: string | null, languages = registr
     hash = ''
   }
   const page = fragmentRoute && !path ? undefined : pageAt(path)
+  if (page === 'leaderboard') return { locale, page, suffix: '/leaderboard' + search + hash }
   if (page === 'papers') {
     const paper = parsePaperRoute(path, search)
     const suffix = (paper ? paperPath(paper) : '/papers/unavailable') + hash

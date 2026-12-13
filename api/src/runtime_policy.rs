@@ -197,6 +197,14 @@ pub fn request_log<C, F>(
     }
 }
 
+/// A socket may change work state, but never its session or its model family.
+#[cfg_attr(verus_keep_ghost, verus_spec(valid => ensures
+    valid == (!registered || (same_session && same_family)),
+))]
+pub fn valid_research_update(registered: bool, same_session: bool, same_family: bool) -> bool {
+    !registered || (same_session && same_family)
+}
+
 pub enum SocketEvent {
     Pong,
     Ping,

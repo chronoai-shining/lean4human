@@ -1,13 +1,17 @@
 //! Bibliographic identities derived from the source writers' own documents.
 use super::*;
 use crate::publication_policy::paper_workflow::{
-    arxiv_identifier, doi_identifier, work_identity, work_reference,
+    arxiv_identifier, doi_identifier, rfc_identifier, work_identity, work_reference,
+    work_source_tag, WorkSourceTag,
 };
 use bson::Bson;
+use serde::de::value::{Error, StrDeserializer};
+
+pub(crate) const WORK_SOURCES_RULE: i32 = 3;
 
 // Boundary: parse a bibliographic URL before deriving any grouping key. Preserve
 // ordinary article URLs exactly apart from fragment locators and URL serialization.
-// verus-boundary 1adad1a03e5fb4b2875e98528be335acbf63805b1335e1c2f21e2ae2dd8325f6 Parses a source URL, strips edition and locator components for known publication resolvers, and uses doi_identifier and arxiv_identifier to validate the parsed components.
+// verus-boundary 10466b743364047304486ce8e21bbb087202a8b73b6c0caf68fc1a90f9322667 Parses source URLs and validates DOI, arXiv and RFC identifier components with their respective verified predicates.
 fn identity(raw: &str, declared_work: bool) -> Option<String> {
     let mut url = url::Url::parse(raw.trim()).ok()?;
     safe_url(Some(raw.trim()))?;
@@ -57,6 +61,36 @@ fn identity(raw: &str, declared_work: bool) -> Option<String> {
         };
         return valid.then(|| format!("arxiv:{}", base.to_ascii_lowercase()));
     }
+    if matches!(
+        host,
+        "www.rfc-editor.org" | "rfc-editor.org" | "datatracker.ietf.org"
+    ) {
+        let path = url.path();
+        let name = if let Some(name) = path.strip_prefix("/rfc/") {
+            let stem = [".txt", ".html", ".pdf", ".json"]
+                .into_iter()
+                .find_map(|suffix| name.strip_suffix(suffix))
+                .unwrap_or(name);
+            Some(stem)
+        } else {
+            path.strip_prefix("/info/")
+                .or_else(|| path.strip_prefix("/doc/html/"))
+                .or_else(|| path.strip_prefix("/doc/"))
+                .map(|name| name.strip_suffix('/').unwrap_or(name))
+        };
+        if let Some(name) = name.filter(|name| {
+            name.get(..3)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("rfc"))
+        }) {
+            let digits = &name[3..];
+            return rfc_identifier(
+                digits.len(),
+                digits.bytes().all(|b| b.is_ascii_digit()),
+                !digits.starts_with('0'),
+            )
+            .then(|| format!("rfc:{digits}"));
+        }
+    }
     if !declared_work || path.is_empty() {
         return None;
     }
@@ -64,8 +98,8 @@ fn identity(raw: &str, declared_work: bool) -> Option<String> {
     Some(url.to_string())
 }
 
-/// Parse a pasted paper identifier using the same grammar as publication writes.
-// verus-boundary 005cea2f5f8b326c9cfc6a1cc7ebb969529c4baadc70c10b1d71ce381fa372ee Encodes a pasted DOI or arXiv citation as a URL and calls the same identity parser and SHA-256 encoder used by source writers.
+/// Parse a pasted work identifier using the same grammar as publication writes.
+// verus-boundary 9cce334490a06f13c7421a8aaf11a9c92e29f45e1ec4b380e11b0bdf10d701c4 Encodes a pasted DOI, arXiv or RFC citation as a URL and applies the source writers' identity parser and SHA-256 encoder.
 pub(super) fn search_key(query: &str) -> Option<String> {
     let folded = query.to_ascii_lowercase();
     let url = if let Some(doi) = folded.strip_prefix("doi:") {
@@ -74,6 +108,12 @@ pub(super) fn search_key(query: &str) -> Option<String> {
         format!("https://doi.org/{folded}")
     } else if let Some(arxiv) = folded.strip_prefix("arxiv:") {
         format!("https://arxiv.org/abs/{}", arxiv.trim())
+    } else if let Some(rfc) = folded.strip_prefix("rfc") {
+        let digits = rfc.strip_prefix(':').unwrap_or(rfc).trim();
+        if !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        format!("https://www.rfc-editor.org/rfc/rfc{digits}")
     } else if query.starts_with("https://") || query.starts_with("http://") {
         query.to_owned()
     } else {
@@ -128,16 +168,20 @@ pub(crate) fn round(row: &Document) -> Document {
     source
 }
 
-// verus-boundary 1d66cacf0dbf79ea19d939298f58ce97b2497ea50530a7edf9d9ac7081fe15d3 Decodes source tags, origin and role fields from MongoDB and serializes only references eligible under work_reference.
+// verus-boundary 2f792641bd6e392b0a70c346c74db0218c0cf51fffc71001cbfd5db3a1543621 Decodes source tags, origin and role fields from MongoDB and serializes only references eligible under work_reference.
 pub(crate) fn references(row: &Document) -> Vec<Document> {
-    let paper_tag = row
+    let has_work_tag = row
         .get_array("tags")
         .into_iter()
         .flatten()
         .filter_map(Bson::as_document)
         .any(|tag| {
-            tag.get_str("category").ok() == Some("source")
-                && tag.get_str("key").ok() == Some("research-paper")
+            work_source_tag(
+                tag.get_str("category").ok() == Some("source"),
+                tag.get_str("key").ok().and_then(|key| {
+                    WorkSourceTag::deserialize(StrDeserializer::<Error>::new(key)).ok()
+                }),
+            )
         });
     row.get_array("references")
         .into_iter()
@@ -147,11 +191,9 @@ pub(crate) fn references(row: &Document) -> Vec<Document> {
         .filter_map(|(index, reference)| {
             let role = reference.get_str("role").unwrap_or("");
             let raw = reference.get_str("url").ok();
-            let known_paper = raw
-                .and_then(|v| identity(v, false))
-                .is_some_and(|s| s.starts_with("arxiv:"));
+            let known_work = raw.and_then(|v| identity(v, false)).is_some();
             if !work_reference(
-                paper_tag || known_paper,
+                has_work_tag || known_work,
                 reference.get_document("origin").is_ok(),
                 matches!(role, "original-conjecture" | "open-as-of"),
                 matches!(role, "prior-solution" | "written-proof"),
@@ -164,6 +206,12 @@ pub(crate) fn references(row: &Document) -> Vec<Document> {
             Some(source)
         })
         .collect()
+}
+
+// verus-boundary b403da05ff96ca90170136e554350389dbeaf7384d48bfbf799b8f35ad7eacea Stores the derived references and their projection rule together in the publication document.
+pub(crate) fn write_problem_sources(row: &mut Document) {
+    row.insert("workSources", references(row));
+    row.insert("workSourcesRule", WORK_SOURCES_RULE);
 }
 
 // Raw update batches also work on MongoDB 7 (client bulk_write requires 8).
@@ -191,7 +239,7 @@ async fn commit_batch(
 
 /// Used by first reads to fill missing keys and by the existing repair CLI to
 /// re-evaluate every source after older writers leave during a rolling release.
-// verus-boundary b42a9d0d3936a991a24db5810cbaba90408216db3255fad51c78fef4c5774ad8 Scans the two MongoDB source collections and rewrites derived identities in bounded BSON batches under observed input guards.
+// verus-boundary aa0cc04e419aeb6aeaafce68c21fb2d907b9acbe2f8f8a2d6748fea89f92999e Scans the two MongoDB source collections and rewrites derived identities in bounded BSON batches under observed input guards.
 pub(crate) async fn reconcile(
     store: &store::Store,
     all: bool,
@@ -209,12 +257,18 @@ pub(crate) async fn reconcile(
             continue;
         }
         let rows = store.durable_collection(name);
+        let problem = name == "proofProblems";
         let mut projection = doc! {"_id":1,"revision":1,field:1};
+        if problem {
+            projection.insert("workSourcesRule", 1);
+        }
         for input in inputs {
             projection.insert(*input, 1);
         }
         let mut selection = if all {
             doc! {}
+        } else if problem {
+            doc! {"$or":[{field:{"$exists":false}}, {"workSourcesRule":{"$ne":WORK_SOURCES_RULE}}]}
         } else {
             doc! {field:{"$exists":false}}
         };
@@ -236,7 +290,9 @@ pub(crate) async fn reconcile(
                 } else {
                     Bson::from(references(&row))
                 };
-                if row.get(field) == Some(&derived) {
+                if row.get(field) == Some(&derived)
+                    && (!problem || row.get_i32("workSourcesRule").ok() == Some(WORK_SOURCES_RULE))
+                {
                     continue;
                 }
                 let mut guard = doc! {"_id":row.get("_id").ok_or(DATA)?};
@@ -253,7 +309,11 @@ pub(crate) async fn reconcile(
                         );
                     }
                 }
-                let update = doc! {"q":guard,"u":{"$set":{field:derived}}};
+                let mut fields = doc! {field:derived};
+                if problem {
+                    fields.insert("workSourcesRule", WORK_SOURCES_RULE);
+                }
+                let update = doc! {"q":guard,"u":{"$set":fields}};
                 let bytes = bson::serialize_to_vec(&update).map_err(|_| DATA)?.len();
                 if !writes.is_empty()
                     && (writes.len() >= 128 || batch_bytes + bytes > 8 * 1024 * 1024)
@@ -278,8 +338,8 @@ pub(crate) async fn reconcile(
     Ok(())
 }
 
-// verus-boundary 8489b36fedd5eb912718e8b1ce5e9a6f5a570f1b666a0a0e66aebc36ec96b5ed Creates MongoDB query indexes, reconciles missing sources and selects a read concern supported by the server topology.
-pub(super) async fn prepare(app: &App) -> Result<mongodb::options::ReadConcern> {
+// verus-boundary 44c02eafe6f575bd35753e724b1023d39ef52f906ddb69d79be3769329530812 Creates MongoDB query indexes, reconciles missing and outdated sources and selects a read concern supported by the server topology.
+pub(crate) async fn prepare(app: &App) -> Result<mongodb::options::ReadConcern> {
     let concern = app
         .store
         .work_sources_prepared
@@ -302,4 +362,146 @@ pub(super) async fn prepare(app: &App) -> Result<mongodb::options::ReadConcern> 
         })
         .await?;
     Ok(concern.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rfc_resolvers_and_shorthand_share_a_canonical_work_key() {
+        let key = "oK2TXl_y4PifhbfQgTjCeB1wpyyluWF13HBZpWI6Iv4";
+        for url in [
+            "https://rfc-editor.org/rfc/rfc9000.txt",
+            "https://www.rfc-editor.org/rfc/RfC9000.html#section-1",
+            "https://www.rfc-editor.org/rfc/rfc9000.pdf",
+            "https://www.rfc-editor.org/rfc/rfc9000.json",
+            "https://www.rfc-editor.org/info/RFC9000/",
+            "https://datatracker.ietf.org/doc/html/rfc9000",
+            "https://datatracker.ietf.org/doc/rfc9000/",
+        ] {
+            assert_eq!(identity(url, false).as_deref(), Some("rfc:9000"), "{url}");
+            assert_eq!(search_key(url).as_deref(), Some(key), "{url}");
+        }
+        for query in ["RFC 9000", "rfc:9000", "rFc9000", "rfc: 9000"] {
+            assert_eq!(search_key(query).as_deref(), Some(key), "{query}");
+        }
+        assert!(search_key("RFC 1").is_some());
+        assert!(search_key("RFC 999999").is_some());
+        for number in [
+            "",
+            "0",
+            "09000",
+            "1234567",
+            "9abc",
+            "９０００",
+            "9000/1",
+            "9000.txt.txt",
+        ] {
+            let url = format!("https://rfc-editor.org/rfc/rfc{number}");
+            assert_eq!(identity(&url, true), None, "{url}");
+            assert_eq!(search_key(&format!("RFC {number}")), None, "{number}");
+        }
+        for query in ["rfc9000.txt", "rfc9000?x=1", "rfc9000#section-1"] {
+            assert_eq!(search_key(query), None, "{query}");
+        }
+        for url in [
+            "https://rfc-editor.org.example/rfc/rfc9000",
+            "https://example.org/rfc/rfc9000",
+            "https://user@rfc-editor.org/rfc/rfc9000",
+            "https://datatracker.ietf.org/doc/draft-ietf-quic-transport/",
+            "https://datatracker.ietf.org/doc/HTML/rfc9000",
+        ] {
+            assert_eq!(identity(url, false), None, "{url}");
+        }
+        let draft = "https://datatracker.ietf.org/doc/draft-ietf-quic-transport/";
+        assert_eq!(identity(draft, true).as_deref(), Some(draft));
+    }
+
+    #[test]
+    fn doi_and_arxiv_keep_their_published_sha256_work_keys() {
+        for (canonical, digest, queries) in [
+            (
+                "doi:10.1234/mixed.case",
+                "FrTCGBdM7N5O0buuV9TzSNjeExY6rt8VwGTmICelk1w",
+                [
+                    "https://dx.doi.org/10.1234/Mixed.Case#section",
+                    "doi:10.1234/Mixed.Case",
+                    "10.1234/MIXED.CASE",
+                ],
+            ),
+            (
+                "arxiv:2611.37813",
+                "cFUo5HBxxfPVGUu0VgVuCzDN0qu6GCOHejbWy4_2NCU",
+                [
+                    "https://export.arxiv.org/pdf/2611.37813v3.pdf#page=16",
+                    "arXiv:2611.37813v1",
+                    "2611.37813",
+                ],
+            ),
+            (
+                "arxiv:math.gt/0309136",
+                "xeB7Ws2OcdRzj-YquxZzhiIy9m1u8Tp9LK6s7Hilsh8",
+                [
+                    "https://arxiv.org/abs/math.GT/0309136v2",
+                    "arxiv:math.GT/0309136",
+                    "math.GT/0309136",
+                ],
+            ),
+        ] {
+            assert_eq!(identity(queries[0], false).as_deref(), Some(canonical));
+            for query in queries {
+                assert_eq!(search_key(query).as_deref(), Some(digest), "{query}");
+            }
+        }
+    }
+
+    #[test]
+    fn work_sources_require_an_origin_or_source_role_and_exclude_solutions() {
+        let mut row = doc! {"references":[
+            {"citation":"Specification", "url":"https://example.org/spec", "origin":{}},
+            {"url":"https://doi.org/10.1234/Example", "role":"open-as-of"},
+            {"url":"https://arxiv.org/abs/2611.37813", "role":"original-conjecture"},
+            {"url":"https://www.rfc-editor.org/rfc/rfc9000", "origin":{}},
+            {"url":"https://www.rfc-editor.org/rfc/rfc793", "role":"prior-solution", "origin":{}},
+            {"url":"https://www.rfc-editor.org/rfc/rfc8446", "role":"written-proof", "origin":{}},
+            {"url":"https://www.rfc-editor.org/rfc/rfc9110"},
+        ]};
+        let indices = |row: &Document| -> Vec<_> {
+            references(row)
+                .iter()
+                .map(|r| r.get_i32("ref").unwrap())
+                .collect()
+        };
+        assert_eq!(indices(&row), [1, 2, 3]);
+        for key in [
+            "research-paper",
+            "arxiv",
+            "arxiv-preprint",
+            "research-note",
+            "doctoral-dissertation",
+            "doctoral-thesis",
+            "journal-problem",
+            "research-dossier",
+            "research-preregistration",
+            "protocol-specification",
+            "system-specification",
+            "standard",
+            "technical-report",
+            "monograph",
+            "axiom-system",
+        ] {
+            row.insert("tags", [doc! {"category":"source","key":key}]);
+            assert_eq!(indices(&row), [0, 1, 2, 3], "{key}");
+            assert!(!references(&row)[0].get_bool("confirmed").unwrap());
+        }
+        row.insert(
+            "tags",
+            [
+                doc! {"category":"subject","key":"standard"},
+                doc! {"category":"source","key":"unspecified"},
+            ],
+        );
+        assert_eq!(indices(&row), [1, 2, 3]);
+    }
 }

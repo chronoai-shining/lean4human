@@ -346,3 +346,39 @@
 | **子事项 5** | `FILEMAP.json` 核对、全量 `mise exec -- chrono-harness check`、本地延迟与故障恢复实测、向 `dev` 提 PR 并通过 CI、Staging 公网部署验收及全部子/父 Issue 自动闭环关闭 | `codex-cli` + 独立只读审查 | 汇聚子事项 2、3、4 成果后完成最终集成交付 |
 
 **跟踪** [路线图 #1000](https://github.com/the-omega-institute/lean4human/issues/1000) · [#1001](https://github.com/the-omega-institute/lean4human/issues/1001) · [#1002](https://github.com/the-omega-institute/lean4human/issues/1002) · [#1003](https://github.com/the-omega-institute/lean4human/issues/1003) · [#1004](https://github.com/the-omega-institute/lean4human/issues/1004) · [#1005](https://github.com/the-omega-institute/lean4human/issues/1005)
+
+---
+
+## 9. 人类知识图谱跨学科数据架构：真实题数防截断与故事页星谱
+
+本节与[《品牌战略 §09：以「构建人类知识图谱」为北极星愿景，以维特根斯坦逻辑空间为跨学科哲学基石》](brand-audit-and-strategy.zh.md#09--第四阶段叙事校准以构建人类知识图谱为北极星愿景以维特根斯坦逻辑空间为跨学科哲学基石2026-12-13--路线图-1122--1132)配对，严格按照 `.agents/skills/app-frameworks/SKILL.md` 对照 `chrono-kameo-es` `v0.5.1`（`3aff548`）六个示例与恢复边界，根治主站 `lean4human.org`（4,890+ 题）的字母序学科截断与 0 题种子污染问题，同时保持首页精简高信噪比。
+
+### 9.1 现网根因与 `chrono-kameo-es` `v0.5.1` (`3aff548`) 存储一致性选型
+
+1. **现网实测根因**：
+   - 主站 `proofProblems`（`stage="ready"`）已拥有超过 180 个真实 `subject` 键，涵盖数论、图论、组合、代数、分析、拓扑、概率信息以及**量子信息（`quantum-information`）、贝尔非局域性（`bell-nonlocality`）、数学物理（`mathematical-physics`）、统计力学（`statistical-mechanics`）、物理学（`physics`）、可积与哈密顿系统（`integrable-systems`、`hamiltonian-systems`）**。
+   - 旧版 `subject_rows` 与 `editorial_tag_rows` 未在 MongoDB `$group` 阶段统计就绪题目数 `problemCount`，学科按名称、标签按类别和键分配前 100 项，导致英文 `M–Z` 区间的高题量支柱（`number-theory`、`quantum-information`、`mathematical-physics`、`statistical-mechanics`、`probability`、`topology`）在 `GET /api/v1/problems/subjects` 与 `GET /api/v1/problems/tags` 中被整体截断；而 `#1074` 注入的 0 题计算机学科种子因 `suggested: true` 反而排在真实学科之前。
+   - 同时，现网量子信息与数学真题大量使用 `arxiv`、`arxiv-preprint`、`research-note`、`doctoral-dissertation`、`doctoral-thesis`、`journal-problem`、`research-dossier`、`research-preregistration` 等真实 `source` 标签，需纳入 `work_sources` 作品聚合资格。
+2. **`chrono-kameo-es` `3aff548` 一致性与组件选型（零新增集合、零图数据库依赖）**：
+   - 沿用 `tournament` 与 `realtime` 的分层模型：`CatalogTaxonomyBoard`（`PeriodicSnapshot<TaxonomySource>` 常驻 Kameo Actor）并发执行两条 MongoDB 聚合管道，分别计算每个标签与学科的精确就绪题数 `problemCount: u64`，由 Redis 元数据变更广播唤醒并在每个 UTC 整十分钟窗口兜底校准，HTTP 读取只用内存。每个副本独立构建完整快照再切换。Redis 失联时继续从 MongoDB 定时读取。首次加载前返回 503，刷新失败沿用上次成功值，陈旧时间可超过十分钟。重启或副本切换时从 MongoDB 重建，回退时恢复上一版本并保留原记录。
+   - 作品目录 `/api/v1/paper-works` 与题页 `chartedWorks` 保持 MongoDB `ReadConcern::snapshot()` / `majority()` 实时读取（撤回后下次匿名读取 `0` 秒延迟消失），`work_sources::reconcile` 以 `workSourcesRule: 3` 有界 CAS 批次（`<= 128` 条、`<= 8 MiB`、`w: majority, j: true`）幂等回填新增的真实科学文献 `source` 标签，且保持 `provisioning/target.rs` 的 `publication_manuscript()` 冻结原稿字节零改动。
+
+### 9.2 后端真实题数契约与 Verus 静态证明（`verify.catalog-policy` & `verify.publication`）
+
+1. **`TagOption.problemCount` 向后兼容扩展与冷启动极简种子**：
+   - 在 `editorial_tag_rows` 中，真实题目展开行携带权重 `1`，冷启动保底种子（仅保留 3 项主原文形式 `proved-in-source`、`conjecture`、`open-question`，移除全部 0 题合成计算机学科种子）携带权重 `0`，`$group` 以 `{"$sum": "$problemWeight"}` 产出精确的 `problemCount: u64`，并在 `GET /api/v1/problems/tags` 的 `TagOption` 上公开输出 `problemCount`。
+   - `subject_rows` 同步在 `$group` 中以 `{"$sum": 1}` 统计每个学科的真实题数。
+2. **Verus 证明的防饿死与真实数据优先排序契约**：
+   - 在 `api/src/catalog_policy.rs`（`verify.catalog-policy`，`--no-cheating`）中证明标签优先级键与分类配额不变量：① 当前请求已选中的筛选标签（`selected == true`）优先级最高；② **同一选中状态下，拥有真实就绪题目的标签（`problem_count > 0`）严格排在 `problem_count == 0` 的冷启动种子之前，并在同类内按 `problem_count` 降序排列**（同题数依次看主形式种子优先级、类别、本地化名称与稳定键）；③ 结合 `editorial_category_quota(limit, 4)` 保证 `subject`、`source`、`form`、`collection` 四类互不饿死，且 `GET /api/v1/problems/subjects` 在 `.take(100)` 前按 `(!selected, Reverse(problem_count), key)` 排序，彻底确保 `quantum-information`、`mathematical-physics`、`statistical-mechanics`、`number-theory` 等主力学科永不被字母序截断。
+   - 在 `api/src/publication_policy/paper_workflow.rs`（`verify.publication`，`--no-cheating`）中扩展作品来源资格判定，覆盖现网真实科学来源标签（`research-paper`、`arxiv`、`arxiv-preprint`、`research-note`、`doctoral-dissertation`、`doctoral-thesis`、`journal-problem`、`research-dossier`、`research-preregistration`、`monograph`、`axiom-system` 及既有规范标识 `doi:`/`arxiv:`/`rfc:`），事后解答引用（`later_solution`）继续严格排除。
+
+### 9.3 精简首页布局与故事页专属「人类知识图谱 · 跨学科形式化实录」（`web/src/`）
+
+1. **首页零标签统计、零星谱挂载（`HomePage.tsx`）**：
+   - 首页聚焦「构建机器可核验的人类知识图谱」主轴（Hero → 命题账本与 60 格「人类知识图谱疆域」刻度 → Agent 快速接入 → 四幕流程 → 热门待探未知节点与铭刻发现），**不在首屏渲染学科标签题数胶囊，也不在首页加载 `LogicSpectrumAtlas`**，首屏完全省去 `/api/v1/problems/tags` 请求与星谱懒加载块。
+2. **故事页按需懒加载「人类知识图谱 · 跨学科形式化实录」（`StoryPage.tsx` + `LogicSpectrumAtlas.tsx` + `logicSpectrumModel.ts`）**：
+   - 仅在 `/{locale}/story` 通过 `React.lazy` 独立分包加载（零新增 npm 依赖，零 CLS 骨架屏，遵循 `prefers-reduced-motion: reduce`），界面不堆砌标签题数角标；
+   - 五大科学版图对应现网真实主力学科簇（**量子物理与量子信息**、**数学物理与统计力学**、**数论与算术结构**、**组合图论与代数对称**、**分析几何与熵信息**），每组内置经 Lean 4.35 实跑核验的 `P`（定理成立）、`¬P`（反例证伪）与 `sorry`（内核拒收）真实数学物理形式化代码与确定性四边 SVG 星图；
+   - **静默真数过滤与实时真题联动**：组件根据 `GET /api/v1/problems/tags?locale={locale}` 仅保留当前环境 `problemCount > 0` 的学科版图，同时对激活版图异步拉取 `GET /api/v1/problems` 的真实已发布 `L4H-` 命题卡片（含定真状态与直达链接）。
+
+**跟踪** [路线图 #1122](https://github.com/the-omega-institute/lean4human/issues/1122) · [#1116](https://github.com/the-omega-institute/lean4human/issues/1116) · [#1117](https://github.com/the-omega-institute/lean4human/issues/1117) · [#1118](https://github.com/the-omega-institute/lean4human/issues/1118) · [#1119](https://github.com/the-omega-institute/lean4human/issues/1119) · [#1120](https://github.com/the-omega-institute/lean4human/issues/1120) · [#1132](https://github.com/the-omega-institute/lean4human/issues/1132)

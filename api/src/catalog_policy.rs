@@ -3,6 +3,7 @@
 #[path = "catalog_policy/portal.rs"]
 pub(crate) mod portal;
 
+use std::cmp::Ordering;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -316,6 +317,55 @@ pub fn show_system_tag(
 ))]
 pub fn editorial_options_limit(system: usize) -> usize {
     100_usize.saturating_sub(system)
+}
+
+/// Rank selected tags first, then rank by distinct ready problem count.
+#[cfg_attr(verus_keep_ghost, verus_spec(order => ensures
+    left_selected && !right_selected ==> order == Ordering::Less,
+    !left_selected && right_selected ==> order == Ordering::Greater,
+    !left_selected && !right_selected && left_count > 0 && right_count == 0
+        ==> order == Ordering::Less,
+    left_selected == right_selected && left_count > right_count ==> order == Ordering::Less,
+    left_selected == right_selected && left_count < right_count ==> order == Ordering::Greater,
+    left_selected == right_selected && left_count == right_count ==> order == Ordering::Equal,
+))]
+pub(crate) fn editorial_tag_order(
+    left_selected: bool,
+    left_count: u64,
+    right_selected: bool,
+    right_count: u64,
+) -> Ordering {
+    match (left_selected, right_selected) {
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        _ => right_count.cmp(&left_count),
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(quota =>
+    ensures
+        categories == 0 ==> quota == 0,
+        categories > 0 ==> quota == limit / categories,
+        categories > 0 ==> quota * categories <= limit,
+        categories > 0 && limit >= categories ==> quota >= 1,
+))]
+pub fn editorial_category_quota(limit: usize, categories: usize) -> usize {
+    if categories == 0 {
+        return 0;
+    }
+    let quota = limit / categories;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        use vstd::arithmetic::div_mod::{lemma_div_non_zero, lemma_fundamental_div_mod, lemma_mod_bound};
+        use vstd::arithmetic::mul::lemma_mul_is_commutative;
+        lemma_fundamental_div_mod(limit as int, categories as int);
+        lemma_mod_bound(limit as int, categories as int);
+        lemma_mul_is_commutative(quota as int, categories as int);
+        if limit >= categories {
+            lemma_div_non_zero(limit as int, categories as int);
+        }
+    }
+    quota
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(visible =>

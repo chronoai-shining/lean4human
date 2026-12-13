@@ -29,6 +29,8 @@
 
 ## 单文件初始化与校正
 
+生产题仓使用 `the-omega-institute/lean4human-prover-template`。预发布题仓独立使用[预发布模板](https://github.com/the-omega-institute/lean4human-prover-template-staging)的 main，数字 ID 为 `1494331159`。两仓共享受保护路径，各自按仓名、PR 和提交坐标授权。GitHub Generate 没有分支参数，预发布验证无需改动生产模板。两份模板中初始工作区的上游登记保留正式模板名，生成时重绑到题仓自身。存量题仓沿用创建时记录的来源。
+
 1. 网站固定官方模板的实际提交和树。受保护的 `.github/problem-input.json` 是单行 `{"schema":"lean4human.problem.v1"}`，以 LF 结尾。它与 `.github/problem-input.cjs`、`.github/workflows/layer-lean4human-problem-input.yml` 必须都是普通文件。三者都没有时沿用原版网站写入流程，按原登记追加必要文件。组合残缺、版本未知、树不完整时停止。已创建题仓始终使用自己的初始树。兼容的模板升级无需在网站更新生成器摘要。
 2. 正常创建由门户调用一次 Generate。网站核验题仓、登记 webhook 和配置 Pages 后，用仅限该仓的 Contents 写权限向 main 提交一次 `problem.json`。门户初始化不调用 GraphQL。令牌、配置、读取、题仓 Actions 提交及正式审核分别计量。有登记时 Actions 用两次带预期 head 的签名提交，将第二次登记指向第一次原稿。无登记时只写原稿。
 3. [编码器](../api/src/provisioning/problem_input.rs)只公开版本 `schema`、仓名 `repository`、父提交 `base`、原树 `templateTree`、题名 `title`、题面 `statement`、来源 `source`、假设 `assumptions`、原始 `lean` 和可空的 `paperCitation`、`registration`、`manuscript`。登记只含 kind、authors、locator、priorCredit、value 和 reading。私有账号、替换申请人和授权凭据不进入题仓。原稿保留模板指南或论文引用。
@@ -38,7 +40,7 @@
 
 ## 准备推送与正式检查
 
-[Mathesis 676bb69](https://github.com/the-omega-institute/mathesis/commit/676bb69f43c79d642fdce8ac64d6c82ec9d3ef67) 的准备判断只接受官方模板在两个指定组织生成的非 fork 题仓。仅在 main 普通推送中由指定 App 发送和签名，父提交唯一、文件清单只有 `problem.json`、登记未变且仍为空或准备中的匹配校正时，才按准备推送处理。其余情况保留完整证明作业。此判断不产生准入或证明回执。旧题仍按各自检查器版本和工作流摘要核验。
+[Mathesis 84009d8](https://github.com/the-omega-institute/mathesis/commit/84009d86218d9cbd7ae39fa138402d8f2b212e07) 按题仓组织核对模板全名和数字 ID。`lean4human` 只接受生产模板（`1479728351`）和 `lean4human[bot]`（`363727369`），`lean4human-staging` 只接受预发布模板（`1494331159`）和 `lean4human-staging[bot]`（`366727284`）。仅当非 fork 题仓的 main 普通推送由指定 App 发送和签名，父提交唯一、文件清单只有 `problem.json`、登记未变且仍为空或准备中的匹配校正时，才按准备推送处理。其余情况保留完整证明作业。此判断不产生准入或证明回执。旧题仍按各自检查器版本和工作流摘要核验。
 
 ## 固定输入与证据
 

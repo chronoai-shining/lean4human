@@ -5,27 +5,30 @@ updates:
       chrono-host-bootstrap:
         patterns:
         - chrono-harness/chrono-harness-host-bootstrap
-      chrono-pr:
-        patterns:
-        - chrono-harness/chrono-harness-pr
       chrono-host-release:
         patterns:
         - chrono-harness/chrono-harness-host-release
+      chrono-pr:
+        patterns:
+        - chrono-harness/chrono-harness-pr
       github-actions:
         patterns:
         - '*'
     package-ecosystem: github-actions
     schedule:
       interval: daily
-  - directory: /web
-    cooldown:
+    target-branch: dev
+  - cooldown:
       default-days: 3
       exclude:
-        - "@chronoai/nyx-assistant-sdk"
+      - '@chronoai/nyx-assistant-sdk'
+    directory: /web
     package-ecosystem: npm
     schedule:
       interval: daily
+    target-branch: dev
   - directory: /api
     package-ecosystem: cargo
     schedule:
       interval: daily
+    target-branch: dev

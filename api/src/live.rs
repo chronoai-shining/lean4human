@@ -1,5 +1,6 @@
 //! Public latest-value streams. A slow reader retains one snapshot per feed.
 use super::{App, State};
+use crate::stats_redis::{ResearchLease, ResearchPresence, SiteRedis, RESEARCH_FAMILIES};
 use axum::{
     extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade},
     response::Response,
@@ -11,6 +12,7 @@ use serde_json::json;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
 use tokio::{sync::watch, time};
+use uuid::Uuid;
 
 const UNAVAILABLE: &str = r#"{"type":"unavailable"}"#;
 pub(super) const MAX_CONNECTIONS: usize = 4096;
@@ -120,7 +122,7 @@ impl Feed {
         });
     }
 
-    // verus-boundary df4ede660691d15420ba6e7aee3758077f95723ed3cf0eb812f6e0c24d4a4519 Subscribe to the latest watch frame before upgrading the socket.
+    // verus-boundary 67e3b00410360487b7a9211426d2096f26e5eafecf74f96154b01d76f01b9ae4 Subscribe to the latest watch frame before upgrading the socket.
     pub(crate) fn upgrade(
         &self,
         upgrade: WebSocketUpgrade,
@@ -130,7 +132,7 @@ impl Feed {
         let mut updates = self.0.subscribe();
         updates.mark_changed();
         connect(upgrade, slots, move |socket| {
-            stream(socket, updates, interval)
+            stream(socket, updates, interval, None)
         })
     }
 }
@@ -164,7 +166,7 @@ pub(super) struct Research {
     driver: tokio::sync::Mutex<()>,
 }
 
-// verus-boundary e83660f23ef29238b30f11e0e4ae59cc2ffd597d0eda335dad8603606ab945d7 Attach an upgraded socket to the current watch channel and drive it while connected.
+// verus-boundary b6ed43a61a65da780585064d8dae8d579652ee5b55a306df0880e0ae1ee4afa4 Attach an upgraded socket to the current watch channel and drive it while connected.
 pub(super) async fn research(
     State(app): State<App>,
     upgrade: WebSocketUpgrade,
@@ -184,10 +186,16 @@ pub(super) async fn research(
         };
         let mut updates = session.feed.0.subscribe();
         updates.mark_changed();
+        let mut observer = Observer {
+            redis: app.public_stats.redis(),
+            owner: Uuid::new_v4(),
+            current: None,
+        };
         tokio::select! {
-            _ = stream(socket, updates, Duration::ZERO) => (),
+            _ = stream(socket, updates, Duration::ZERO, Some(&mut observer)) => (),
             _ = session.publish(&app) => (),
         }
+        observer.write(ResearchLease::Release).await;
     })
 }
 
@@ -208,11 +216,12 @@ impl Research {
     }
 }
 
-// verus-boundary 4ab299e088707bedbcc901d8c0cd1c9efff05b5de30e59119ef38b5e78256f25 Project public MongoDB identifiers in watcher order and encode a frame only within complete_research_page.
+// verus-boundary 525ebd55be1e1910e857e97e04dd404e21de1effe2b08e6ea9511edfb18483c1 Read both public round states in one MongoDB query, apply complete_research_page, and encode the separate problem read with the round rows.
 async fn research_snapshot(app: &App) -> super::Result<serde_json::Value> {
     #[derive(serde::Deserialize)]
     struct Round {
         _id: ObjectId,
+        status: String,
     }
     #[derive(serde::Deserialize)]
     struct Problem {
@@ -226,21 +235,19 @@ async fn research_snapshot(app: &App) -> super::Result<serde_json::Value> {
     let rounds = crate::papers::collection(app)
         .await?
         .clone_with_type::<Round>();
+    let mut cursor = rounds
+        .find(doc! {"status":{"$in":["adjudicating","pending"]}})
+        .projection(doc! {"_id":1,"status":1})
+        .sort(doc! {"status":1,"_id":-1})
+        .limit(4097)
+        .max_time(Duration::from_secs(3))
+        .await?;
     let mut papers = Vec::new();
-    for status in ["adjudicating", "pending"] {
-        let mut cursor = rounds
-            .find(doc! {"status":status})
-            .projection(doc! {"_id":1})
-            .sort(doc! {"_id":-1})
-            .limit(4097)
-            .max_time(Duration::from_secs(3))
-            .await?;
-        while let Some(row) = cursor.try_next().await? {
-            if !crate::runtime_policy::complete_research_page(papers.len() + 1) {
-                return Err(unavailable);
-            }
-            papers.push(json!({"id": row._id.to_hex(), "status":status}));
+    while let Some(row) = cursor.try_next().await? {
+        if !crate::runtime_policy::complete_research_page(papers.len() + 1) {
+            return Err(unavailable);
         }
+        papers.push(json!({"id": row._id.to_hex(), "status":row.status}));
     }
     let mut filter = crate::problems::published_evidence();
     filter.insert("publicEvidence.status", "unproved");
@@ -260,14 +267,121 @@ async fn research_snapshot(app: &App) -> super::Result<serde_json::Value> {
         .map_ok(|row| json!({"problemId":row.id,"status":"unproved"}))
         .try_collect()
         .await?;
-    Ok(json!({"type":"research", "papers":papers,"problems":problems}))
+    Ok(json!({"type":"research", "presenceVersion":1, "papers":papers,"problems":problems}))
 }
 
-// verus-boundary 6ae534a72cae56fb51eb8a8a6c8f0b3cacba148cf73498aae6c971e1a5b50d50 Exchange bounded WebSocket frames and drive the verified socket_step heartbeat transitions.
+#[utoipa::path(get,path="/api/v1/research/presence",operation_id="readResearchPresence",
+    responses((status=200,description="Self-reported research sessions and opt-in family groups of five or more",body=ResearchPresence),
+    (status=400,description="No query parameters allowed"),(status=503,description="Session counts unavailable")))]
+// verus-boundary 721e9c03ed9b07361c6fa70a320235b296f79a139b9187f357de6e07b1ae06fc Reject filters and serialize the fixed public counters from the deployment's Redis clock.
+pub(crate) async fn research_presence(
+    State(app): State<App>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> super::Result<axum::Json<ResearchPresence>> {
+    if query.is_some() {
+        return Err(super::ApiError(
+            axum::http::StatusCode::BAD_REQUEST,
+            "invalid_query",
+        ));
+    }
+    let unavailable = super::ApiError(
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        "research_presence_unavailable",
+    );
+    app.public_stats
+        .redis()
+        .ok_or(unavailable)?
+        .research_presence()
+        .await
+        .map(axum::Json)
+        .map_err(|_| unavailable)
+}
+
+#[derive(serde::Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum WorkState {
+    Waiting,
+    Working,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Declaration {
+    #[serde(rename = "type")]
+    kind: String,
+    session: String,
+    state: WorkState,
+    family: String,
+}
+
+struct Observer {
+    redis: Option<SiteRedis>,
+    owner: Uuid,
+    current: Option<(Uuid, WorkState, String)>,
+}
+
+impl Observer {
+    // verus-boundary 32ec482a3b5a5851da1e9fb6d83c834d66b5cbb2a0263c0eda438ec141400535 Decode only the public presence envelope, check canonical UUIDv4 and model enum, then apply valid_research_update.
+    async fn declare(&mut self, text: &str) -> bool {
+        let Ok(data) = serde_json::from_str::<Declaration>(text) else {
+            return false;
+        };
+        let Ok(id) = Uuid::parse_str(&data.session) else {
+            return false;
+        };
+        if data.kind != "presence"
+            || id.get_version_num() != 4
+            || id.get_variant() != uuid::Variant::RFC4122
+            || id.to_string() != data.session
+            || (data.family != "undisclosed" && !RESEARCH_FAMILIES.contains(&data.family.as_str()))
+        {
+            return false;
+        }
+        let current = self.current.as_ref();
+        if !crate::runtime_policy::valid_research_update(
+            current.is_some(),
+            current.is_some_and(|(session, _, _)| *session == id),
+            current.is_some_and(|(_, _, family)| *family == data.family),
+        ) {
+            return false;
+        }
+        if current.is_some_and(|(_, state, _)| *state == data.state) {
+            return true;
+        }
+        let action = if current.is_some() {
+            ResearchLease::Renew
+        } else {
+            ResearchLease::Register
+        };
+        self.current = Some((id, data.state, data.family));
+        self.write(action).await;
+        true
+    }
+
+    // verus-boundary c2c0a5ad603cc8d9aa97b1fb2eee441c21c50123a0282af3c2c9369d4396b5a3 Bound the optional Redis operation and stop writing for a superseded socket without affecting its candidate feed.
+    async fn write(&mut self, action: ResearchLease) {
+        let (Some(redis), Some((session, state, family))) = (&self.redis, &self.current) else {
+            return;
+        };
+        let request = redis.research_lease(
+            *session,
+            self.owner,
+            action,
+            *state == WorkState::Working,
+            family,
+        );
+        if let Ok(Ok(false)) = time::timeout(Duration::from_millis(250), request).await {
+            self.redis = None;
+        }
+    }
+}
+
+// verus-boundary b151d9804e3c2bbab373f0e40dffd93fc1894b05db60f2500433b1f31ca77cb0 Exchange bounded WebSocket frames and drive the verified socket_step heartbeat transitions.
 async fn stream(
     mut socket: WebSocket,
     mut updates: watch::Receiver<Publication>,
     interval: Duration,
+    mut observer: Option<&mut Observer>,
 ) {
     use crate::runtime_policy::{socket_step, SocketEvent, SocketStep};
     let heartbeat = Duration::from_secs(25);
@@ -297,7 +411,19 @@ async fn stream(
                 continue;
             }
             frame = socket.recv() => match frame {
-                Some(Ok(Message::Pong(_))) => SocketEvent::Pong,
+                Some(Ok(Message::Text(text))) => {
+                    let Some(presence) = observer.as_deref_mut() else { return };
+                    if !presence.declare(&text).await { return; }
+                    continue;
+                }
+                Some(Ok(Message::Pong(_))) => {
+                    if awaiting_pong {
+                        if let Some(presence) = observer.as_deref_mut() {
+                            presence.write(ResearchLease::Renew).await;
+                        }
+                    }
+                    SocketEvent::Pong
+                },
                 Some(Ok(Message::Ping(_))) => SocketEvent::Ping,
                 _ => SocketEvent::Other,
             },
@@ -359,6 +485,38 @@ pub(crate) mod tests {
     use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 
     pub(crate) type Client = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+    #[tokio::test]
+    async fn declarations_bind_one_anonymous_session_and_one_opt_in_family() {
+        let mut observer = Observer {
+            redis: None,
+            owner: Uuid::new_v4(),
+            current: None,
+        };
+        let mut event = json!({"type":"presence", "session":Uuid::new_v4().to_string(),
+            "state":"waiting", "family":"undisclosed"});
+        for (key, invalid) in [
+            ("session", "00000000-0000-0000-0000-000000000000"),
+            ("type", "research"),
+            ("state", "idle"),
+            ("family", "private-model-9"),
+            ("assignment", "secret"),
+        ] {
+            let mut bad = event.clone();
+            bad[key] = json!(invalid);
+            assert!(!observer.declare(&bad.to_string()).await);
+            assert!(observer.current.is_none());
+        }
+        assert!(observer.declare(&event.to_string()).await);
+        event["state"] = json!("working");
+        assert!(observer.declare(&event.to_string()).await);
+        assert!(matches!(observer.current, Some((_, WorkState::Working, _))));
+        event["family"] = json!("claude");
+        assert!(!observer.declare(&event.to_string()).await);
+        event["family"] = json!("undisclosed");
+        event["session"] = json!(Uuid::new_v4().to_string());
+        assert!(!observer.declare(&event.to_string()).await);
+    }
 
     pub(crate) async fn frame(client: &mut Client) -> Value {
         let frame = time::timeout(Duration::from_secs(7), client.next())

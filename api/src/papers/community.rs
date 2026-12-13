@@ -157,10 +157,12 @@ pub(super) async fn check_reviewer(a: &App, account: &str) -> Result<()> {
 }
 
 #[utoipa::path(post,path="/api/v1/papers/review-task",operation_id="claimIndependentPaperReview",security(("NyxIDProxy"=[])),responses((status=200,description="Return the caller's active assignment or assign this caller a random eligible round for two hours. A null paper means no eligible round was available.")))]
-// verus-boundary 502aaa21dd48c0a33009c461e4b9e0f553988617d535add9928ee23a8d719e59 Authenticates the reviewer and forwards the assignment request to the dispatch actor.
+// verus-boundary eb2580ca786d61a733b83aead4e9f38628342d24adc9c4b8276aeaba994c57ec Authenticates the reviewer and forwards the assignment request to the dispatch actor.
 async fn claim(State(a): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     let account = principal(&a, &h, true).await?;
-    Ok(Json(crate::paper_dispatch::claim(&a, &account).await?))
+    let result = crate::paper_dispatch::claim(&a, &account).await?;
+    crate::presence::observe_review_agent(&a, &account).await;
+    Ok(Json(result))
 }
 
 // verus-boundary 8f30a70229de2efe8a07a96f8ebb9049a68f9f37f54eb59568bd07502cd17b33 Decodes the optional BSON protocol and rejects unknown formats through the verified protocol selection.
@@ -289,7 +291,7 @@ fn review_findings(
 }
 
 #[utoipa::path(post,path="/api/v1/papers/reviews",operation_id="reviewPaperInventory",request_body=PaperReport,security(("NyxIDProxy"=[])),responses((status=200,description="Assigned report recorded. Answer every assigned pending finding by ID on findings-v1 rounds. Earlier rounds use objectionResponse."),(status=409,description="Expired, changed or unassigned round")))]
-// verus-boundary 81764adb49d10bc0e97ee582422b163996ef9d91713b38c8afb406cc9cc30d4f Authenticates a signed review, applies the verified ballot history, eligibility, budget and decision rules and atomically writes the result to MongoDB.
+// verus-boundary 6d34618074cadcc79d2ff90fab69dc0696f85ab9aaa635291509a2320024ff22 Authenticates a signed review, applies the verified ballot history, eligibility, budget and decision rules and atomically writes the result to MongoDB.
 async fn review(
     State(a): State<App>,
     h: HeaderMap,
@@ -317,6 +319,7 @@ async fn review(
                 if row.get_str("decisionWork").ok() == Some("select") {
                     decision::apply(&a, oid).await?;
                 }
+                crate::presence::observe_review_agent(&a, &key).await;
                 return Ok(Json(json!({"recorded":true})).into_response());
             }
             publication_policy::PaperVoteHistory::Conflict => return Err(STALE),
@@ -553,6 +556,7 @@ async fn review(
             } else {
                 summer::tracing::info!(event="paper_review_state", round_id=%oid,status=%saved_status,approvals,threshold=required);
             }
+            crate::presence::observe_review_agent(&a, &key).await;
             return Ok(Json(json!({"recorded":true})).into_response());
         }
     }

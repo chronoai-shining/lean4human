@@ -62,13 +62,52 @@
 .agent-workspace .skill-invocation { margin-top: 8px; }
 .agent-workspace .skill-invocation pre { font-size: .8125rem; }
 .agent-workspace .skill-invocation-actions { margin-top: 10px; }
+.research-sessions {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 24px;
+  padding: 10px var(--inset);
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: .8125rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+}
+.session-counts, .session-states, .session-models { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; }
+.session-counts span, .session-models span, .research-sessions button {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+.session-counts svg, .research-sessions summary { color: var(--text-accent); }
+.session-counts > span, .research-sessions strong { color: var(--fg); }
+.research-sessions time { font-size: .75rem; }
+.research-sessions details { margin-inline-start: auto; }
+.research-sessions details[open] { flex-basis: 100%; }
+.research-sessions summary { cursor: pointer; width: fit-content; padding-block: 5px; margin-inline-start: auto; }
+.research-sessions p { max-width: 76ch; margin-inline-start: auto; padding-bottom: 6px; }
+.research-sessions button {
+  color: var(--text-accent);
+  background: transparent;
+  border: 0;
+  padding: 5px 0;
+}
 @media (max-width: 760px) {
   .agent-quickstart { grid-template-columns: minmax(0, 1fr); }
   .agent-quickstart-intro { border-inline-end: 0; border-bottom: 1px solid var(--line); border-radius: 7px 7px 0 0; }
   .agent-quickstart-intro p { max-width: 55ch; }
   .agent-links { margin-top: 4px; }
+  .research-sessions { gap: 8px; padding-block: 14px 8px; }
+  .session-counts, .session-models { width: 100%; }
+  .session-counts > span { order: -2; flex: 1; }
+  .session-counts time { order: -1; }
+  .session-states { width: 100%; }
+  .research-sessions details, .research-sessions summary, .research-sessions p { margin-inline-start: 0; }
 }
 @media (pointer: coarse) {
-  .agent-modes button, .agent-links a, .agent-workspace .skill-invocation-actions a { min-height: 44px; }
+  .agent-modes button, .agent-links a, .agent-workspace .skill-invocation-actions a,
+  .research-sessions button, .research-sessions summary { min-height: 44px; }
   .agent-workspace .skill-invocation-actions a { display: inline-flex; align-items: center; }
 }

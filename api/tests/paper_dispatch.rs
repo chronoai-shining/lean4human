@@ -34,6 +34,11 @@ fn peer_process(database: String) {
     let config =
         json!({"name":"Dispatch","permissionNamespace":"fixture","layout":"focus","theme":"nyx"});
     let app = runtime.block_on(Application::new(config, &env)).unwrap();
+    if std::env::var_os("L4H_COLD_OBSERVER").is_some() {
+        let sample = runtime.block_on(snapshot(&app)).unwrap();
+        assert_eq!(sample["state"], "available");
+        assert!(app.paper_dispatch.node.get().is_none());
+    }
     let node = runtime
         .block_on(
             app.paper_dispatch
@@ -44,6 +49,10 @@ fn peer_process(database: String) {
     println!("PEER {}", node.incarnation);
     for line in std::io::stdin().lock().lines() {
         let account = line.unwrap();
+        if account == "snapshot" {
+            println!("RESULT {}", runtime.block_on(snapshot(&app)).unwrap());
+            continue;
+        }
         if account == "count" {
             println!(
                 "RESULT {}",
@@ -225,6 +234,30 @@ async fn exercise_failover() {
         .await
         .unwrap()
         .unwrap();
+    let lease = first
+        .get_datetime("until")
+        .unwrap()
+        .try_to_rfc3339_string()
+        .unwrap();
+    for peer in &mut peers {
+        peer.send("snapshot");
+        assert_eq!(
+            peer.result(),
+            json!({
+                "state":"available", "leaseUntil":lease,
+                "load":{"queuedAccounts":0, "blockedAccounts":0, "busyWorkers":0,
+                    "totalWorkers":4, "pendingAccounts":0, "accountLimit":64, "uncertainAccounts":0}
+            })
+        );
+    }
+    assert_eq!(
+        directory
+            .find_one(doc! {"_id":OWNER})
+            .await
+            .unwrap()
+            .as_ref(),
+        Some(&first)
+    );
     // Even with the public network address and actor reference, a different
     // deployment's swarm key must not give that process an assignment.
     let foreign_db = client.database(&format!("{dbname}_other"));
@@ -271,6 +304,11 @@ async fn exercise_failover() {
     }
     let mut crashed = peers.remove(host);
     crashed.crash();
+    peers[0].send("snapshot");
+    assert_eq!(
+        peers[0].result(),
+        json!({"state":"unreachable", "leaseUntil":lease, "load":null})
+    );
     peers[0].send("one-reader");
     assert_eq!(peers[0].result()["status"], 503);
     let until = first.get_datetime("until").unwrap().timestamp_millis();
@@ -278,6 +316,19 @@ async fn exercise_failover() {
         .saturating_sub(DateTime::now().timestamp_millis())
         .max(0) as u64;
     tokio::time::sleep(Duration::from_millis(remaining + 100)).await;
+    peers[0].send("snapshot");
+    assert_eq!(
+        peers[0].result(),
+        json!({"state":"expired", "leaseUntil":lease, "load":null})
+    );
+    assert_eq!(
+        directory
+            .find_one(doc! {"_id":OWNER})
+            .await
+            .unwrap()
+            .as_ref(),
+        Some(&first)
+    );
     for peer in &mut peers {
         peer.send("one-reader");
     }
@@ -290,7 +341,11 @@ async fn exercise_failover() {
         .unwrap()
         .unwrap();
     assert_ne!(successor.get_str("incarnation").unwrap(), id);
-    let mut restart = Peer::start(&dbname);
+    let mut restart = Peer::start_with(
+        &dbname,
+        "paper_dispatch::tests::three_entries_recover_the_same_assignment_after_owner_exit",
+        &[("L4H_COLD_OBSERVER", "1")],
+    );
     restart.send("other-reader");
     let spare = restart.result();
     assert!(spare["assignmentId"].is_string());
@@ -344,6 +399,12 @@ async fn another_account_commits_while_one_write_is_held() {
     let cfg =
         json!({"name":"Dispatch","permissionNamespace":"fixture","layout":"focus","theme":"nyx"});
     let app = Application::new(cfg, &env).await.unwrap();
+    assert_eq!(
+        snapshot(&app).await.unwrap(),
+        json!({"state":"unassigned", "leaseUntil":null, "load":null})
+    );
+    assert!(app.paper_dispatch.node.get().is_none());
+    assert_eq!(directory(&app).count_documents(doc! {}).await.unwrap(), 0);
     let rounds = app.store.db.collection::<Document>("papers");
     for n in 0..2 {
         rounds.insert_one(doc!{"_id":ObjectId::new(),"title":"Test round","owner":format!("writer{n}"),
@@ -385,6 +446,11 @@ async fn another_account_commits_while_one_write_is_held() {
         0
     );
     assert!(!slow.is_finished());
+    assert_eq!(
+        snapshot(&app).await.unwrap()["load"],
+        json!({"queuedAccounts":0, "blockedAccounts":0, "busyWorkers":1,
+            "totalWorkers":4, "pendingAccounts":1, "accountLimit":64, "uncertainAccounts":0})
+    );
     gate.release.notify_one();
     let done = slow.await.unwrap();
     assert!(done["assignmentId"].is_string());
@@ -404,6 +470,10 @@ async fn another_account_commits_while_one_write_is_held() {
         claim(&app, "lost").await.unwrap_err().0,
         StatusCode::SERVICE_UNAVAILABLE
     );
+    let uncertain = snapshot(&app).await.unwrap();
+    assert_eq!(uncertain["load"]["uncertainAccounts"], 1);
+    assert_eq!(uncertain["load"]["pendingAccounts"], 1);
+    assert_eq!(uncertain["load"]["busyWorkers"], 0);
     let row = rounds
         .find_one(doc! {"tickets.account":"lost"})
         .await
@@ -419,6 +489,7 @@ async fn another_account_commits_while_one_write_is_held() {
         .get_str("id")
         .unwrap();
     assert_eq!(claim(&app, "lost").await.unwrap()["assignmentId"], original);
+    assert_eq!(snapshot(&app).await.unwrap()["load"]["pendingAccounts"], 0);
     assert_eq!(
         rounds
             .count_documents(doc! {"tickets.account":"lost"})

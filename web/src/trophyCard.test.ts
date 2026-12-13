@@ -370,6 +370,17 @@ test('work citation, README excerpt and X caption carry the edges and the perman
   assert.equal(buildTrophyFilename(subject), 'lean4human-work-arxiv-2401-01234.png')
 })
 
+test('a protocol specification credits the original work on the share card and citation', () => {
+  const subject = buildPaperWorkTrophySubject({
+    ...workInput, locale: 'en', title: 'RFC 9000', workId: 'rfc.9000', identityConfirmed: true,
+    sourceUrl: 'https://www.rfc-editor.org/rfc/rfc9000', canonicalPath: '/en/papers/works/rfc.9000',
+  })!
+  const citation = buildCitationText(subject)
+  assert.match(citation, /Cartographer alias abc12345…90ef/)
+  assert.match(citation, /Cite the original work/)
+  assert.doesNotMatch(citation, /\bpaper\b/i)
+})
+
 test('site links keep the selected HTTP origin and fall back to the canonical site', () => {
   assert.equal(canonicalSiteUrl('/zh/problems/' + problemId), 'https://lean4human.org/zh/problems/' + problemId)
   assert.equal(canonicalSiteUrl('en/contributors/1593871', 'http://localhost:5173/'), 'http://localhost:5173/en/contributors/1593871')

@@ -6,7 +6,9 @@ import type { Locale } from './locale'
 import { OriginByline, ProblemContext, ProblemTags, TagIcon } from './ProblemContext'
 import { messages } from './messages'
 import { VoteButton, VoteCount } from './ProblemVote'
-import { allProblems, catalogHref, problemHref, proofStatuses, readVerifiedExample, watchCatalogOverview } from './problems'
+import {
+  allProblems, catalogHref, problemHref, proofStatuses, readVerifiedExample, watchCatalogOverview,
+} from './problems'
 import type { CatalogOverviewState, ProblemSummary } from './problems'
 import { ProblemVoteError, watchHotProblems, voteForProblem } from './hotProblems'
 import type { HotProblem } from './hotProblems'

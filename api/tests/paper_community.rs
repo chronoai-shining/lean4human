@@ -106,6 +106,60 @@ async fn browser_and_agent_observations_share_accounts_across_replicas() {
     expect(&app, M::POST, PAPERS, &agent("failed"), json!({}), 422).await;
     let active = expect(&replica, M::GET, sample_path, &admin, Value::Null, 200).await;
     assert_eq!(active["activeAccounts"], 2);
+    assert_eq!(crate::presence::review_agents(&app).await.unwrap().0, 0);
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
+async fn review_agent_activity_tracks_only_successful_requests_across_replicas() {
+    let mut env = mongo_settings();
+    crate::test_http::public_stats::enable_redis(&mut env);
+    let (app, _server) = fixture_on(env.clone()).await;
+    let (replica, _peer) = fixture_on(env).await;
+    let count = || async { crate::presence::review_agents(&replica).await.unwrap().0 };
+    expect(
+        &app,
+        M::POST,
+        CLAIM,
+        &browser(&app, "browser", None),
+        Value::Null,
+        403,
+    )
+    .await;
+    assert_eq!(count().await, 0);
+    assert!(claim(&app, "waiting").await["paper"].is_null());
+    assert_eq!(count().await, 1);
+    create(&app, "author", 'a').await;
+    let task = claim(&app, "reader").await;
+    assert_eq!(count().await, 2);
+    let report = ballot(&task);
+    expect(&app, M::POST, CAST, &agent("other"), report.clone(), 409).await;
+    assert_eq!(count().await, 2);
+
+    // The existing ticket survives a loss of all observations. Replaying its
+    // accepted report is also an authenticated request, counted once per account.
+    let redis = replica.public_stats.redis().unwrap();
+    redis.clear_review_presence().await;
+    assert_eq!(count().await, 0);
+    for target in [&replica, &app] {
+        let result = expect(target, M::POST, CAST, &agent("reader"), report.clone(), 200).await;
+        assert_eq!(result["recorded"], true);
+        assert_eq!(count().await, 1);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn review_agent_activity_failure_preserves_assignment_and_report() {
+    let mut env = mongo_settings();
+    env.insert("REDIS_URL".into(), "redis://127.0.0.1:0".into());
+    let (app, _server) = fixture_on(env).await;
+    create(&app, "author", 'a').await;
+    let task = claim(&app, "reader").await;
+    assert!(task["assignmentId"].is_string());
+    let result = expect(&app, M::POST, CAST, &agent("reader"), ballot(&task), 200).await;
+    assert_eq!(result["recorded"], true);
+    assert!(crate::presence::review_agents(&app).await.is_none());
 }
 
 fn inventory(digit: char) -> Value {
@@ -562,6 +616,46 @@ async fn active_last_seat_and_legacy_ticket_retain_one_final_decision() {
         assert_eq!(row.get_array("votes").unwrap().len(), 3);
         assert_eq!(row.get_i32("approvals").unwrap(), 3);
     }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn round_progress_rechecks_access_without_exposing_review_tasks() {
+    let (app, _server) = fixture().await;
+    let paper = create(&app, "owner", 'a').await;
+    let path = format!("{PAPERS}/{}", paper["id"].as_str().unwrap());
+    let progress = format!("{path}?progress=true");
+    let public = HeaderMap::new();
+    let before = expect(&app, M::GET, &progress, &public, Value::Null, 200).await;
+    let task = claim(&app, "alice").await;
+    let claimed = expect(&app, M::GET, &progress, &public, Value::Null, 200).await;
+    assert_eq!(claimed, before);
+    assert_eq!(claimed["history"]["review"]["supports"], 0);
+    expect(&app, M::POST, CAST, &agent("alice"), ballot(&task), 200).await;
+    let detail = expect(&app, M::GET, &path, &public, Value::Null, 200).await;
+    let after = expect(&app, M::GET, &progress, &public, Value::Null, 200).await;
+    assert_eq!(after["history"]["review"]["supports"], 1);
+    assert_eq!(
+        after,
+        json!({
+            "status":"pending","history":detail["history"],"isOwner":false,
+            "receiptCount":detail["planResults"].as_array().map(Vec::len)
+        })
+    );
+    let owner = browser(&app, "owner", None);
+    expect(
+        &app,
+        M::POST,
+        &format!("{path}/withdraw"),
+        &owner,
+        Value::Null,
+        200,
+    )
+    .await;
+    expect(&app, M::GET, &progress, &public, Value::Null, 404).await;
+    let own = expect(&app, M::GET, &progress, &owner, Value::Null, 200).await;
+    assert_eq!(own["status"], "withdrawn");
+    assert_eq!(own["isOwner"], true);
 }
 
 #[tokio::test]

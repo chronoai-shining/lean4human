@@ -19,22 +19,22 @@
 .home-eyebrow { display: flex; align-items: center; gap: 10px; }
 .home-eyebrow::before { content: ''; flex: none; width: 22px; border-top: 1px solid var(--accent); }
 .home-introduction h1 {
-  --headline-size: clamp(2.125rem, 1.35rem + 3.1vw, 3.75rem);
-  max-width: 17ch;
   margin-top: 16px;
-  font: 650 var(--headline-size)/1.04 var(--heading-font);
-  letter-spacing: var(--display-tracking);
+  font: 650 2.625rem/1.08 var(--heading-font);
+  letter-spacing: 0;
   text-wrap: balance;
 }
-/* Cap the size so the 11-character clause after the comma fits the text column
-   (11 × 8.8cqi < 100cqi) instead of stranding its last character on a new line. */
 :lang(zh) .home-introduction h1 {
-  max-width: 15em;
-  font-size: min(var(--headline-size), 8.8cqi);
+  font-size: 2.5rem;
   line-height: 1.18;
   font-weight: 700;
-  word-break: keep-all;
-  overflow-wrap: anywhere;
+}
+@container (max-width: 32rem) {
+  .home-introduction h1 { font-size: 2.125rem; }
+  :lang(zh) .home-introduction h1 { font-size: 2rem; }
+}
+@container (max-width: 22rem) {
+  :lang(zh) .home-introduction h1 { font-size: 1.875rem; }
 }
 .home-summary {
   max-width: 58ch;
@@ -44,8 +44,8 @@
   line-height: 1.6;
 }
 :lang(zh) .home-summary { line-height: 1.8; }
-.home-actions { display: flex; flex-wrap: wrap; gap: 10px 12px; margin-top: 26px; }
-.home-actions :is(.primary-button, .secondary-button) { min-height: 42px; padding: 9px 16px; font-size: .9375rem; }
+.home-actions { display: flex; flex-wrap: wrap; gap: 10px 12px; margin-top: 18px; }
+.home-actions :is(.primary-button, .secondary-button) { min-height: 44px; padding: 9px 16px; font-size: .9375rem; }
 .home-actions svg { flex: none; }
 /* Two classes: styles.css loads after this file and would win a one-class tie. */
 .home-actions .home-story { border-color: var(--gold-border); }
@@ -280,12 +280,15 @@
      (styles.css) fades out on its own, so the ledger follows it directly. */
   .home-hero { align-items: flex-start; min-height: 0; padding-bottom: 0; }
   .home-introduction { width: 100%; }
+  :lang(en) .home-introduction h1 { font-size: 1.875rem; }
+  :lang(en) .home-actions { gap: 8px; }
+  :lang(en) .home-actions a { font-size: .875rem; padding-inline: 6px; gap: 6px; }
   .home-ledger-time { flex-direction: column; align-items: flex-start; }
   .home-ledger-time > span + span::before { content: none; }
   .home-ledger-stats a { align-content: start; min-height: 0; padding-block: 12px 14px; }
   .home-stat-value { gap: 6px; }
   .home-stat-label { font-size: .75rem; }
-  .home-actions :is(.primary-button, .secondary-button) { flex: 1 1 auto; }
+  .home-actions :is(.primary-button, .secondary-button) { flex: 1 1 auto; padding-inline: 9px; }
   .home-problem { gap: 6px; }
   .home-vote { flex-direction: column; align-items: end; }
   .home-examples { padding-inline: 14px; }

@@ -691,13 +691,13 @@ async fn paper_execution_drives_a_verified_inventory_into_the_public_catalogue()
     }
     assert_eq!(deliver(&a, &checked, secret).await, 202);
     a.problem_provisioner
-        .verify_pending_publishers()
+        .verify_pending_publishers(&a)
         .await
         .unwrap();
     github.lock().await.target.publish_elaboration();
     assert_eq!(deliver(&a, &event, secret).await, 202);
     a.problem_provisioner
-        .verify_pending_publishers()
+        .verify_pending_publishers(&a)
         .await
         .unwrap();
     run_due(&a).await.unwrap();

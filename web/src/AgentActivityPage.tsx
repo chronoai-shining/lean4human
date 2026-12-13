@@ -76,7 +76,13 @@ function Round({ row, subject, locale, copy, paperCopy }: { row: ActivityRound; 
     </div>
     {row.submission && <p>{copy['activitySubmit-' + row.submission.attribution]}</p>}
     {credit}
-    {row.assignment && <p>{copy.activityAssigned} {row.assignment.at && <EventTime label={copy.activityAssignedAt} value={row.assignment.at} locale={locale} />} · <EventTime label={copy.activityExpires} value={row.assignment.expiresAt} locale={locale} /></p>}
+    {row.assignment && <p>
+      {row.assignment.claimed ? copy.activityAssigned : paperCopy.assignmentInvites}{' '}
+      {row.assignment.at && <EventTime label={copy.activityAssignedAt} value={row.assignment.at} locale={locale} />}{' '}
+      <EventTime label={copy.activityExpires} value={row.assignment.expiresAt} locale={locale} />{' '}
+      {!row.assignment.claimed ? paperCopy.assignmentInviteRule
+        : row.assignment.timeoutPenalty ? paperCopy.assignmentDebitRule : paperCopy.assignmentLegacyRule}
+    </p>}
     {review && <div>
       <p>{review.materialOnly ? copy.activityMaterialOnly : review.approved === null ? copy.activityReviewUnknown : review.approved ? copy.activitySupported : copy.activityObjected}
         {review.at && <> · <EventTime label={copy.activityReviewedAt} value={review.at} locale={locale} /></>}</p>

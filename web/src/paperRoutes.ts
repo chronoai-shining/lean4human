@@ -8,10 +8,11 @@ export const workProblemStatuses = ['unproved', 'proved', 'disproved', 'unknown'
 export type PaperDirectoryRoute =
   | { view: 'works'; q?: string; cursor?: string }
   | { view: 'rounds'; status?: typeof roundStatuses[number]; before?: string }
-  | { view: 'work'; workId: string; status?: typeof workProblemStatuses[number]; problemCursor?: string; roundCursor?: string }
+  | { view: 'work'; workId: string; status?: typeof workProblemStatuses[number]; problemCursor?: string; roundCursor?: string; q?: string; cursor?: string }
 
 export type PaperRoute = {
   directory?: PaperDirectoryRoute
+  from?: PaperDirectoryRoute
   mine?: boolean
   id?: string
   commentId?: string
@@ -29,7 +30,7 @@ function directoryPath(route: PaperDirectoryRoute): string {
   return path + (query ? '?' + query : '')
 }
 
-export function paperPath({ directory, mine, id, commentId, disposition }: PaperRoute): string {
+export function paperPath({ directory, mine, id, commentId, disposition, from }: PaperRoute): string {
   if (directory) return directoryPath(directory)
   const parts = ['papers']
   if (mine) parts.push('mine')
@@ -38,14 +39,19 @@ export function paperPath({ directory, mine, id, commentId, disposition }: Paper
     if (commentId) parts.push('comments', encodeURIComponent(commentId))
     if (disposition) parts.push('disposition', disposition)
   }
-  return '/' + parts.join('/')
+  const source = from && !mine && id ? '?from=' + encodeURIComponent(directoryPath(from)) : ''
+  return '/' + parts.join('/') + source
 }
 
 export const paperHref = (locale: Locale, route: PaperRoute) => '/' + locale + paperPath(route)
 export const contributionTermsHref = (locale: Locale) => paperHref(locale, {}) + '#contribution-terms'
 
-export function parsePaperRoute(path: string, search: string): PaperRoute | null {
-  const params = new URLSearchParams(search)
+export function paperReturnHref(locale: Locale, route: PaperRoute) {
+  if (route.id && route.from && !route.mine) return paperHref(locale, { directory: route.from }) + '#paper-title-' + route.id
+  return paperHref(locale, { mine: route.mine })
+}
+
+function parseDirectory(path: string, params: URLSearchParams): PaperRoute | null {
   if (path === 'papers/rounds') {
     const status = roundStatuses.find(value => value === params.get('status'))
     if (params.has('status') && !status) return null
@@ -56,8 +62,15 @@ export function parsePaperRoute(path: string, search: string): PaperRoute | null
     const status = workProblemStatuses.find(value => value === params.get('status'))
     if (params.has('status') && !status) return null
     return { directory: { view: 'work', workId: work[1], status,
-      problemCursor: params.get('problemCursor') || undefined, roundCursor: params.get('roundCursor') || undefined } }
+      problemCursor: params.get('problemCursor') || undefined, roundCursor: params.get('roundCursor') || undefined,
+      q: params.get('q')?.trim() || undefined, cursor: params.get('cursor') || undefined } }
   }
+  return null
+}
+
+export function parsePaperRoute(path: string, search: string): PaperRoute | null {
+  const params = new URLSearchParams(search)
+  if (path === 'papers/rounds' || path.startsWith('papers/works/')) return parseDirectory(path, params)
   if (path === 'papers' && !params.has('id') && !params.has('view') && (params.has('q') || params.has('cursor'))) {
     return { directory: { view: 'works', q: params.get('q')?.trim() || undefined, cursor: params.get('cursor') || undefined } }
   }
@@ -76,5 +89,7 @@ export function parsePaperRoute(path: string, search: string): PaperRoute | null
   // The API publishes ObjectIds for rounds and URL-safe base64 digests for corrections.
   if (!/^[\da-f]{24}$/i.test(id) || (commentId && !/^[A-Za-z0-9_-]+$/.test(commentId))) return null
   const requested = match[4] || query.get('disposition')
-  return { mine, id: id.toLowerCase(), commentId, disposition: dispositions.find(kind => kind === requested) }
+  const [source, filters] = params.get('from')?.split('?', 2) ?? []
+  const from = !mine && source?.startsWith('/') ? parseDirectory(source.slice(1), new URLSearchParams(filters))?.directory : undefined
+  return { mine, id: id.toLowerCase(), commentId, disposition: dispositions.find(kind => kind === requested), ...(from && { from }) }
 }

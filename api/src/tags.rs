@@ -13,6 +13,8 @@ pub(crate) struct Tag {
 }
 
 pub(crate) const PROVED_IN_SOURCE: &str = "proved-in-source";
+pub(crate) const CONJECTURE: &str = "conjecture";
+pub(crate) const OPEN_QUESTION: &str = "open-question";
 
 // verus-boundary 6b090870380e512cbcc04f2eb8b440b9d8b9f750a46688376f274ae2a5201a8b Deserializes the published schema's five source-form wire values with Serde.
 pub(crate) fn source_form_from_key(key: &str) -> Option<crate::catalog_policy::portal::SourceForm> {

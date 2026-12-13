@@ -11,7 +11,15 @@ fn timestamp(value: DateTime) -> Result<String> {
     value.try_to_rfc3339_string().map_err(|_| DATA)
 }
 
-// verus-boundary b51322858dc3e116db6e1a322f69f32c51a3d556e079a406af10b862e1451582 Builds account JSON from scoped MongoDB rows and applies activity_context before rendering private review and assignment fields.
+// verus-boundary 7db43e40872964db6c4c37638f95bf1b22e8da21f2db6e6b76bbc4b0c1fdc68d Decodes the two optional BSON ticket markers for the verified ticket_terms decision.
+fn ticket_terms(ticket: &Document) -> (bool, u8) {
+    publication_policy::assignment::ticket_terms(
+        ticket.get_bool("claimed").ok(),
+        ticket.get_i32("timeoutPenalty").ok(),
+    )
+}
+
+// verus-boundary 277d76bfcc0b2dc6540c6007243e662eeae7389bc6892fc3d5509e99a321ad90 Builds account JSON from scoped MongoDB rows and applies activity_context before rendering private review and assignment fields.
 fn entry(row: &Document, account: &str) -> Result<Value> {
     let owner = row.get_bool("isOwner").map_err(|_| DATA)?;
     let readable = round_readable(row, owner)?;
@@ -65,9 +73,18 @@ fn entry(row: &Document, account: &str) -> Result<Value> {
             Ok::<_, ApiError>(review)
         })
         .transpose()?;
-    let assignment = row.get_document("ticket").ok().map(|t| {
-        Ok::<_, ApiError>(json!({"at":t.get_datetime("issuedAt").ok().copied().map(timestamp).transpose()?,"expiresAt":timestamp(*t.get_datetime("expiresAt").map_err(|_| DATA)?)?}))
-    }).transpose()?;
+    let assignment = row
+        .get_document("ticket")
+        .ok()
+        .map(|t| {
+            let (claimed, penalty) = ticket_terms(t);
+            Ok::<_, ApiError>(json!({
+                "at":t.get_datetime("issuedAt").ok().copied().map(timestamp).transpose()?,
+                "expiresAt":timestamp(*t.get_datetime("expiresAt").map_err(|_| DATA)?)?,
+                "claimed":claimed, "timeoutPenalty":penalty,
+            }))
+        })
+        .transpose()?;
     let receipts = row
         .get_array("receipts")
         .map_err(|_| DATA)?
@@ -118,6 +135,7 @@ fn has_activity_context(row: &Document, readable: bool) -> bool {
 
 struct ActivityProjection {
     filter: Document,
+    live_tickets: Document,
     owner: Document,
     vote: Document,
     ticket: Document,
@@ -127,14 +145,16 @@ struct ActivityProjection {
     my_findings: Document,
 }
 
-// verus-boundary 6ee4d2a9a05699cffa9b6ba0108dccdd8859c5aa7a4c4e2821e283aa35f4dc80 Builds MongoDB query and projection expressions scoped to the current account and timestamp.
+// verus-boundary 1094f1c029b66f25fd6eb022c6fcdbb76f8d2a7393b34e058773f4b5a80a4b05 Builds MongoDB query and projection expressions scoped to the current account and timestamp.
 fn activity_projection(key: &str, now: DateTime) -> ActivityProjection {
     let facts = community::round_credits(key, now);
     let mut matches = facts.matches;
+    let live_tickets = doc! {"status":{"$in":community::REVIEWABLE.to_vec()},
+    "tickets":{"$elemMatch":{"account":key,"expiresAt":{"$gt":now}}}};
     matches.extend([
         doc! {"owner":key},
         doc! {"votes.account":key},
-        doc! {"status":{"$in":community::REVIEWABLE.to_vec()},"tickets":{"$elemMatch":{"account":key,"expiresAt":{"$gt":now}}}},
+        live_tickets.clone(),
     ]);
     let owner = doc! {"$eq":["$owner",key]};
     let vote =
@@ -146,6 +166,7 @@ fn activity_projection(key: &str, now: DateTime) -> ActivityProjection {
         doc! {"$and":[&facts.earned, {"$in":[key,{"$ifNull":["$commentAuthors",[]]}]}]};
     ActivityProjection {
         filter: doc! {"$or":matches},
+        live_tickets,
         owner,
         vote,
         ticket,
@@ -324,7 +345,7 @@ fn first_transition(row: &Document, states: &[&str]) -> Option<DateTime> {
         .min()
 }
 
-// verus-boundary 583f14d56a45c4873986c02e5f7c08d06733288e191c13db251a548b830b7ca1 Reads account-scoped MongoDB projections, applies activity_context, review_honors and earliest_receipt, then encodes the honors and governance response.
+// verus-boundary f8e0f02ca9eb60e7386a024a122bf5960646cadeb9438e6e74507cb440c5f4d0 Reads account-scoped MongoDB projections, applies activity_context, ticket_terms, review_honors and earliest_receipt, then encodes the honors and governance response.
 pub(crate) async fn honors(
     a: &App,
     issuer: &str,
@@ -346,7 +367,7 @@ pub(crate) async fn honors(
         doc! {"$project": {
             "status": 1, "title":1, "edgeCounts":1, "decisionSlot": 1,
             "milestones.status": 1, "milestones.at": 1, "milestones.from": 1,
-            "isOwner": 1, "vote.approved": 1, "vote.recordedAt": 1, "ticket.expiresAt": 1,
+            "isOwner": 1, "vote.approved": 1, "vote.recordedAt": 1, "ticket.expiresAt": 1, "ticket.claimed":1,
             "reviewProtocol":1, "myFindings.status":1, "myFindings.locator":1, "vote.materialOnly":1,
             "earnedCredit": 1, "creditedCorrection": 1, "missedAssignments": 1,
         }},
@@ -463,7 +484,11 @@ pub(crate) async fn honors(
                 );
             }
         }
-        if let Ok(ticket) = row.get_document("ticket") {
+        if let Some(ticket) = row
+            .get_document("ticket")
+            .ok()
+            .filter(|t| ticket_terms(t).0)
+        {
             active_assignments += 1;
             let expires = *ticket.get_datetime("expiresAt").map_err(|_| DATA)?;
             next_expires = Some(next_expires.map_or(expires, |old| old.min(expires)));
@@ -520,12 +545,90 @@ pub(crate) async fn honors(
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AssignmentQuery {
+    watch: Option<String>,
+}
+
+#[utoipa::path(get,path="/api/v1/account/paper-assignments",operation_id="readMyPaperAssignments",
+    params(("watch"=Option<String>,Query,description="Previously displayed round ID. Returns only the caller's report and timeout counters, even after the ticket disappears.")),
+    security(("BrowserSession"=[])),
+    responses((status=200,description="Subject, observedAt and all current personal tasks in deadline order, including legacy invitations. claimed and timeoutPenalty describe separate ticket terms. missedAssignments is the cumulative personal debit count for this round, including outstanding overdue tickets."),
+        (status=400,description="Invalid round ID"),(status=401,description="Login required"),(status=409,description="Browser account changed")))]
+// verus-boundary e5ec0d7d954a1f3266a62052ba23b08c413f1dd7e592953745d676896050fd66 Authenticates the browser, reads live MongoDB tickets and own round receipts using one clock, and serializes ticket_terms.
+pub(super) async fn assignments(
+    State(a): State<App>,
+    h: HeaderMap,
+    Query(q): Query<AssignmentQuery>,
+) -> Result<Json<Value>> {
+    let (_, session) = auth::verified_browser_session(&a, &h)?;
+    let key = account_key(&session.issuer, &session.subject);
+    let now = DateTime::now();
+    let projection = activity_projection(&key, now);
+    let watch = q
+        .watch
+        .as_deref()
+        .map(ObjectId::parse_str)
+        .transpose()
+        .map_err(|_| BAD)?;
+    let mut filters = vec![projection.live_tickets];
+    if let Some(oid) = watch {
+        filters.push(doc! {"_id":oid});
+    }
+    // The watched round can have become private. Make an unrelated round
+    // indistinguishable from a missing one and project only the caller's facts.
+    let mut outcome = watch.map(|oid| {
+        json!({
+            "roundId":oid.to_hex(),"reviewed":false,"materialOnly":false,"missedAssignments":0
+        })
+    });
+    let mut rows = collection(&a)
+        .await?
+        .aggregate([
+            doc! {"$match":{"$or":filters}},
+            doc! {"$project":{"title":1,"status":1,"ticket":projection.ticket,
+            "vote":projection.vote,"missedAssignments":projection.missed}},
+            doc! {"$project":{"title":1,"status":1,"missedAssignments":1,
+            "reviewed":{"$eq":[{"$type":"$vote"},"object"]},
+            "materialOnly":{"$ifNull":["$vote.materialOnly",false]},
+            "ticket.issuedAt":1,"ticket.expiresAt":1,"ticket.claimed":1,"ticket.timeoutPenalty":1}},
+            doc! {"$sort":{"ticket.expiresAt":1,"_id":1}},
+        ])
+        .max_time(std::time::Duration::from_secs(3))
+        .await?;
+    let mut tasks = Vec::new();
+    while let Some(row) = rows.try_next().await? {
+        let oid = row.get_object_id("_id").map_err(|_| DATA)?;
+        let missed = row.get_i64("missedAssignments").map_err(|_| DATA)?;
+        if Some(oid) == watch {
+            outcome = Some(json!({"roundId":oid.to_hex(),
+                "reviewed":row.get_bool("reviewed").map_err(|_| DATA)?,
+                "materialOnly":row.get_bool("materialOnly").map_err(|_| DATA)?,
+                "missedAssignments":missed}));
+        }
+        if let Ok(ticket) = row.get_document("ticket") {
+            let (claimed, penalty) = ticket_terms(ticket);
+            tasks.push(json!({
+                "roundId":oid.to_hex(),"title":text_field(&row,"title")?,"status":text_field(&row,"status")?,
+                "issuedAt":ticket.get_datetime("issuedAt").ok().copied().map(timestamp).transpose()?,
+                "expiresAt":timestamp(*ticket.get_datetime("expiresAt").map_err(|_| DATA)?)?,
+                "claimed":claimed,"timeoutPenalty":penalty,"missedAssignments":missed,
+            }));
+        }
+    }
+    Ok(Json(
+        json!({"subject":session.subject,"observedAt":timestamp(now)?,
+        "tasks":tasks,"watch":outcome}),
+    ))
+}
+
 #[utoipa::path(get,path="/api/v1/account/agent-activity",operation_id="readMyAgentActivity",
     params(("before"=Option<String>,Query,description="Exclusive paper round cursor from the previous page")),
     security(("BrowserSession"=[]),("NyxIDProxy"=[])),
     responses((status=200,description="Own paper submissions, unexpired assignments, personal review outcomes, and submission delivery receipts, newest round first"),
         (status=400,description="Invalid cursor"),(status=401,description="Login required")))]
-// verus-boundary 55448bfcf8b841bea2e4d3195a9b65a8a5c0b3fe6c5dafe839b3af5a5703d96c Authenticates the account, executes MongoDB cursor pagination with its activity projection and serializes its entries.
+// verus-boundary b6a979bbf40cad92dccfcc9102a42a106bc2bd932514b66893d88d26099bb44a Authenticates the account, executes MongoDB cursor pagination with its activity projection and serializes its entries.
 pub(super) async fn read(
     State(a): State<App>,
     h: HeaderMap,
@@ -542,6 +645,7 @@ pub(super) async fn read(
         credited_correction,
         missed,
         my_findings,
+        ..
     } = activity_projection(&key, DateTime::now());
     if let Some(before) = q.before {
         let cursor = ObjectId::parse_str(before)
@@ -558,6 +662,7 @@ pub(super) async fn read(
             "milestones.status":1,"milestones.from":1,"reviewProtocol":1,"myFindings":my_findings}},
         doc! {"$project":{"title":1,"status":1,"decisionSlot":1,"pointCount":1,"isOwner":1,"submissionChannel":1,
             "earnedCredit":1,"creditedCorrection":1,"missedAssignments":1,"ticket.expiresAt":1,"ticket.issuedAt":1,
+            "ticket.claimed":1,"ticket.timeoutPenalty":1,
             "vote.recordedAt":1,"vote.approved":1,"vote.report.coverage":1,"vote.report.objectionResponse":1,
             "milestones.status":1,"milestones.from":1,"vote.materialOnly":1,"reviewProtocol":1,"myFindings":1,
             "receipts.locator":1,"receipts.problemId":1,"receipts.publicationStage":1}}

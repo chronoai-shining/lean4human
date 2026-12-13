@@ -20,7 +20,7 @@ mod policy;
 mod pull_work;
 pub(crate) use acceptance::recover_accepted_solutions;
 pub(crate) use policy::{evidence_id, pinned_registry, Checker, EvidenceId};
-pub(crate) use policy::{source_review_head, SourceReviewHead};
+pub(crate) use policy::{retry_problem_input, source_review_head, SourceReviewHead};
 mod receipt;
 
 const MAX_WORKFLOW_BODY: usize = 25 * 1024 * 1024;
@@ -599,7 +599,7 @@ fn verify_signature(key: &hmac::Key, headers: &HeaderMap, body: &[u8]) -> Result
     hmac::verify(key, body, &signature).map_err(|_| BAD_SIGNATURE)
 }
 
-// verus-boundary 2f32851914f0bfe62d6769c537464a84eb40fcd70a8ebea2d3c550b7b50c8a28 Verifies the GitHub HMAC, supplies decoded workflow fields to source_review_wakeup and dispatches to the repository's existing inbox.
+// verus-boundary 73324300235df7b884c91d48b811881ddb213f6def98abc0ba9c6022bcd5efbb Verifies the GitHub HMAC and passes workflow observations to source_review_wakeup and problem_input_wakeup before durable intake.
 async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Result<StatusCode> {
     let received = std::time::Instant::now();
     if body.len() > MAX_WORKFLOW_BODY {
@@ -679,16 +679,31 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
         return Ok(StatusCode::NO_CONTENT);
     }
 
-    if review_branch.is_some() || run.path.as_deref() == Some(provisioning::PUBLISH_WORKFLOW) {
+    let problem_input = run.path.as_deref() == Some(provisioning::PROBLEM_INPUT_WORKFLOW);
+    if problem_input
+        || review_branch.is_some()
+        || run.path.as_deref() == Some(provisioning::PUBLISH_WORKFLOW)
+    {
         let Some(head) = run.head_sha.as_deref().filter(|head| sha(head)) else {
             return Ok(StatusCode::NO_CONTENT);
         };
         let trigger = run.event.as_deref().unwrap_or("");
-        if !repository_signature
-            || run.head_repository.as_ref().map(|repo| repo.0.id) != Some(repository_id)
+        let same_repo = run.head_repository.as_ref().map(|repo| repo.0.id) == Some(repository_id);
+        let main = run.head_branch.as_deref() == Some("main");
+        if problem_input {
+            if !policy::problem_input_wakeup(
+                successful,
+                repository_signature,
+                same_repo,
+                main,
+                trigger == "push",
+            ) {
+                return Ok(StatusCode::NO_CONTENT);
+            }
+        } else if !repository_signature
+            || !same_repo
             || (review_branch.is_none()
-                && (run.head_branch.as_deref() != Some("main")
-                    || !matches!(trigger, "workflow_run" | "workflow_dispatch")))
+                && (!main || !matches!(trigger, "workflow_run" | "workflow_dispatch")))
         {
             return Ok(StatusCode::NO_CONTENT);
         }

@@ -1,0 +1,24 @@
+.assignment-heading, .assignment-foot {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem;
+}
+.assignment-heading h2, .assignment-tasks h4 { margin: 0; }
+.assignment-heading button, .assignment-clock span { display: inline-flex; align-items: center; gap: .5rem; }
+.assignment-tasks { list-style: none; margin: .8rem 0; padding: 0; border-top: 1px solid var(--gold-border); }
+.assignment-tasks li {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(16rem, 34%);
+  gap: .65rem 1.5rem; padding-block: 1rem; border-bottom: 1px solid var(--line);
+}
+.assignment-tasks h4 { padding-block: .3rem; font: 500 1.15rem/1.4 Georgia, 'Songti SC', 'Noto Serif CJK SC', serif; }
+.assignment-tasks h4 a { display: inline-flex; gap: .25rem; color: var(--fg); text-underline-offset: .2em; }
+.assignment-tasks h4 svg { flex: none; margin-block-start: .3rem; color: var(--text-accent); }
+.paper-assignments .paper-receipt { margin-block: .75rem; }
+.assignment-tasks li > p { grid-column: 1 / -1; }
+.assignment-tasks p, .assignment-foot { margin: 0; color: var(--muted); font-size: .875rem; }
+.assignment-clock { font-variant-numeric: tabular-nums; }
+.assignment-clock span { color: var(--text-accent); flex-wrap: wrap; }
+.assignment-clock strong { font-size: 1.45rem; }
+.assignment-clock span[role=status] { color: var(--fg); font-weight: 600; }
+.assignment-foot a { padding-block: .5rem; }
+@media (max-width: 44rem) {
+  .assignment-tasks li { grid-template-columns: minmax(0, 1fr); }
+}

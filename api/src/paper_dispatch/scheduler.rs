@@ -168,6 +168,30 @@ fn send(replies: Vec<ReplySender<Answer>>, value: Answer) {
 }
 
 #[remote_message]
+impl Message<ReadLoad> for AssignmentActor {
+    type Reply = std::result::Result<Load, Failure>;
+    // verus-boundary 634bd827407ca0ccc78bc25768e0a53d3d676e060d791351ecc1a471ae85630d Returns counts from the addressed Kameo mailbox without scheduling work or touching its lease.
+    async fn handle(
+        &mut self,
+        ReadLoad(incarnation): ReadLoad,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        if self.incarnation != incarnation {
+            return Err(Failure::Unavailable);
+        }
+        Ok(Load {
+            queued_accounts: self.queue.len(),
+            blocked_accounts: self.blocked.len(),
+            busy_workers: self.workers.len() - self.idle.len(),
+            total_workers: self.workers.len(),
+            pending_accounts: self.pending.len(),
+            account_limit: PENDING_LIMIT,
+            uncertain_accounts: self.expiry.len(),
+        })
+    }
+}
+
+#[remote_message]
 impl Message<Assign> for AssignmentActor {
     type Reply = DelegatedReply<Answer>;
     // verus-boundary 34b1c49988270d79ec9182e735a9030b6fd7d6fbf43cc779a26e0e445cd4e611 Applies queue_action to the current waiter and reservation facts, then queues, joins or rejects the Kameo request.

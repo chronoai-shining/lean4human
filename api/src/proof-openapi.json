@@ -18,7 +18,7 @@
     "get": {
       "operationId": "listProofSubjects",
       "summary": "Subject options snapshot",
-      "description": "Read up to 100 subject keys in key order from the ten-minute UTC taxonomy snapshot. Selected keys come first. Labels use the requested language, then English, then the original key.",
+      "description": "Read up to 100 subjects from the ten-minute UTC taxonomy snapshot. Selected keys come first, followed by descending counts of distinct ready problems and stable key order for ties. Labels use the requested language, then English, then the original key.",
       "parameters": [
         {"name": "locale", "in": "query", "description": "Registered display language. Defaults to English.", "required": false, "schema": {"type": "string"}},
         {"name": "subject", "in": "query", "description": "Include up to eight selected stable keys before filling the remaining options.", "required": false, "style": "form", "explode": true, "schema": {"type": "array", "items": {"type": "string"}}}
@@ -26,7 +26,7 @@
       "responses": {
         "200": {
           "description": "Available subject filters for published problems",
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Subjects" } } }
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SubjectOptions" } } }
         },
         "400": { "description": "Invalid catalog query" },
         "503": { "description": "The first successful snapshot is not yet available" }
@@ -37,9 +37,9 @@
     "get": {
       "operationId": "listProofTags",
       "summary": "Tag options snapshot",
-      "description": "Read up to 100 bilingual tag options from the ten-minute UTC taxonomy snapshot. Selected options come first. Include aliases that match editorial keys in the request and offer the original-source proof form before its first use.",
+      "description": "Read up to 100 bilingual tag options from the ten-minute UTC taxonomy snapshot. Selected options come first. Editorial tags include counts of distinct ready problems and rank by descending count, with capacity reserved across populated categories. Unused primary source forms can fill spare capacity. System tags omit the count. Aliases are included when they match editorial keys in the request.",
       "parameters": [
-        {"name": "locale", "in": "query", "description": "Registered display language used to order suggestions. Defaults to English.", "required": false, "schema": {"type": "string"}},
+        {"name": "locale", "in": "query", "description": "Registered display language used to break ties between otherwise equal options. Defaults to English.", "required": false, "schema": {"type": "string"}},
         {"name": "subject", "in": "query", "description": "Prioritize selected legacy stable keys in any category.", "required": false, "style": "form", "explode": true, "schema": {"type": "array", "items": {"type": "string"}}},
         {"name": "tag.status", "in": "query", "description": "Lean result keys: unproved, proved, disproved. Use all alone to select every status.", "required": false, "style": "form", "explode": true, "schema": {"type": "array", "items": {"type": "string"}}},
         {"name": "tag.background", "in": "query", "description": "Literature roles or unknown. Repeated keys in this category match any.", "required": false, "style": "form", "explode": true, "schema": {"type": "array", "items": {"type": "string"}}},

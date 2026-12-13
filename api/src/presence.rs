@@ -21,6 +21,22 @@ pub(crate) struct Sample {
     observed_at: String,
 }
 
+// verus-boundary 987269657610fee5789070ef6f505dc5b836ec5ba934f4dfce0c6e5ed9a6539e Reads the server-side count and sample clock, leaving the result unknown on a missing or unavailable transport.
+pub(crate) async fn review_agents(app: &App) -> Option<(u64, i64)> {
+    app.public_stats.redis()?.review_presence(None).await.ok()
+}
+
+// verus-boundary 87be7406a682beda482367a0067fb00673ddc85c14e2ce16b9cfc032800b1999 Records an authenticated claim or review receipt with a bounded Redis write that cannot replace the original response.
+pub(crate) async fn observe_review_agent(app: &App, account: &str) {
+    if let Some(redis) = app.public_stats.redis() {
+        let _ = tokio::time::timeout(
+            Duration::from_millis(100),
+            redis.review_presence(Some(account)),
+        )
+        .await;
+    }
+}
+
 // verus-boundary 318678726eab5e3ec6eb4f5cedd30cab6da9ac9df29cc4248f231536c644e07b Writes the authenticated receipt owner's expiring observation through the shared Redis client with a bounded deadline; telemetry cannot change the business response.
 pub(crate) async fn observe_submission(app: &App, owner: &str) {
     if let Some(redis) = app.public_stats.redis() {

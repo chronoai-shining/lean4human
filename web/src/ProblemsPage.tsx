@@ -22,7 +22,7 @@ import { DetailInscriptionPlaque, FirstAuthorLogin, InlineInscriptionBadge, Uncl
 import type { BrowserAccount } from './useBrowserAccount'
 import './problems.css'
 
-function useCatalogRequest<T>(load: (signal: AbortSignal) => Promise<T>) {
+export function useCatalogRequest<T>(load: (signal: AbortSignal) => Promise<T>) {
   const [result, setResult] = useState<{ data: T } | { error: unknown }>()
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {

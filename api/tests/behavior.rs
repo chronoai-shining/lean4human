@@ -428,6 +428,27 @@ async fn public_problem_openapi_lists_only_supported_statuses() {
         json!([{"BrowserSession": []}])
     );
     let list = &paths["/api/v1/problems"]["get"];
+    for (options, schema) in [("tags", "TagOptions"), ("subjects", "SubjectOptions")] {
+        let path = format!("/api/v1/problems/{options}");
+        assert_eq!(
+            paths[path]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+            format!("#/components/schemas/{schema}")
+        );
+    }
+    let schemas = &contract["components"]["schemas"];
+    let option = &schemas["TagOption"]["allOf"];
+    assert!(option[0]["properties"]["key"].is_object());
+    assert!(option[0].get("additionalProperties").is_none());
+    let fields = &option[1]["properties"];
+    assert_eq!(fields["problemCount"]["type"], "integer");
+    assert_eq!(fields["problemCount"]["minimum"], 0);
+    assert!(!option[1]["required"]
+        .as_array()
+        .is_some_and(|required| required.contains(&json!("problemCount"))));
+    assert_eq!(
+        schemas["SubjectOptions"]["allOf"][1]["properties"]["problemCounts"]["items"]["type"],
+        "integer"
+    );
     let parameters = list["parameters"].as_array().unwrap();
     let limit = parameters.iter().find(|p| p["name"] == "limit").unwrap();
     assert_eq!(limit["schema"]["minimum"], 1);
@@ -1092,6 +1113,26 @@ async fn session_purpose_authority_expiry_and_write_origin() {
 }
 
 #[tokio::test]
+async fn research_presence_rejects_filters_and_distinguishes_missing_redis_from_zero() {
+    let app = Application::new(defaults(), &Settings::new())
+        .await
+        .unwrap();
+    let headers = HeaderMap::new();
+    let path = "/api/v1/research/presence";
+    let unavailable = expect(&app, M::GET, path, &headers, Value::Null, 503).await;
+    assert_eq!(unavailable["error"], "research_presence_unavailable");
+    expect(
+        &app,
+        M::GET,
+        &format!("{path}?family=gpt"),
+        &headers,
+        Value::Null,
+        400,
+    )
+    .await;
+}
+
+#[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn research_live_pushes_public_candidates_and_recovers_current_state() {
     use crate::live::tests::frame;
@@ -1117,7 +1158,7 @@ async fn research_live_pushes_public_candidates_and_recovers_current_state() {
     let path = "/api/v1/research/live";
     let mut first = server.live(path).await;
     let mut second = server.live(path).await;
-    let mut expected = json!({"type":"research", "papers":[{"id":id.to_hex(), "status":"pending"}],
+    let mut expected = json!({"type":"research", "presenceVersion":1, "papers":[{"id":id.to_hex(), "status":"pending"}],
         "problems":[{"problemId":proof,"status":"unproved"}]});
     assert_eq!(frame(&mut first).await, expected);
     assert_eq!(frame(&mut second).await, expected);
@@ -1146,6 +1187,61 @@ async fn research_live_pushes_public_candidates_and_recovers_current_state() {
     papers.delete_one(doc! {"_id":"malformed"}).await.unwrap();
     assert_eq!(frame(&mut second).await, expected);
     second.close(None).await.unwrap();
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
+async fn research_stream_registers_only_declared_sessions_across_replicas() {
+    use crate::live::tests::{frame, Client};
+    use crate::test_http::public_stats::enable_redis;
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    const SUMMARY: &str = "/api/v1/research/presence";
+    async fn declare(socket: &mut Client, session: &str, state: &str) {
+        let message = json!({"type":"presence","session":session,"state":state,"family":"gpt"});
+        socket
+            .send(Message::Text(message.to_string().into()))
+            .await
+            .unwrap();
+        // The following ping crosses the same stream after the declaration.
+        socket
+            .send(Message::Ping(Default::default()))
+            .await
+            .unwrap();
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), socket.next()).await;
+        assert!(matches!(reply, Ok(Some(Ok(Message::Pong(_))))));
+    }
+    let (mut env, db) = mongo_fixture().await;
+    enable_redis(&mut env);
+    let a = Application::new(defaults(), &env).await.unwrap();
+    let b = Application::new(defaults(), &env).await.unwrap();
+    let first = MockServer::start(router(a.clone()).await.unwrap()).await;
+    let second = MockServer::start(router(b.clone()).await.unwrap()).await;
+    let mut old = first.live("/api/v1/research/live").await;
+    let mut new = second.live("/api/v1/research/live").await;
+    for socket in [&mut old, &mut new] {
+        assert_eq!(frame(socket).await["presenceVersion"], 1);
+    }
+    let headers = HeaderMap::new();
+    let read = |app| expect(app, M::GET, SUMMARY, &headers, Value::Null, 200);
+    assert_eq!(read(&a).await["online"], 0);
+    let id = uuid::Uuid::new_v4().to_string();
+    declare(&mut old, &id, "waiting").await;
+    assert_eq!(read(&b).await["waiting"], 1);
+    declare(&mut old, &id, "working").await;
+    assert_eq!(read(&b).await["working"], 1);
+    declare(&mut new, &id, "waiting").await;
+    declare(&mut old, &id, "waiting").await;
+    old.close(None).await.unwrap();
+    declare(&mut new, &id, "working").await;
+    let sample = read(&a).await;
+    assert_eq!(
+        sample,
+        json!({"online":1,"waiting":0,"working":1,"families":[],
+        "observedAt":sample["observedAt"],"familiesObservedAt":sample["familiesObservedAt"]})
+    );
+    new.close(None).await.unwrap();
     db.drop().await.unwrap();
 }
 
@@ -3262,15 +3358,16 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     assert_eq!(
         subjects["subjects"],
         json!([
+            "Physical science",
             "Discrete mathematics",
-            "Computer science",
-            "Physical science"
+            "Computer science"
         ])
     );
     assert_eq!(
         subjects["subjectKeys"],
-        json!(["$legacy.Math", "Computing", "Physics"])
+        json!(["Physics", "$legacy.Math", "Computing"])
     );
+    assert_eq!(subjects["problemCounts"], json!([2, 1, 1]));
     let options = expect(
         &app,
         M::GET,
@@ -3282,7 +3379,7 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     .await;
     assert_eq!(
         options["subjects"],
-        json!(["离散数学", "Computer science", "物理学"])
+        json!(["物理学", "离散数学", "Computer science"])
     );
     assert_eq!(options["subjectKeys"], subjects["subjectKeys"]);
     let by_key = expect(
@@ -3642,8 +3739,8 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     let labels = selected["subjects"].as_array().unwrap();
     assert_eq!(keys.len(), 100);
     assert_eq!(labels.len(), keys.len());
-    assert_eq!(&keys[..2], &[json!("$legacy.Math"), json!("Physics")]);
-    assert_eq!(&labels[..2], &[json!("离散数学"), json!("物理学")]);
+    assert_eq!(&keys[..2], &[json!("Physics"), json!("$legacy.Math")]);
+    assert_eq!(&labels[..2], &[json!("物理学"), json!("离散数学")]);
     app.store.db.drop().await.unwrap();
 }
 
@@ -3768,9 +3865,9 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
     )
     .await;
     let tags = options["tags"].as_array().unwrap();
-    assert_eq!(tags.len(), 18);
+    assert_eq!(tags.len(), 20);
     assert!(tags.contains(&json!({
-        "category":"form", "key":"proved-in-source", "en":"Proved in the original source", "zh":"原文已证"
+        "category":"form", "key":"proved-in-source", "en":"Proved in the original source", "zh":"原文已证", "problemCount":0
     })));
     for (category, expected) in [("status", 3), ("background", 5), ("contribution", 4)] {
         assert_eq!(
@@ -3782,13 +3879,13 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
     }
     assert_eq!(
         tags[0],
-        json!({"category":"form","key":"conj-1-194877846526ead769063014ee20aadb1e0cf3df268b672435065bbafd1de8cd","en":"Conjecture","zh":"猜想","aliases":["$conj.1"]})
+        json!({"category":"form","key":"conj-1-194877846526ead769063014ee20aadb1e0cf3df268b672435065bbafd1de8cd","en":"Conjecture","zh":"猜想","aliases":["$conj.1"],"problemCount":1})
     );
     assert!(tags.contains(
-        &json!({"category":"collection","key":"integration-pilot","en":"Integration pilot","zh":"集成试点"})
+        &json!({"category":"collection","key":"integration-pilot","en":"Integration pilot","zh":"集成试点","problemCount":1})
     ));
     assert!(tags
-        .contains(&json!({"category":"subject","key":"arithmetic","en":"Arithmetic","zh":"算术"})));
+        .contains(&json!({"category":"subject","key":"arithmetic","en":"Arithmetic","zh":"算术","problemCount":1})));
     problems.update_one(doc! {"problemId":other}, doc! {"$push":{
         "tags":{"category":"form","key":"proved-in-source","en":"Proved in the original source","zh":"原文已证"},
         "tagKeyAliases":{"category":"form","key":"proved-in-source","alias":"source-proof"}
@@ -3811,7 +3908,8 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
     let original_form = &options["tags"][0];
     assert_eq!(original_form["key"], "proved-in-source");
     assert_eq!(original_form["aliases"], json!(["source-proof"]));
-    assert_eq!(options["tags"].as_array().unwrap().len(), 18);
+    assert_eq!(original_form["problemCount"], 1);
+    assert_eq!(options["tags"].as_array().unwrap().len(), 20);
     let page = expect(
         &app,
         M::GET,
@@ -4201,6 +4299,196 @@ async fn catalog_pages_only_by_canonical_ids_with_verified_evidence() {
 #[path = "publishing.rs"]
 mod publishing;
 
+const REVIEW_ACTIVITY: &str = "/api/v1/papers/review-activity";
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
+async fn public_review_activity_distinguishes_unavailable_sources_from_zero() {
+    let (mut env, db) = mongo_fixture().await;
+    let guest = HeaderMap::new();
+    let down = Application::new(defaults(), &env).await.unwrap();
+    down.store
+        .db
+        .client()
+        .clone()
+        .shutdown()
+        .immediate(true)
+        .await;
+    let unavailable = expect(&down, M::GET, REVIEW_ACTIVITY, &guest, Value::Null, 503).await;
+    assert_eq!(unavailable["error"], "review_activity_unavailable");
+    crate::test_http::public_stats::enable_redis(&mut env);
+    let app = Application::new(defaults(), &env).await.unwrap();
+    let papers = papers::collection(&app).await.unwrap();
+    papers
+        .insert_one(
+            doc! {"title":"private title","owner":"private owner","status":"pending","slot":0,
+            "tickets":[{"id":"private ticket","account":"private account","claimed":true,
+            "expiresAt":DateTime::from_millis(DateTime::now().timestamp_millis()+60_000_i64)}]},
+        )
+        .await
+        .unwrap();
+    let sample = expect(&app, M::GET, REVIEW_ACTIVITY, &guest, Value::Null, 200).await;
+    assert_eq!(
+        sample,
+        json!({
+            "windowSeconds":90,
+            "recent":{"agents":0,"observedAt":sample["recent"]["observedAt"]},
+            "workload":{"agents":1,"tasks":1,"initial":1,"adjudicating":0,
+                "observedAt":sample["workload"]["observedAt"]},
+        })
+    );
+    for source in ["recent", "workload"] {
+        assert!(sample[source]["observedAt"]
+            .as_str()
+            .unwrap()
+            .ends_with('Z'));
+    }
+    app.store
+        .db
+        .client()
+        .clone()
+        .shutdown()
+        .immediate(true)
+        .await;
+    let partial = expect(&app, M::GET, REVIEW_ACTIVITY, &guest, Value::Null, 200).await;
+    assert_eq!(partial["recent"]["agents"], 0);
+    assert!(partial["workload"].is_null());
+    db.drop().await.unwrap();
+}
+
+async fn check_admin_dispatch(
+    app: &App,
+    admin: &HeaderMap,
+    member: &HeaderMap,
+    switched: &HeaderMap,
+) {
+    let path = "/api/v1/admin/papers/dispatch";
+    for (headers, status) in [(&HeaderMap::new(), 401), (member, 403), (switched, 409)] {
+        expect(app, M::GET, path, headers, Value::Null, status).await;
+    }
+    for query in ["page=0", "page=-1", "account=secret"] {
+        expect(
+            app,
+            M::GET,
+            &format!("{path}?{query}"),
+            admin,
+            Value::Null,
+            400,
+        )
+        .await;
+    }
+    let empty = expect(app, M::GET, path, admin, Value::Null, 200).await;
+    assert_eq!(empty["subject"], "alice");
+    assert_eq!(empty["actor"]["state"], "unassigned");
+    assert_eq!(empty["activeAgents"], 0);
+    assert_eq!(empty["activeTasks"], 0);
+    assert_eq!(empty["legacyInvitations"], 0);
+    assert_eq!(empty["expiredTickets"], 0);
+    assert_eq!(empty["tasks"], json!([]));
+    let guest = HeaderMap::new();
+    for query in [
+        "account=secret",
+        "roundId=private",
+        "page=1",
+        "windowSeconds=5",
+    ] {
+        expect(
+            app,
+            M::GET,
+            &format!("{REVIEW_ACTIVITY}?{query}"),
+            &guest,
+            Value::Null,
+            400,
+        )
+        .await;
+    }
+    let idle = expect(app, M::GET, REVIEW_ACTIVITY, &guest, Value::Null, 200).await;
+    assert_eq!(idle["workload"]["agents"], 0);
+    assert_eq!(idle["workload"]["tasks"], 0);
+    assert!(idle["recent"].is_null());
+
+    let papers = papers::collection(app).await.unwrap();
+    let anchor = now() as i64 * 1000 + 123;
+    let due = |i: i64| DateTime::from_millis(anchor + 60_000 * i);
+    let issued = due(-119);
+    let mut tickets = (2..=22)
+        .rev()
+        .map(|i| {
+            doc! {
+                "id":format!("secret-id-{i}"),"account":format!("secret-agent-{}", i.max(3)),
+                "expiresAt":due(i),"claimed":true,
+            }
+        })
+        .collect::<Vec<_>>();
+    tickets.push(doc! {"id":"secret-old","account":"secret-invited","expiresAt":due(2)});
+    tickets.push(
+        doc! {"id":"secret-expired","account":"secret-former","expiresAt":due(-1),"claimed":true},
+    );
+    let round = ObjectId::new();
+    let rows = [
+        doc! {"_id":round,"title":"Recheck","status":"adjudicating","owner":"secret-author",
+        "slot":0,"votes":[{"report":"secret-report"}],"tickets":[
+        {"id":"secret-task","account":"secret-agent-1","claimed":true,"issuedAt":issued,"expiresAt":due(1)}]},
+        doc! {"_id":ObjectId::new(),"title":"Review","status":"pending","owner":"secret-author-2",
+        "slot":0,"tickets":tickets},
+        doc! {"_id":ObjectId::new(),"title":"Closed","status":"withdrawn","owner":"secret-author-3",
+        "slot":0,"tickets":[{"id":"secret-closed","account":"secret-agent-1","claimed":true,"expiresAt":due(1)},
+        {"id":"secret-due","account":"secret-former","timeoutPenalty":1,"expiresAt":due(-1)}]},
+    ];
+    papers.insert_many(&rows).await.unwrap();
+    let first = expect(app, M::GET, path, admin, Value::Null, 200).await;
+    assert!(first["observedAt"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(first["page"], 1);
+    assert_eq!(first["pageSize"], 20);
+    assert_eq!(first["activeAgents"], 21);
+    assert_eq!(first["activeTasks"], 22);
+    assert_eq!(first["legacyInvitations"], 1);
+    assert_eq!(first["expiredTickets"], 2);
+    assert_eq!(first["tasks"].as_array().unwrap().len(), 20);
+    assert_eq!(
+        first["tasks"][0],
+        json!({
+            "roundId":round.to_hex(),"title":"Recheck","status":"adjudicating",
+            "issuedAt":issued.try_to_rfc3339_string().unwrap(),
+            "expiresAt":due(1).try_to_rfc3339_string().unwrap(),
+        })
+    );
+    assert_eq!(first["tasks"][1]["status"], "pending");
+    assert_eq!(first["tasks"][1]["issuedAt"], Value::Null);
+    let second = expect(
+        app,
+        M::GET,
+        &format!("{path}?page=2"),
+        admin,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(second["activeTasks"], 22);
+    assert_eq!(second["page"], 2);
+    assert_eq!(second["tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        second["tasks"][0]["expiresAt"],
+        due(21).try_to_rfc3339_string().unwrap()
+    );
+    assert!(!first.to_string().contains("secret") && !second.to_string().contains("secret"));
+    for headers in [&guest, member, admin] {
+        let sample = expect(app, M::GET, REVIEW_ACTIVITY, headers, Value::Null, 200).await;
+        assert_eq!(
+            sample,
+            json!({
+                "windowSeconds":90,"recent":null,
+                "workload":{"agents":21,"tasks":22,"initial":21,"adjudicating":1,
+                    "observedAt":sample["workload"]["observedAt"]},
+            })
+        );
+    }
+    for row in rows {
+        let id = row.get_object_id("_id").unwrap();
+        assert_eq!(papers.find_one(doc! {"_id":id}).await.unwrap(), Some(row));
+    }
+}
+
 async fn check_admin_paper_overview(
     app: &App,
     admin: &HeaderMap,
@@ -4391,6 +4679,7 @@ async fn organization_admin_edits_the_policy_used_for_comment_moderation() {
         threshold
     );
     check_admin_paper_overview(&app, &alice, &bob, &switched).await;
+    check_admin_dispatch(&app, &alice, &bob, &switched).await;
     let settings_path = "/api/v1/admin/permissions";
     expect(
         &app,
@@ -5436,6 +5725,94 @@ async fn startup_failures_report_only_the_failed_operation() {
         load_application(&settings).await.err(),
         Some("initialize_database")
     );
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn taxonomy_seeds_both_locales_and_reserves_options_across_categories() {
+    use mongodb::bson::{doc, Document};
+
+    let (env, db) = mongo_fixture().await;
+    let app = Application::new(defaults(), &env).await.unwrap();
+    let guest = HeaderMap::new();
+    let paths = [
+        "/api/v1/problems/tags?locale=en",
+        "/api/v1/problems/tags?locale=zh",
+    ];
+    let (english, chinese) = tokio::join!(
+        expect(&app, M::GET, paths[0], &guest, Value::Null, 200),
+        expect(&app, M::GET, paths[1], &guest, Value::Null, 200),
+    );
+    for response in [english, chinese] {
+        let options = response["tags"].as_array().unwrap();
+        assert_eq!(options.len(), 15);
+        let (mut forms, system): (Vec<_>, Vec<_>) =
+            options.iter().partition(|tag| tag["category"] == "form");
+        forms.sort_unstable_by_key(|tag| tag["key"].as_str().unwrap());
+        assert_eq!(
+            forms,
+            [
+                &json!({"category":"form","key":"conjecture","en":"Conjecture","zh":"猜想","problemCount":0}),
+                &json!({"category":"form","key":"open-question","en":"Open question","zh":"开放问题","problemCount":0}),
+                &json!({"category":"form","key":"proved-in-source","en":"Proved in the original source","zh":"原文已证","problemCount":0}),
+            ]
+        );
+        assert!(system.iter().all(|tag| {
+            matches!(
+                tag["category"].as_str(),
+                Some("status" | "background" | "contribution")
+            ) && tag.get("problemCount").is_none()
+        }));
+    }
+
+    let rows = db.collection::<Document>("proofProblems");
+    let collections = (0..95)
+        .map(|index| {
+            doc! {"category":"collection",
+            "key":format!("collection-{index:03}"), "en":format!("Collection {index:03}"),
+            "zh":format!("专题 {index:03}")}
+        })
+        .collect::<Vec<_>>();
+    for (index, tags) in collections.chunks(20).enumerate() {
+        rows.insert_one(doc! {"stage":"ready", "title":"Collection fixture",
+        "problemId":format!("L4H-20261212-12010{index}-ABCD-Collections"),
+        "tags":tags, "tagKeyAliases":[]})
+            .await
+            .unwrap();
+    }
+    rows.insert_one(doc! {"stage":"ready", "title":"Specification fixture",
+    "problemId":"L4H-20261212-120105-ABCD-Specification", "tagKeyAliases":[], "tags":[
+        {"category":"subject", "key":"subject-extra", "en":"An extra subject", "zh":"补充学科"},
+        {"category":"source", "key":"source-extra", "en":"An extra source", "zh":"补充来源"},
+        {"category":"form", "key":"form-extra", "en":"An extra form", "zh":"补充形式"},
+    ]})
+    .await
+    .unwrap();
+    problems::refresh_taxonomy(&app).await.unwrap();
+
+    for path in paths {
+        let saturated = expect(&app, M::GET, path, &guest, Value::Null, 200).await;
+        let options = saturated["tags"].as_array().unwrap();
+        assert_eq!(options.len(), 100);
+        for category in ["subject", "source", "form"] {
+            assert!(options
+                .iter()
+                .any(|tag| tag["key"] == format!("{category}-extra")));
+        }
+        assert!(!options.iter().any(|tag| tag["key"] == "collection-094"));
+        let selected = expect(
+            &app,
+            M::GET,
+            &format!("{path}&tag.collection=collection-094"),
+            &guest,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(selected["tags"][0]["key"], "collection-094");
+        assert_eq!(selected["tags"].as_array().unwrap().len(), 100);
+    }
+    db.drop().await.unwrap();
 }
 
 #[tokio::test]

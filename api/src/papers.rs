@@ -7,6 +7,7 @@ pub(crate) mod assignment_io;
 mod community;
 mod corrections;
 pub(crate) mod decision;
+mod dispatch_monitor;
 pub(crate) mod governance_policy;
 mod overview;
 mod settings;
@@ -75,7 +76,7 @@ struct PaperPoint {
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Inventory {
-    /// Persistent citation URL shared by editions of a work, such as a DOI or arXiv abstract URL.
+    /// Persistent citation URL shared by versions of a work, such as a DOI, arXiv abstract, or official RFC URL.
     paper_identity: String,
     /// Immutable earlier round being corrected, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -858,14 +859,32 @@ async fn list(State(a): State<App>, Query(q): Query<PublicPaperQuery>) -> Result
     visible.extend(selected);
     page(c, visible).await.map(Json)
 }
-#[utoipa::path(get,path="/api/v1/papers/{id}",operation_id="readPaperInventory",params(("id"=String,Path)),security((),("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Public inventory with its current status and all points in source order. Versioned changes requested and superseded inventories remain publicly readable. Withdrawn and moderated inventories are readable only by their submitter. contentLicense applies only to the submitter’s original explanations and is null without a recorded grant. History contains the round creation time (submittedAt), recorded transitions (milestones with status and at), and review totals (supports, objections, and days grouped by UTC date). Missing review evidence is null. Undated receipts contribute only to totals. Reviewer reports, assignments and private feedback are excluded from public reads.")))]
-// verus-boundary 1d9ec698f22d6cb14238ed8782fff10c4d44bcd7ae15fb53248b0b9b0edc5a6b Resolves the request identity and loads a MongoDB inventory, applies round_readable, private_feedback, public_findings and revisions rules, then serializes the permitted fields.
-async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Result<Json<Value>> {
-    let row = collection(&a)
-        .await?
-        .find_one(doc! {"_id":parse_id(&raw)?})
-        .await?
-        .ok_or(MISSING)?;
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ReadOptions {
+    progress: bool,
+}
+
+#[utoipa::path(get,path="/api/v1/papers/{id}",operation_id="readPaperInventory",params(("id"=String,Path),("progress"=Option<bool>,Query,description="Return only status, history, receiptCount and isOwner for the same readable round.")),security((),("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Public inventory with its current status and all points in source order. Versioned changes requested and superseded inventories remain publicly readable. Withdrawn and moderated inventories are readable only by their submitter. contentLicense applies only to the submitter’s original explanations and is null without a recorded grant. History contains the round creation time (submittedAt), recorded transitions (milestones with status and at), and review totals (supports, objections, and days grouped by UTC date). Missing review evidence is null. Undated receipts contribute only to totals. Reviewer reports, assignments and private feedback are excluded from public reads.")))]
+// verus-boundary 2aa1ec6b8022c95733d9fd3dc26368b72e1a70c70896120f039753d6b32035cc Resolves the request identity and loads a MongoDB inventory, applies round_readable, private_feedback, public_findings and revisions rules, then serializes the permitted fields.
+async fn read(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path(raw): Path<String>,
+    Query(options): Query<ReadOptions>,
+) -> Result<Json<Value>> {
+    let query = collection(&a).await?.find_one(doc! {"_id":parse_id(&raw)?});
+    let query = if options.progress {
+        query.projection(doc! {
+            "owner":1,"status":1,"decisionSlot":1,"milestones":1,
+            "votes.approved":1,"votes.recordedAt":1,"votes.materialOnly":1,
+            "approvals":1,"objections":1,
+            "receiptCount":{"$cond":[{"$isArray":"$planResults"},{"$size":"$planResults"},null]}
+        })
+    } else {
+        query
+    };
+    let row = query.await?.ok_or(MISSING)?;
     let public = PUBLIC_STATES.contains(&row.get_str("status").map_err(|_| DATA)?);
     let authenticated = h.contains_key("x-nyxid-identity-token")
         || h.contains_key("cookie")
@@ -890,6 +909,14 @@ async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Re
         .is_some_and(|v| row.get_str("owner").ok() == Some(v));
     if !workflow::round_readable(is_owner, public, corrections::comments_public(&row)) {
         return Err(MISSING);
+    }
+    if options.progress {
+        return Ok(Json(json!({
+            "status":row.get_str("status").map_err(|_| DATA)?,
+            "history":history(&row)?,
+            "receiptCount":row.get_i32("receiptCount").ok(),
+            "isOwner":is_owner,
+        })));
     }
     let mut data = inventory_view(&row, MaterialUse::Read)?;
     data["history"] = history(&row)?;
@@ -1395,9 +1422,12 @@ async fn withdraw(
         mine,
         submit,
         withdraw,
+        activity::assignments,
         activity::read,
         activity::review,
         overview::read,
+        dispatch_monitor::read,
+        dispatch_monitor::review_activity,
         settings::read,
         settings::update,
         governance_policy::read,
@@ -1436,10 +1466,15 @@ pub(crate) struct PaperCatalog;
 pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
     PaperCatalog::openapi().merge_from(community::CommunityCatalog::openapi())
 }
-// verus-boundary 43e5a25cf95f32641ffeb8ec15470c6e668a66b5c7d0cf213cd1b7f800729621 Registers the paper inventory, community and governance routes in Axum.
+// verus-boundary ab007e437c0b08435364cd4b66e59a760773c3d4990899886d1746efc7623261 Registers the paper inventory, community and governance routes in Axum.
 pub(crate) fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/admin/papers/overview", get(overview::read))
+        .route("/api/v1/admin/papers/dispatch", get(dispatch_monitor::read))
+        .route(
+            "/api/v1/papers/review-activity",
+            get(dispatch_monitor::review_activity),
+        )
         .route(
             "/api/v1/admin/papers/governance-policy",
             get(governance_policy::read).put(governance_policy::publish),
@@ -1457,6 +1492,10 @@ pub(crate) fn routes() -> Router<App> {
         .route("/api/v1/papers", get(list).post(submit))
         .route("/api/v1/papers/{id}", get(read))
         .route("/api/v1/account/papers", get(mine))
+        .route(
+            "/api/v1/account/paper-assignments",
+            get(activity::assignments),
+        )
         .route("/api/v1/account/agent-activity", get(activity::read))
         .route(
             "/api/v1/account/agent-activity/{roundId}/review",

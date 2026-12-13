@@ -19,7 +19,8 @@ pub(crate) mod paper_review;
 mod source_correction;
 
 pub(crate) use source_correction::{
-    idle as source_correction_idle, CONFLICT as SOURCE_CORRECTION_CONFLICT,
+    confirm_generated_correction, correction_input, idle as source_correction_idle,
+    CONFLICT as SOURCE_CORRECTION_CONFLICT,
 };
 
 const PAGE_SIZE: usize = 20;
@@ -568,8 +569,10 @@ pub(crate) struct Content {
 #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum LeanInputKind {
+    /// A standalone Lean 4 module preserved verbatim, including any state machine or specification definitions.
     #[default]
     File,
+    /// A closed Lean Prop expression wrapped in the standard Mathlib template.
     Proposition,
 }
 
@@ -1742,7 +1745,7 @@ async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Resu
     Ok(Json(json!({"problems": results, "nextCursor": next})))
 }
 
-// verus-boundary 0dd6a3117b2b5dbe255d16d9313a49e98568a73eda2a4bca77d784aa47d347e5 Authorizes draft creation and stores the normalized content and tag aliases.
+// verus-boundary af4af4aa1aa01fc68f13eade3570e7183a51340c36e8d33f46bb315a767c7646 Authorizes draft creation and stores the normalized content and tag aliases.
 async fn create(State(a): State<App>, h: HeaderMap, body: Body<Content>) -> Result<Response> {
     auth::publisher(&a, &h, Method::POST, &permissions::EDIT_PROBLEMS).await?;
     let mut aliases = Vec::new();
@@ -1756,7 +1759,7 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Body<Content>) -> Resu
     }
     let mut row = document(&content)?;
     write_aliases(&mut row, &aliases)?;
-    row.insert("workSources", crate::papers::work_sources::references(&row));
+    crate::papers::work_sources::write_problem_sources(&mut row);
     row.extend(doc! {"_id": ObjectId::new(), "revision": 1_i64, "stage": "draft"});
     a.store.problems().await?.insert_one(&row).await?;
     Ok((StatusCode::CREATED, view(row)?).into_response())
@@ -1764,7 +1767,7 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Body<Content>) -> Resu
 
 /// Prepare the same validated, frozen publication as the authenticated publishing
 /// endpoint. The paper worker only persists it after an attested plan is due.
-// verus-boundary 4da8709f027aad4d0712cc4328b4d31ad5502eafb11606739b6100e8001fa0ce Decodes a paper round's BSON and builds the same validated frozen publication and citation used at intake.
+// verus-boundary 7ae955734ecd70697d3e883dc75c196340a1d07c508d52172092f9f020835317 Decodes a paper round's BSON and builds the same validated frozen publication and citation used at intake.
 pub(crate) fn paper_publication(
     input: &Document,
     round: &Document,
@@ -1794,7 +1797,7 @@ pub(crate) fn paper_publication(
     }
     let mut row = document(&content)?;
     write_aliases(&mut row, &aliases)?;
-    row.insert("workSources", crate::papers::work_sources::references(&row));
+    crate::papers::work_sources::write_problem_sources(&mut row);
     let get = |d: &Document, key: &str| d.get_str(key).map(str::to_owned).map_err(|_| BAD_DATA);
     let citation = format!(
         "{}\n\n{}\n\nFile SHA-256: {}\n\n{}\n\n{}\n",
@@ -1913,7 +1916,7 @@ async fn edit(a: &App, filter: Document, fields: Document, id: ObjectId) -> Resu
     Err(REVISION_CONFLICT)
 }
 
-// verus-boundary a6da0b81e6cfa36e21f693a4da82389137d717b54ca754c2b3ceb1301f46422f Authorizes the draft update, normalizes incoming and stored values and saves the canonical BSON fields.
+// verus-boundary 6ee98d06757df29792fc32d34232ac38af2c433838799d46cc2c089e61473959 Authorizes the draft update, normalizes incoming and stored values and saves the canonical BSON fields.
 async fn save(
     State(a): State<App>,
     h: HeaderMap,
@@ -1942,10 +1945,7 @@ async fn save(
     }
     let mut fields = document(&content)?;
     write_aliases(&mut fields, &aliases)?;
-    fields.insert(
-        "workSources",
-        crate::papers::work_sources::references(&fields),
-    );
+    crate::papers::work_sources::write_problem_sources(&mut fields);
     // PUT replaces draft content. Null also lets a caller return to the title-derived slug.
     if !fields.contains_key("targetRegistration") {
         fields.insert("targetRegistration", bson::Bson::Null);
@@ -1958,7 +1958,7 @@ async fn save(
         .map(IntoResponse::into_response)
 }
 
-// verus-boundary 5a72dffd7cbaec79dc0947adafb8e9ddf72a884f46595022dc5184a96e8ca516 Commits the revision-bound edit and invalidates the published taxonomy, honors and hot views.
+// verus-boundary 8e0020bafdc1e2f70736d40686fa14fb7282624a2365cdcaa3e407cc7bba7e5c Commits the revision-bound edit and invalidates the published taxonomy, honors and hot views.
 async fn edit_metadata(
     State(a): State<App>,
     h: HeaderMap,
@@ -2021,10 +2021,7 @@ async fn edit_metadata(
     }
     let mut fields = document(&input)?;
     write_aliases(&mut fields, &aliases)?;
-    fields.insert(
-        "workSources",
-        crate::papers::work_sources::references(&fields),
-    );
+    crate::papers::work_sources::write_problem_sources(&mut fields);
     if let Some(problem_id) = saved_problem_id {
         filter.insert("stage", "ready");
         let row = problems::public_evidence::publish(
@@ -2113,7 +2110,7 @@ fn checked_publication(
     Ok(result)
 }
 
-// verus-boundary 4f84f74bebfae7f492129af19f420a65efdc8157d7d24180ae888212b39a202c Resolves publisher identity and its idempotency key and atomically saves the normalized publication through the store.
+// verus-boundary 41abd730f0960b18357c4dc7c1a49f306946c9b9614ba38aa2554ebcec6b637b Resolves publisher identity and its idempotency key and atomically saves the normalized publication through the store.
 async fn publish_content(
     State(a): State<App>,
     h: HeaderMap,
@@ -2132,7 +2129,7 @@ async fn publish_content(
     let digest = auth::sha256(&serde_json::to_string(&content).map_err(|_| BAD_DATA)?);
     let mut row = document(&content)?;
     write_aliases(&mut row, &aliases)?;
-    row.insert("workSources", crate::papers::work_sources::references(&row));
+    crate::papers::work_sources::write_problem_sources(&mut row);
     let missing_registration = content.target_registration.is_none();
     let checked = checked_publication(content, 1, publisher.subject());
     // A legacy key authenticates normalized content. A marker discarded during
@@ -2444,12 +2441,29 @@ async fn resume_same_review(
     Ok(provision(a, id, row).await?)
 }
 
-// verus-boundary 4b60b1c4884d512fbf5508593b0e906fe3f06078bf4af5a51ac65d568f6dcbab Authorizes recovery and routes the persisted stage through the verified recovery decision.
+// verus-boundary 4f77e9d766917c2c004522474ae416cd9b3c2a100d41bb1622fe2212ba6d2f0d Authorizes explicit publication recovery, including lost generation events, against the current MongoDB record.
 async fn recover(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> Result<Response> {
     auth::publisher(&a, &h, Method::POST, &permissions::PUBLISH_PROBLEMS).await?;
     let id = parse_id(&id)?;
     let row = load(&a, id).await?;
     ensure_not_deleted(&row)?;
+    if let Ok(input) = row.get_document("problemInput") {
+        return match a
+            .problem_provisioner
+            .recover_problem_input(&a, id, input)
+            .await
+        {
+            Ok(true) => Ok(view(load(&a, id).await?)?.into_response()),
+            Ok(false) => Ok((StatusCode::ACCEPTED, view(row)?).into_response()),
+            Err(error) => Ok((
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "error":"provisioning_unavailable","provider":error
+                })),
+            )
+                .into_response()),
+        };
+    }
     if source_correction::pending(&row) {
         return source_correction::recover(&a, id).await;
     }

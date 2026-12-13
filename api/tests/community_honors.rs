@@ -645,7 +645,7 @@ async fn private_honors_preserve_paper_balance_and_dated_receipt_privacy() {
     let expires = DateTime::from_millis(DateTime::now().timestamp_millis() + 3_600_000);
     let mut assignment = base(&other, "pending", "Assigned round");
     assignment.extend(doc! {
-        "tickets":[{"account":&key,"expiresAt":expires,"timeoutPenalty":1},
+        "tickets":[{"account":&key,"expiresAt":expires,"claimed":true,"timeoutPenalty":1},
             {"account":&key,"expiresAt":DateTime::from_millis(2000),"timeoutPenalty":1}],
     });
     round_rows.push(assignment);
@@ -847,6 +847,325 @@ async fn private_honors_preserve_paper_balance_and_dated_receipt_privacy() {
     assert_eq!(contributions[1]["category"], "open-resolution");
     assert_eq!(contributions[1]["problemTitle"], "Proof problem");
     assert_eq!(contributions[2]["category"], "uncategorized");
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn taxonomy_counts_distinct_ready_problems_and_projects_scientific_works() {
+    use crate::papers::work_sources::{prepare, reconcile, WORK_SOURCES_RULE};
+
+    let (env, db) = mongo_fixture().await;
+    let catalog = db.collection::<Document>("proofProblems");
+    let app = Application::new(defaults(), &env).await.unwrap();
+    let anon = HeaderMap::new();
+    let tags_path = "/api/v1/problems/tags";
+    let subjects_path = "/api/v1/problems/subjects";
+    let tag = |category: &str, key: &str| doc! {"category":category,"key":key,"en":key,"zh":key};
+    let pillars = [
+        ("number-theory", 25),
+        ("quantum-information", 12),
+        ("mathematical-physics", 9),
+        ("statistical-mechanics", 8),
+    ];
+    let singletons =
+        ('a'..='l').flat_map(|letter| (0..16).map(move |i| format!("{letter}topic-{i:02}")));
+    let works = [
+        ("research-note", "https://journal.example/quantum/note"),
+        ("arxiv-preprint", "https://archive.example/quantum/preprint"),
+        (
+            "doctoral-dissertation",
+            "https://library.example/quantum/dissertation",
+        ),
+    ];
+    let mut rows = Vec::new();
+    let mut work_problems = Vec::new();
+    for (subject, count) in pillars
+        .into_iter()
+        .map(|(key, count)| (key.to_owned(), count))
+        .chain(singletons.map(|key| (key, 1)))
+        .chain([("zygomorphic-structures".into(), 1)])
+    {
+        for index in 0..count {
+            let seq = rows.len() + 1;
+            let id = format!("L4H-20261212-120000-{seq:04X}-Taxonomy");
+            let mut row = super::github_tests::problem(&id, "ready", &seq.to_string(), &id);
+            let mut subjects = vec![subject.as_str()];
+            let mut tags = vec![tag("subject", &subject)];
+            if index == 0 {
+                subjects.push(&subject);
+                tags.push(tag("subject", &subject));
+            }
+            if subject == "quantum-information" {
+                tags.push(tag("form", "proved-in-source"));
+                if let Some(&(kind, url)) = works.get(index) {
+                    tags.push(tag("source", kind));
+                    tags.push(tag("source", kind));
+                    row.extend(doc! {
+                        "statement":"True", "source":"Quantum information",
+                        "assumptions":"", "leanStatement":"True",
+                        "references":[{"role":"open-as-of","citation":kind,"url":url}],
+                        "workSources":[], "workSourcesRule":2,
+                    });
+                    work_problems.push((id, kind, url));
+                }
+            }
+            row.extend(doc! {"subjects":subjects, "tags":tags, "tagKeyAliases":[]});
+            rows.push(row);
+        }
+    }
+    rows.push(doc! {
+        "stage":"draft", "problemId":"L4H-20261212-120000-FFFF-Private",
+        "subjects":["statistical-mechanics"],
+        "tags":[tag("subject","statistical-mechanics"), tag("form","proved-in-source")],
+        "tagKeyAliases":[]
+    });
+    catalog.insert_many(rows).await.unwrap();
+    problems::refresh_taxonomy(&app).await.unwrap();
+
+    let tags = expect(&app, M::GET, tags_path, &anon, Value::Null, 200).await;
+    let tags = tags["tags"].as_array().unwrap();
+    let subjects = expect(&app, M::GET, subjects_path, &anon, Value::Null, 200).await;
+    let keys = subjects["subjectKeys"].as_array().unwrap();
+    let counts = subjects["problemCounts"].as_array().unwrap();
+    assert_eq!(tags.len(), 100);
+    assert_eq!(keys.len(), 100);
+    assert_eq!(counts.len(), keys.len());
+    let subject_tags = tags.iter().filter(|tag| tag["category"] == "subject");
+    for (index, ((key, count), tag)) in pillars.into_iter().zip(subject_tags).enumerate() {
+        assert_eq!(tag["key"], key);
+        assert_eq!(tag["problemCount"], count);
+        assert_eq!(keys[index], key);
+        assert_eq!(counts[index], count);
+    }
+    assert!(tags
+        .iter()
+        .filter(|tag| tag["category"] == "subject")
+        .all(|tag| { tag["problemCount"].as_u64().is_some_and(|count| count > 0) }));
+    assert_eq!(
+        tags.iter()
+            .find(|tag| tag["key"] == "proved-in-source")
+            .unwrap()["problemCount"],
+        12
+    );
+    let editorial: Vec<_> = tags
+        .iter()
+        .filter(|tag| tag.get("problemCount").is_some())
+        .collect();
+    let end = editorial.partition_point(|tag| tag["problemCount"] != 0);
+    assert!(editorial[..end].iter().all(|tag| tag["problemCount"] != 0));
+    let seeds = &editorial[end..];
+    assert_eq!(seeds.len(), 2);
+    for key in ["conjecture", "open-question"] {
+        assert!(seeds
+            .iter()
+            .any(|tag| tag["category"] == "form" && tag["key"] == key && tag["problemCount"] == 0));
+    }
+    for (path, filter) in [(tags_path, "tag.subject"), (subjects_path, "subject")] {
+        let selected = expect(
+            &app,
+            M::GET,
+            &format!("{path}?{filter}=ltopic-15"),
+            &anon,
+            Value::Null,
+            200,
+        )
+        .await;
+        if path == tags_path {
+            assert_eq!(selected["tags"][0]["key"], "ltopic-15");
+            assert_eq!(selected["tags"][0]["problemCount"], 1);
+        } else {
+            assert_eq!(selected["subjectKeys"][0], "ltopic-15");
+            assert_eq!(selected["problemCounts"][0], 1);
+        }
+    }
+
+    prepare(&app).await.unwrap();
+    let list_path = "/api/v1/paper-works";
+    let listed = expect(&app, M::GET, list_path, &anon, Value::Null, 200).await;
+    assert_eq!(listed["total"], works.len());
+    for (id, kind, url) in work_problems {
+        let filter = doc! {"problemId":&id};
+        let migrated = catalog.find_one(filter.clone()).await.unwrap().unwrap();
+        assert_eq!(
+            migrated.get_i32("workSourcesRule").unwrap(),
+            WORK_SOURCES_RULE
+        );
+        assert_eq!(migrated.get_array("workSources").unwrap().len(), 1);
+        assert_eq!(
+            tags.iter().find(|tag| tag["key"] == kind).unwrap()["problemCount"],
+            1
+        );
+        let detail = expect(
+            &app,
+            M::GET,
+            &format!("/api/v1/problems/{id}"),
+            &anon,
+            Value::Null,
+            200,
+        )
+        .await;
+        let charted = detail["chartedWorks"].as_array().unwrap();
+        assert_eq!(charted.len(), 1);
+        let work = &charted[0];
+        assert_eq!(work["sourceUrl"], url);
+        assert_eq!(work["confirmed"], false);
+        assert!(listed["works"].as_array().unwrap().iter().any(|row| {
+            row["id"] == work["workId"] && row["sourceUrl"] == url && row["title"] == kind
+        }));
+        reconcile(&app.store, false, Some(&id)).await.unwrap();
+        assert_eq!(catalog.find_one(filter).await.unwrap().unwrap(), migrated);
+    }
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn rfc_work_groups_ready_problems_and_reconciles_old_projections() {
+    use crate::papers::work_sources::{reconcile, write_problem_sources, WORK_SOURCES_RULE};
+
+    let (env, db) = mongo_fixture().await;
+    let catalog = db.collection::<Document>("proofProblems");
+    let ids = [
+        "L4H-20261212-120000-ABCD-QuicPacketSafety",
+        "L4H-20261212-120001-ABCD-QuicStreamSafety",
+    ];
+    let urls = [
+        "https://rfc-editor.org/rfc/rfc9000.txt",
+        "https://datatracker.ietf.org/doc/html/rfc9000",
+    ];
+    for (index, (id, url)) in ids.into_iter().zip(urls).enumerate() {
+        let repository = (index + 1).to_string();
+        let mut row =
+            super::github_tests::problem(id, "ready", &repository, &format!("quic-{index}"));
+        row.extend(doc! {
+            "title":"QUIC safety", "statement":"Packets are handled safely.",
+            "source":"QUIC transport specification", "assumptions":"", "leanStatement":"True",
+            "revision":1_i64, "tagKeyAliases":[],
+            "tags":[{"category":"source","key":"protocol-specification",
+                "en":"Protocol or standard specification","zh":"协议与标准规范"}],
+            "references":[{"role":"open-as-of","url":url,"citation":"QUIC transport","locator":"Section 13.3"}],
+            "workSources":[],
+        });
+        catalog.insert_one(row).await.unwrap();
+    }
+    catalog
+        .insert_one(doc! {"stage":"draft","workSources":[],"workSourcesRule":1})
+        .await
+        .unwrap();
+    let app = Application::new(defaults(), &env).await.unwrap();
+    let anon = HeaderMap::new();
+    let work_id = crate::auth::sha256("rfc:9000");
+    for (id, url) in ids.into_iter().zip(urls) {
+        let detail = expect(
+            &app,
+            M::GET,
+            &format!("/api/v1/problems/{id}"),
+            &anon,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(
+            detail["chartedWorks"],
+            json!([{
+                "workId":work_id,"confirmed":true,"sourceUrl":url,
+                "title":"QUIC transport","locator":"Section 13.3"
+            }])
+        );
+    }
+    let result = expect(&app, M::GET, "/api/v1/paper-works", &anon, Value::Null, 200).await;
+    assert_eq!(result["total"], 1);
+    let work = &result["works"][0];
+    assert_eq!(work["id"], work_id);
+    assert_eq!(work["identityConfirmed"], true);
+    assert_eq!(
+        work["problemCounts"],
+        json!({"unproved":2,"proved":0,"disproved":0,"unknown":0})
+    );
+    for term in ["rfc:9000", "RFC%209000", "rfc9000"] {
+        let found = expect(
+            &app,
+            M::GET,
+            &format!("/api/v1/paper-works?q={term}"),
+            &anon,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(found, result);
+    }
+
+    let filter = doc! {"problemId":ids[0]};
+    let migrated = catalog.find_one(filter.clone()).await.unwrap().unwrap();
+    assert_eq!(
+        migrated.get_i32("workSourcesRule").unwrap(),
+        WORK_SOURCES_RULE
+    );
+    let drafts = catalog
+        .find_one(doc! {"stage":"draft"})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        drafts.get_i32("workSourcesRule").unwrap(),
+        WORK_SOURCES_RULE
+    );
+    assert!(drafts.get_array("workSources").unwrap().is_empty());
+    reconcile(&app.store, false, None).await.unwrap();
+    reconcile(&app.store, true, Some(ids[0])).await.unwrap();
+    assert_eq!(
+        catalog.find_one(filter.clone()).await.unwrap().unwrap(),
+        migrated
+    );
+
+    // A new writer and a reconciler can race on the same catalog record.
+    catalog
+        .update_one(
+            filter,
+            doc! {"$set":{"workSources":[]}, "$unset":{"workSourcesRule":""}},
+        )
+        .await
+        .unwrap();
+    let replica = Application::new(defaults(), &env).await.unwrap();
+    let mut edited = doc! {"tags":migrated.get_array("tags").unwrap(), "references":[
+        {"role":"open-as-of","url":"https://www.rfc-editor.org/info/rfc8446", "citation":"TLS", "locator":"Section 4"}
+    ]};
+    write_problem_sources(&mut edited);
+    let (first, second, update) = tokio::join!(
+        reconcile(&app.store, true, Some(ids[0])),
+        reconcile(&replica.store, false, Some(ids[0])),
+        async {
+            catalog
+                .update_one(
+                    doc! {"problemId":ids[0],"revision":1_i64},
+                    doc! {"$set":edited, "$inc":{"revision":1_i64}},
+                )
+                .await
+        },
+    );
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(update.unwrap().matched_count, 1);
+    let moved = expect(
+        &replica,
+        M::GET,
+        "/api/v1/paper-works?q=rfc:8446",
+        &anon,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(moved["works"][0]["problemCounts"]["unproved"], 1);
+
+    let detail_path = format!("/api/v1/paper-works/{work_id}");
+    let remaining = expect(&replica, M::GET, &detail_path, &anon, Value::Null, 200).await;
+    assert_eq!(remaining["work"]["problemCounts"]["unproved"], 1);
+    catalog
+        .update_one(doc! {"problemId":ids[1]}, doc! {"$set":{"stage":"deleted"}})
+        .await
+        .unwrap();
+    expect(&replica, M::GET, &detail_path, &anon, Value::Null, 404).await;
     db.drop().await.unwrap();
 }
 

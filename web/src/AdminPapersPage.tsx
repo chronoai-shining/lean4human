@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react'
-import { ArrowLeft, ArrowUpRight, RefreshCw } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { ArrowLeft, ArrowRight, ArrowUpRight, RefreshCw } from 'lucide-react'
 import type { z } from 'zod'
-import { overviewQuery, overviewSchema, presenceSchema, readAdminSample } from './adminPapers'
+import { dispatchSchema, overviewQuery, overviewSchema, presenceSchema } from './adminPapers'
+import { readAccountSample } from './account'
+import { taskCountdown } from './paperAssignmentModel'
 import { formatEventTime, navigateTo, pageHref, type Locale } from './locale'
 import { messages } from './messages'
 import enPapers from './messages/en/papers.json'
@@ -13,20 +15,22 @@ import type { BrowserAccount } from './useBrowserAccount'
 import './adminPapers.css'
 
 type Copy = Record<string, string>
-type Sample<T> = { data?: T; loading: boolean; failed: boolean; lastSample?: string }
+type Sample<T> = { data?: T; loading: boolean; failed: boolean; lastSample?: string; receivedAt: number }
 type AccessError = (code: string) => void
+type DispatchData = z.infer<typeof dispatchSchema>
 
-function useAdminSample<T extends { observedAt: string }>(path: string, schema: z.ZodType<T>, subject: string, onAccessError: AccessError, live = false) {
-  const [sample, setSample] = useState<Sample<T>>({ loading: true, failed: false })
+function useAdminSample<T extends { observedAt: string }>(path: string, schema: z.ZodType<T>, subject: string, onAccessError: AccessError, intervalMs = 0) {
+  const [sample, setSample] = useState<Sample<T>>({ loading: true, failed: false, receivedAt: 0 })
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     const controller = new AbortController()
     let timer: number | undefined
     async function read() {
+      if (intervalMs && document.visibilityState !== 'visible') return
       setSample(previous => ({ ...previous, loading: true }))
       try {
-        const data = await readAdminSample(path, schema, subject, controller.signal)
-        if (!controller.signal.aborted) setSample({ data, lastSample: data.observedAt, loading: false, failed: false })
+        const data = await readAccountSample(path, schema, subject, controller.signal)
+        if (!controller.signal.aborted) setSample({ data, lastSample: data.observedAt, receivedAt: performance.now(), loading: false, failed: false })
       } catch (error) {
         if (controller.signal.aborted) return
         const code = error instanceof Error ? error.message : ''
@@ -34,15 +38,13 @@ function useAdminSample<T extends { observedAt: string }>(path: string, schema: 
           onAccessError(code)
           return
         }
-        setSample(previous => ({ lastSample: previous.lastSample, loading: false, failed: true }))
+        setSample(previous => ({ lastSample: previous.lastSample, receivedAt: 0, loading: false, failed: true }))
       }
-      if (live && !controller.signal.aborted) timer = window.setTimeout(() => {
-        if (document.visibilityState === 'visible') void read()
-      }, 30_000)
+      if (intervalMs && !controller.signal.aborted) timer = window.setTimeout(read, intervalMs)
     }
     void read()
     return () => { controller.abort(); window.clearTimeout(timer) }
-  }, [path, schema, subject, attempt, live, onAccessError])
+  }, [path, schema, subject, attempt, intervalMs, onAccessError])
   return { ...sample, retry: () => setAttempt(n => n + 1) }
 }
 
@@ -59,7 +61,7 @@ function Reload({ busy, action, copy }: { busy: boolean; action: () => void; cop
 
 function Presence({ locale, subject, onAccessError }: { locale: Locale; subject: string; onAccessError: AccessError }) {
   const copy = messages(locale, 'adminPapers')
-  const sample = useAdminSample('/api/v1/admin/presence', presenceSchema, subject, onAccessError, true)
+  const sample = useAdminSample('/api/v1/admin/presence', presenceSchema, subject, onAccessError, 30_000)
   return <section className="admin-presence" aria-labelledby="admin-presence-heading">
     <div className="admin-panel-heading"><h2 id="admin-presence-heading">{copy.active}</h2>
       <Reload busy={sample.loading} action={sample.retry} copy={copy} /></div>
@@ -67,6 +69,92 @@ function Presence({ locale, subject, onAccessError }: { locale: Locale; subject:
       <p>{copy.activeDefinition.replace('{seconds}', String(sample.data.windowSeconds))}</p></>
       : <p role="status">{sample.failed ? copy.presenceUnavailable : copy.loading}</p>}
     <ObservedAt value={sample.lastSample} locale={locale} copy={copy} />
+  </section>
+}
+
+function ActorLoad({ actor, locale, copy }: { actor: DispatchData['actor']; locale: Locale; copy: Copy }) {
+  const { state, load, leaseUntil } = actor
+  return <div className="admin-dispatch-actor">
+    <div className="admin-panel-heading">
+      <h3>{copy.actor} <span className={'admin-actor-' + state}>{copy[state]}</span></h3>
+      {leaseUntil && <span className="admin-sampled">{copy.leaseUntil} <time dateTime={leaseUntil}>
+        {new Date(leaseUntil).toLocaleString(locale, { timeStyle: 'medium', dateStyle: 'short' })}
+      </time></span>}
+    </div>
+    {load ? <dl className="admin-load">
+      <div><dt>{copy.workers}</dt><dd>{load.busyWorkers} / {load.totalWorkers}</dd></div>
+      <div><dt>{copy.pendingAccounts}</dt><dd>{load.pendingAccounts} / {load.accountLimit}</dd></div>
+      {(['queuedAccounts', 'blockedAccounts', 'uncertainAccounts'] as const).map(key =>
+        <div key={key}><dt>{copy[key]}</dt><dd>{load[key].toLocaleString(locale)}</dd></div>)}
+    </dl> : <p className="admin-sampled">{state === 'expired' ? copy.idleExpiry : copy.noLoad}</p>}
+  </div>
+}
+
+function TaskList({ data, receivedAt, locale, copy }: { data: DispatchData; receivedAt: number; locale: Locale; copy: Copy }) {
+  const [now, setNow] = useState(receivedAt)
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') setNow(performance.now())
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [receivedAt])
+  const elapsed = Math.max(0, now - receivedAt)
+  const format = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'medium' }), [locale])
+  const stamp = (value: string) => <time dateTime={value}>{format.format(new Date(value))}</time>
+  return <ol className="admin-round-list admin-dispatch-tasks" role="list">
+    {data.tasks.map((task, index) => {
+      const remaining = taskCountdown(data.observedAt, task.expiresAt, elapsed)
+      return <li key={task.roundId + '-' + index}>
+        <div className="admin-round-title">
+          <h4><a href={paperHref(locale, { id: task.roundId })}>{task.title} <ArrowUpRight size={15} aria-hidden="true" /></a></h4>
+          <span className={'admin-time-left' + (remaining ? '' : ' admin-due')}>
+            {remaining ? <>{copy.remaining} <strong>{remaining}</strong></> : copy.due}
+          </span>
+        </div>
+        <div className="admin-round-meta">
+          <span>{task.status === 'pending' ? copy.initialReview : copy.objectionReview}</span>
+          <span>{copy.roundId} <code>{task.roundId}</code></span>
+          <span>{task.issuedAt ? <>{copy.issued} {stamp(task.issuedAt)}</> : copy.issuedUnknown}</span>
+          <span>{copy.deadline} {stamp(task.expiresAt)}</span>
+        </div>
+      </li>
+    })}
+  </ol>
+}
+
+function Dispatch({ locale, subject, onAccessError }: { locale: Locale; subject: string; onAccessError: AccessError }) {
+  const copy = messages(locale, 'adminPapers')
+  const [page, setPage] = useState(1)
+  const sample = useAdminSample('/api/v1/admin/papers/dispatch?page=' + page, dispatchSchema, subject, onAccessError, 10_000)
+  const data = sample.data
+  return <section className="admin-dispatch" aria-labelledby="admin-dispatch-heading">
+    <div className="admin-panel-heading">
+      <h2 id="admin-dispatch-heading">{copy.dispatch}</h2>
+      <Reload busy={sample.loading} action={sample.retry} copy={copy} />
+    </div>
+    <div className="admin-dispatch-observed"><ObservedAt value={sample.lastSample} locale={locale} copy={copy} />
+      <span className="admin-sampled">{copy.refreshPeriod}</span></div>
+    {!data ? <p role="status">{sample.failed ? copy.dispatchUnavailable : copy.loading}</p> : <>
+      <dl className="admin-dispatch-totals">
+        {(['activeAgents', 'activeTasks', 'expiredTickets', 'legacyInvitations'] as const).map(key =>
+          <div key={key}><dt>{copy[key]}</dt><dd>{data[key].toLocaleString(locale)}</dd></div>)}
+      </dl>
+      <p className="admin-sampled">{copy.agentDefinition}</p>
+      <ActorLoad actor={data.actor} locale={locale} copy={copy} />
+      <div className="admin-panel-heading">
+        <h3>{copy.tasks}</h3>
+        {data.tasks.length > 0 && <span className="admin-sampled">{copy.earliestFirst}</span>}
+      </div>
+      {data.tasks.length > 0 ? <TaskList data={data} receivedAt={sample.receivedAt} locale={locale} copy={copy} />
+        : <p>{data.page === 1 ? copy.noTasks : copy.noPageTasks}</p>}
+      {(data.page > 1 || data.activeTasks > data.pageSize) && <nav className="admin-page-links" aria-label={copy.taskPagination}>
+        <button type="button" className="secondary-button" disabled={sample.loading || data.page === 1}
+          onClick={() => setPage(data.page - 1)}><ArrowLeft size={15} aria-hidden="true" />{copy.previousPage}</button>
+        <span>{copy.taskPage.replace('{page}', String(data.page))}</span>
+        <button type="button" className="secondary-button" disabled={sample.loading || data.page * data.pageSize >= data.activeTasks}
+          onClick={() => setPage(data.page + 1)}>{copy.nextPage}<ArrowRight size={15} aria-hidden="true" /></button>
+      </nav>}
+    </>}
   </section>
 }
 
@@ -130,6 +218,7 @@ function Dashboard({ locale, subject, refreshAccount }: { locale: Locale; subjec
   if (error) return <div className="permission-state"><p role="alert">{copy[error]}</p>
     <button type="button" className="secondary-button" onClick={refreshAccount}>{copy.checkAccount}</button></div>
   return <div className="admin-overview-grid">
+    <Dispatch locale={locale} subject={subject} onAccessError={setError} />
     <Presence locale={locale} subject={subject} onAccessError={setError} />
     <Rounds key={location.search} locale={locale} subject={subject} status={query.get('status')} before={query.get('before')} onAccessError={setError} />
   </div>

@@ -4,6 +4,7 @@ const guard = require('./template-contract.cjs')
 
 const site = 'the-omega-institute/lean4human'
 const template = site + '-prover-template'
+const staging = template + '-staging'
 const base = 'a'.repeat(40)
 const head = 'b'.repeat(40)
 const common = 'c'.repeat(40)
@@ -108,6 +109,15 @@ test('authorization is scoped to one repository, PR, base and head', async () =>
     grant.replace(base, common), grant.replace(head, common), grant + '\n']) {
     await assert.rejects(request(site, change, invalid).run, /authorization/)
   }
+})
+
+test('the staging template uses the same paths and a separate grant', async () => {
+  const add = data => data.tree.push({path: '.github/problem-input.json', mode: '100644', sha: head})
+  const grant = staging + '#12@' + base + '..' + head
+  await request(staging, add, grant).run()
+  await assert.rejects(request(staging, add, grant.replace(staging, template)).run, /authorization/)
+  await assert.rejects(request(template, add, grant).run, /authorization/)
+  await assert.rejects(request(staging, add, '').run, /authorization/)
 })
 
 test('missing evidence cannot be authorized, and copies cannot use this check', async () => {

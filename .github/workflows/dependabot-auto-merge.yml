@@ -5,7 +5,7 @@ on:
     types: [opened, reopened, synchronize, ready_for_review]
 permissions: {}
 jobs:
-  auto-merge:
+  classify:
     if: >-
       github.event.pull_request.base.ref == 'dev' &&
       github.event.pull_request.user.login == 'dependabot[bot]' &&
@@ -14,18 +14,117 @@ jobs:
       !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      eligible: ${{ steps.classify.outputs.eligible }}
+    steps:
+      - id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+      - id: classify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPDATES: ${{ steps.metadata.outputs.updated-dependencies-json }}
+        shell: python
+        run: |
+          """Included verbatim in the read-only job. No checkout of the PR."""
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+
+
+          def stable(version):
+              if isinstance(version, str) and re.fullmatch(r"[1-9][0-9]*(?:\.(?:0|[1-9][0-9]*)){2}", version):
+                  return tuple(map(int, version.split(".")))
+
+
+          def admit(pull, commit, updates):
+              if not isinstance(updates, list) or len(updates) != 1 or not isinstance(updates[0], dict):
+                  return False
+              update = updates[0]
+              manifests = {"cargo": ("Cargo.toml", "Cargo.lock"),
+                           "npm_and_yarn": ("package.json", "package-lock.json")}
+              ecosystem = update.get("packageEcosystem")
+              if (ecosystem not in manifests or update.get("dependencyGroup") != ""
+                      or update.get("maintainerChanges") is not False
+                      or update.get("dependencyType") not in ("direct:production", "direct:development")):
+                  return False
+              old, new = stable(update.get("prevVersion")), stable(update.get("newVersion"))
+              if not old or not new or old[0] != new[0] or old >= new:
+                  return False
+              kind = "minor" if new[1] != old[1] else "patch"
+              if update.get("updateType") != f"version-update:semver-{kind}":
+                  return False
+
+              # fetch-metadata reads the first PR commit. Bind that observation to the
+              # event head even if the live PR was updated while the job was waiting.
+              head, signed = pull["head"], commit.get("commit", {})
+              if (pull.get("commits") != 1 or head["sha"] != commit.get("sha")
+                      or not head["ref"].startswith(f"dependabot/{ecosystem}/")
+                      or (commit.get("author") or {}).get("login") != "dependabot[bot]"
+                      or signed.get("verification", {}).get("verified") is not True):
+                  return False
+              name, directory = update.get("dependencyName"), update.get("directory")
+              if not name or not directory or not directory.startswith("/"):
+                  return False
+              message = signed.get("message", "")
+              bumps = re.findall(r"^Bumps (?:\[([^]]+)\]\(\S+\)|(\S+)) from (\S+) to (\S+)\.$",
+                                 message, re.MULTILINE)
+              if (len(bumps) != 1 or (bumps[0][0] or bumps[0][1]) != name
+                      or bumps[0][2:] != (update["prevVersion"], update["newVersion"])
+                      or message.count("\n- dependency-name: ") != 1 or "dependency-group:" in message):
+                  return False
+              files = commit.get("files", [])
+              target = pull.get("base", {}).get("ref")
+              if (not files or len(files) != pull.get("changed_files")
+                      or not target or target != update.get("targetBranch")):
+                  return False
+              # With an explicit target-branch, fetch-metadata includes the branch in
+              # directory. Derive one actual path from the signed files before matching.
+              parent = files[0]["filename"].rpartition("/")[0]
+              actual = "/" + parent
+              if directory not in (actual, f"{actual.rstrip('/')}/{target}"):
+                  return False
+              if not head["ref"].startswith(f"dependabot/{ecosystem}{directory.rstrip('/')}/"):
+                  return False
+              paths = {f"{parent}/{name}" if parent else name for name in manifests[ecosystem]}
+              return all(f.get("status") == "modified" and f.get("filename") in paths for f in files)
+
+
+          def main():
+              pull = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
+              updates = json.loads(os.environ["UPDATES"])
+              route = f"repos/{os.environ['GITHUB_REPOSITORY']}/commits/{pull['head']['sha']}"
+              commit = json.loads(subprocess.check_output(["gh", "api", route], timeout=30))
+              if admit(pull, commit, updates):
+                  with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                      print("eligible=true", file=output)
+              else:
+                  print("::notice::Leave this update open for agent review. Check the signed commit, versions and changed files.")
+
+
+          if __name__ == "__main__":
+              main()
+
+  auto-merge:
+    needs: classify
+    if: needs.classify.outputs.eligible == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
       contents: write
       pull-requests: write
     steps:
       - name: Enable auto-merge after required checks
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_ID: ${{ github.event.pull_request.node_id }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          allow_auto_merge=$(gh api "repos/$GITHUB_REPOSITORY" --jq .allow_auto_merge)
-          if [[ "$allow_auto_merge" != true ]]; then
-            echo "Repository auto-merge is disabled."
-            exit 0
-          fi
-          gh pr merge --auto --merge --match-head-commit "$HEAD_SHA" "$PR_URL"
+          gh api graphql -f query='
+            mutation($pr: ID!, $head: GitObjectID!) {
+              enablePullRequestAutoMerge(input: {
+                pullRequestId: $pr, expectedHeadOid: $head, mergeMethod: MERGE
+              }) { pullRequest { id headRefOid autoMergeRequest { enabledAt } } }
+            }' -f pr="$PR_ID" -f head="$HEAD_SHA"

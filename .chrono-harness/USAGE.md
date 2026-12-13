@@ -85,7 +85,15 @@ Service account grants use the registered `verify.proxy-condition` operation and
 
 ## Dependency updates
 
-This template checks GitHub Actions, web npm packages (including Assistant SDK tags) and API Cargo dependencies daily against the current default branch. Enable **Allow auto-merge** and require the applicable PR checks for that branch to allow passing Dependabot PRs to merge automatically.
+Dependabot checks GitHub Actions, npm packages in `/web` and Cargo dependencies in `/api` on weekdays against `dev`. npm updates have a three-day cooldown except for the Assistant SDK. Copier generates the [scan configuration](../.github/dependabot.yml) from the saved answers.
+
+This repository enables both `dependabot_auto_merge` and `dependabot_compatible_only`. Keep `check` required on `dev` before enabling GitHub's **Allow auto-merge**. The [workflow](../.github/workflows/dependabot-auto-merge.yml) requests a merge only for one verified direct npm or Cargo update in a single signed Dependabot commit from this repository. Both versions must be stable and share a nonzero major version. Only manifests and lockfiles in the corresponding directory qualify. GitHub enforces the expected head and branch requirements.
+
+Agents handle Actions, groups, 0.x, major upgrades, maintainer changes and ambiguous updates. Prioritize security fixes. Review the exact commit, release notes, consumers and affected tests. Fix failures and recheck the original case. For external blockers, link an issue with the impact, failure and recovery condition. Verify the landed commit on `dev` and [applicable staging results](../docs/deployment.zh.md). To pause, disable auto-merge and check pending requests. Disabling only `dependabot_compatible_only` broadens eligibility.
+
+**Verifying a bot merge.** A merge made with a workflow token may omit the `push` run. The maintaining agent reads the merge commit from the merged PR and checks that its second parent is the tested head. Find the [Publish Nyx app](../.github/workflows/publish.yml) run for the merge commit. Reuse that run and its receipt. A passing PR check alone does not establish deployment.
+
+When the landing run is missing and deployment is required, follow the [deployment recovery procedure](../docs/deployment.zh.md) on `dev`. Set `candidate` to the full SHA of the current `dev` tip, `base` to the first parent of the upgrade merge and `initial` to false. Use the values of the repository variables `CD_PROJECT`, `CD_APP` and `STAGING_CD_ORG` for `project`, `app` and `org_id` respectively. Although the form allows an empty `org_id`, `dev` requires the staging organization. If the branch has advanced, verify the upgrade is present in the newer revision and check the affected behavior there. Verify `check` and the `staging-verified` receipt.
 
 Run `mise run harness-setup` once and commit the repository and branch settings before changing dependency updates. Copier's `dependabot_updates` accepts native v2 update entries with `package-ecosystem`, `directory` or `directories`, and `schedule`. For a weekly schedule, use `schedule.interval: weekly`. Put the full desired list under the top-level key `dependabot_updates` in a YAML data file, then apply it with the following command.
 

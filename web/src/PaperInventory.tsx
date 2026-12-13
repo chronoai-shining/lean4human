@@ -142,7 +142,7 @@ export function PaperInventory({ paper, results, locale, copy, route, hash }: {
     const destination = document.getElementById(hash.slice(1))
     if (hash === '#paper-plan' || selected) destination?.scrollIntoView({ block: 'start' })
     if (selected) document.getElementById('point-heading-' + pointNumber)?.focus({ preventScroll: true })
-  }, [filter, pointNumber, selected, hash])
+  }, [filter, pointNumber, Boolean(selected), hash])
 
   return <section className="paper-inventory" aria-labelledby="paper-plan">
     <h2 id="paper-plan" tabIndex={-1}>{copy.dispositionPlan}</h2>

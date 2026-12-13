@@ -43,6 +43,20 @@ export function expectedSubjectHeader(subject: string) {
   return { 'X-Chrono-Expected-Subject': encodeURIComponent(subject) }
 }
 
+export async function readAccountSample<T>(path: string, schema: z.ZodType<T>, subject: string, signal: AbortSignal, request: typeof fetch = fetch) {
+  const response = await request(path, {
+    credentials: 'same-origin', cache: 'no-store', signal,
+    headers: { Accept: 'application/json', ...expectedSubjectHeader(subject) },
+  })
+  if (!response.ok) {
+    const errors: Record<number, string> = { 401: 'signedOut', 403: 'denied', 409: 'accountChanged' }
+    throw new Error(errors[response.status] ?? 'unavailable')
+  }
+  const data = schema.parse(await response.json())
+  if (data && typeof data === 'object' && 'subject' in data && data.subject !== subject) throw new Error('accountChanged')
+  return data
+}
+
 export function signInHref(locale: string, returnTo?: 'agent-activity'): string {
   const params = new URLSearchParams({ lang: locale })
   if (returnTo) params.set('returnTo', returnTo)

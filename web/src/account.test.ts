@@ -1,4 +1,5 @@
 import { startBrowserPresence } from './browserPresence.ts'
+import { assignmentOutcome, readAssignments, type Assignment } from './paperAssignmentModel.ts'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { ALL_MILESTONE_KINDS, authNotice, cliServicePrompt, githubNotice, honorEvidenceHref, paperEvidenceHref, readAccountHonors, readContributions, requestGitHubAccount, readDisclosure, requestSession, signInHref, updateBrowserAccount, type AccountHonors } from './account.ts'
@@ -11,6 +12,55 @@ import zh from './messages/zh/account.json' with { type: 'json' }
 
 const signedIn = { enabled: true, user: { subject: 'person-1', name: 'Ada' } }
 const signedOut = { enabled: true, user: null }
+
+const ticket: Assignment = {
+  roundId: 'a'.repeat(24), title: 'A lemma', status: 'pending', issuedAt: null,
+  expiresAt: '2026-12-12T12:00:00Z', claimed: true, timeoutPenalty: 1, missedAssignments: 2,
+}
+const observation = { subject: 'a/b', observedAt: '2026-12-12T11:00:00Z', tasks: [ticket], watch: null }
+const watched = { roundId: ticket.roundId, reviewed: false, materialOnly: false, missedAssignments: 2 }
+
+test('personal assignments are read-only, bound to the signed-in account and independent of history paging', async () => {
+  const signal = new AbortController().signal
+  const path = '/api/v1/account/paper-assignments'
+  const invitation = { ...ticket, claimed: false, timeoutPenalty: 0 }
+  const first = await readAssignments(observation.subject, undefined, signal, async (url, init) => {
+    assert.equal(url, path)
+    assert.equal(init?.method ?? 'GET', 'GET')
+    assert.equal(init?.credentials, 'same-origin')
+    assert.equal(init?.cache, 'no-store')
+    assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), 'a%2Fb')
+    assert.equal(init?.signal, signal)
+    return Response.json({ ...observation, tasks: [invitation] })
+  })
+  assert.deepEqual(first.tasks, [invitation])
+  await readAssignments(observation.subject, ticket, signal, async url => {
+    assert.equal(url, path + '?watch=' + ticket.roundId)
+    return Response.json({ ...observation, watch: watched })
+  })
+  await assert.rejects(readAssignments('other', undefined, signal, async () => Response.json(observation)), /accountChanged/)
+  await assert.rejects(readAssignments(observation.subject, undefined, signal, async () => new Response(null, { status: 409 })), /accountChanged/)
+  for (const invalid of [{ claimed: undefined }, { timeoutPenalty: -1 }, { expiresAt: 'bad' }, { status: 'completed' }]) {
+    await assert.rejects(readAssignments(observation.subject, undefined, signal, async () =>
+      Response.json({ ...observation, tasks: [{ ...ticket, ...invalid }] })))
+  }
+})
+
+test('assignment changes require an observation of the same round and never infer a debit from the clock', () => {
+  const next = { ...observation, tasks: [], watch: watched }
+  assert.equal(assignmentOutcome(ticket, observation), null)
+  assert.equal(assignmentOutcome(ticket, { ...next, watch: { ...watched, roundId: 'b'.repeat(24) } }), null)
+  assert.equal(assignmentOutcome(ticket, { ...next, tasks: [ticket] }), null)
+  assert.equal(assignmentOutcome(ticket, next), 'assignmentReleased')
+  assert.equal(assignmentOutcome(ticket, { ...next, watch: { ...watched, reviewed: true } }), 'assignmentAccepted')
+  assert.equal(assignmentOutcome(ticket, { ...next, watch: { ...watched, reviewed: true, materialOnly: true } }), 'assignmentMaterialOnly')
+  const debited = { ...watched, missedAssignments: 3 }
+  assert.equal(assignmentOutcome(ticket, { ...next, watch: debited }), 'assignmentMissed')
+  assert.equal(assignmentOutcome(ticket, { ...next, watch: debited, tasks: [{ ...ticket, expiresAt: '2026-12-12T15:00:00Z' }] }), 'assignmentMissed')
+  const legacy = { ...ticket, timeoutPenalty: 0 as const }
+  assert.equal(assignmentOutcome(legacy, next), 'assignmentExempt')
+  assert.equal(assignmentOutcome({ ...legacy, claimed: false }, { ...next, tasks: [legacy] }), null)
+})
 
 test('activity login carries the fixed return destination and the current language', () => {
   for (const locale of ['zh', 'en']) {

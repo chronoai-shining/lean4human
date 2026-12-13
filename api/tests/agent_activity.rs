@@ -2,6 +2,19 @@ use super::*;
 use crate::test_http::expect;
 
 const ACTIVITY: &str = "/api/v1/account/agent-activity";
+const ASSIGNMENTS: &str = "/api/v1/account/paper-assignments";
+
+async fn assignments(app: &App, headers: &HeaderMap, round: &str) -> Value {
+    expect(
+        app,
+        M::GET,
+        &format!("{ASSIGNMENTS}?watch={round}"),
+        headers,
+        Value::Null,
+        200,
+    )
+    .await
+}
 
 async fn activity(app: &App, credentials: &HeaderMap) -> Value {
     expect(app, M::GET, ACTIVITY, credentials, Value::Null, 200).await
@@ -31,6 +44,8 @@ async fn activity_reads_only_current_assignments_own_votes_and_author_receipts()
     let pending = activity(&app, &bob).await;
     let task = &pending["papers"][0];
     assert_eq!(task["assignment"]["expiresAt"], assigned["expiresAt"]);
+    assert_eq!(task["assignment"]["claimed"], true);
+    assert_eq!(task["assignment"]["timeoutPenalty"], 1);
     assert!(task["assignment"]["at"].is_string());
     assert_eq!(task["canReadPaper"], true);
     assert_eq!(task["id"], paper["id"]);
@@ -38,6 +53,12 @@ async fn activity_reads_only_current_assignments_own_votes_and_author_receipts()
     let mut report = ballot(&assigned);
     report["coverage"] = json!("Only Bob's private coverage");
     expect(&app, M::POST, CAST, &agent("bob"), report.clone(), 200).await;
+    let watch = assignments(&app, &bob, paper["id"].as_str().unwrap()).await;
+    assert_eq!(watch["tasks"], json!([]));
+    assert_eq!(
+        watch["watch"],
+        json!({"roundId":paper["id"],"reviewed":true,"materialOnly":false,"missedAssignments":0})
+    );
     let carol_task = claim(&app, "carol").await;
     let mut carol = ballot(&carol_task);
     carol["coverage"] = json!("Only Carol's private coverage");
@@ -182,6 +203,143 @@ async fn activity_reads_only_current_assignments_own_votes_and_author_receipts()
         400,
     )
     .await;
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn current_assignments_are_private_read_only_and_independent_of_history_pagination() {
+    let (app, _server) = fixture().await;
+    let alice = browser(&app, "alice", None);
+    let bob = browser(&app, "bob", None);
+    expect(
+        &app,
+        M::GET,
+        ASSIGNMENTS,
+        &HeaderMap::new(),
+        Value::Null,
+        401,
+    )
+    .await;
+    let mut switched = alice.clone();
+    switched.insert("x-chrono-expected-subject", "bob".parse().unwrap());
+    expect(&app, M::GET, ASSIGNMENTS, &switched, Value::Null, 409).await;
+    for q in ["watch=bad", "account=bob"] {
+        expect(
+            &app,
+            M::GET,
+            &format!("{ASSIGNMENTS}?{q}"),
+            &alice,
+            Value::Null,
+            400,
+        )
+        .await;
+    }
+    let rounds = app.store.db.collection::<Document>("papers");
+    let key = sha256(&json!(["https://issuer.test", "alice"]).to_string());
+    let other = sha256(&json!(["https://other.test", "alice"]).to_string());
+    let round = ObjectId::new();
+    let deadline = DateTime::from_millis(DateTime::now().timestamp_millis() + 60_000);
+    let expires = deadline.try_to_rfc3339_string().unwrap();
+    let original = doc! {"_id":round,"title":"Currently reviewing","owner": &other,"pointCount":1,
+    "status":"adjudicating","tickets":[{"account":&other,"id":"private","expiresAt":deadline,"claimed":true},
+    {"account":&key,"id":"secret","expiresAt":deadline}],
+    "votes":[{"account":&other,"materialOnly":true}],
+    "reviewTimeouts":{&key:1_i64}};
+    rounds.insert_one(&original).await.unwrap();
+    let invitation = assignments(&app, &alice, &round.to_hex()).await;
+    assert_eq!(
+        invitation["tasks"],
+        json!([{"roundId":round.to_hex(),"title":"Currently reviewing","status":"adjudicating",
+        "issuedAt":null,"expiresAt":expires,"claimed":false,"timeoutPenalty":0,"missedAssignments":1}])
+    );
+    let task = activity(&app, &alice).await;
+    assert_eq!(
+        task["papers"][0]["assignment"],
+        json!({"at":null,"expiresAt":expires,"claimed":false,"timeoutPenalty":0})
+    );
+    let honors = "/api/v1/account/honors";
+    let account = expect(&app, M::GET, honors, &alice, Value::Null, 200).await;
+    assert_eq!(account["papers"]["activeAssignments"], 0);
+    assert!(account["papers"].get("nextAssignmentExpiresAt").is_none());
+    assert_eq!(
+        rounds.find_one(doc! {"_id":round}).await.unwrap(),
+        Some(original)
+    );
+    let unknown = assignments(&app, &bob, &round.to_hex()).await;
+    assert_eq!(unknown["tasks"], json!([]));
+    assert_eq!(
+        unknown["watch"],
+        json!({"roundId":round.to_hex(),"reviewed":false,"materialOnly":false,"missedAssignments":0})
+    );
+    assert!(!unknown.to_string().contains("Currently reviewing"));
+    rounds
+        .update_one(doc! {"_id":round}, doc! {"$set":{"tickets.1.claimed":true}})
+        .await
+        .unwrap();
+    let mut history = Vec::new();
+    for _ in 0..21 {
+        history.push(doc!{"_id":ObjectId::new(),"owner":&key,"title":"Earlier submission","status":"returned","pointCount":1});
+    }
+    rounds.insert_many(history).await.unwrap();
+    assert!(!activity(&app, &alice)
+        .await
+        .to_string()
+        .contains("Currently reviewing"));
+    let (status, headers, now) = call(&app, M::GET, ASSIGNMENTS, alice.clone(), Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(now["subject"], "alice");
+    assert!(now["observedAt"].as_str().unwrap().ends_with('Z'));
+    assert!(now["watch"].is_null());
+    assert_eq!(now["tasks"][0]["claimed"], true);
+    assert_eq!(now["tasks"][0]["timeoutPenalty"], 0);
+    assert_eq!(now["tasks"][0]["expiresAt"], expires);
+    let account = expect(&app, M::GET, honors, &alice, Value::Null, 200).await;
+    assert_eq!(account["papers"]["activeAssignments"], 1);
+    assert_eq!(account["papers"]["nextAssignmentExpiresAt"], expires);
+    rounds
+        .update_one(
+            doc! {"_id":round},
+            doc! {"$set":{"status":"withdrawn"},"$unset":{"tickets":""}},
+        )
+        .await
+        .unwrap();
+    let released = assignments(&app, &alice, &round.to_hex()).await;
+    assert_eq!(released["tasks"], json!([]));
+    assert_eq!(released["watch"], invitation["watch"]);
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn watch_reports_a_debit_once_when_the_same_round_is_reassigned() {
+    let (app, _server) = fixture().await;
+    let bob = browser(&app, "bob", None);
+    let paper = create(&app, "author", 'a').await;
+    let id = paper["id"].as_str().unwrap();
+    let original = claim(&app, "bob").await;
+    let live = assignments(&app, &bob, id).await;
+    assert_eq!(live["tasks"][0]["timeoutPenalty"], 1);
+    assert_eq!(live["tasks"][0]["missedAssignments"], 0);
+    assert_eq!(live["tasks"][0]["expiresAt"], original["expiresAt"]);
+    let rounds = app.store.db.collection::<Document>("papers");
+    rounds
+        .update_one(
+            doc! {"_id":ObjectId::parse_str(id).unwrap()},
+            doc! {"$set":{"tickets.0.expiresAt":DateTime::now()}},
+        )
+        .await
+        .unwrap();
+    let due = assignments(&app, &bob, id).await;
+    assert_eq!(due["tasks"], json!([]));
+    assert_eq!(due["watch"]["missedAssignments"], 1);
+    let replacement = claim(&app, "bob").await;
+    assert_ne!(replacement["assignmentId"], original["assignmentId"]);
+    let after = assignments(&app, &bob, id).await;
+    assert_eq!(after["watch"], due["watch"]);
+    assert_eq!(after["tasks"][0]["missedAssignments"], 1);
+    assert_eq!(after["tasks"][0]["expiresAt"], replacement["expiresAt"]);
     app.store.db.drop().await.unwrap();
 }
 

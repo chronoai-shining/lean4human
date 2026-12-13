@@ -1,11 +1,75 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
 import { contributorHref, formatEventTime, languageLocation, isPortalPath, pageHref, parseContributorId, portalPages, resolveRoute, validGitHubId } from './locale.ts'
 import { addTagFilter, allProblems, browseProblems, removeTagFilter, selectedTag, catalogCollections, catalogHref, contributionEvidence, contributionHeading, contributionHref, contributionPrompt, inscriptionDate, maxTagKeyBytes, originByline, problemFormula, problemHref, problemRoute, readProblem, readTags, shortSha, tagName, tagOptions, validInscription, validLiterature } from './problems.ts'
 import enProblems from './messages/en/problems.json' with { type: 'json' }
 import zhProblems from './messages/zh/problems.json' with { type: 'json' }
 import type { ProblemDetail, ProofInscription } from './problems.ts'
 import { dispositions, paperHref } from './paperRoutes.ts'
+
+function catalog(locale: string, file: string): Record<string, string> {
+  return JSON.parse(readFileSync(new URL('./messages/' + locale + '/' + file, import.meta.url), 'utf8'))
+}
+
+test('knowledge graph catalogs have matching keys and placeholders in both languages', () => {
+  const slots = (value: string) => (value.match(/\{[\w-]+\}/g) ?? []).sort()
+  for (const file of ['home.json', 'story.json', 'problems.json', 'papers.json', 'leaderboard.json', 'shell.json']) {
+    const en = catalog('en', file)
+    const zh = catalog('zh', file)
+    assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort(), file)
+    for (const key of Object.keys(en)) {
+      assert.ok(en[key].trim() && zh[key].trim(), file + ':' + key)
+      assert.deepEqual(slots(zh[key]), slots(en[key]), file + ':' + key)
+    }
+  }
+})
+
+test('public messages avoid stock contrasts and promotional clichés', () => {
+  const banned = /不是[^。！？]*而是|赋能|革命性|颠覆|\b(?:world-class|revolutionary)\b|\bnot\b[^.!?]*,\s*but\b|\bit['’]s not\b[^.!?]*,\s*it['’]s\b/i
+  assert.doesNotMatch(readFileSync(new URL('../index.html', import.meta.url), 'utf8'), banned)
+  for (const locale of ['zh', 'en']) {
+    for (const file of readdirSync(new URL('./messages/' + locale, import.meta.url))) {
+      if (!file.endsWith('.json')) continue
+      for (const [key, value] of Object.entries(catalog(locale, file))) {
+        assert.doesNotMatch(value, banned, [locale, file, key].join('/'))
+      }
+    }
+  }
+})
+
+test('the human knowledge graph leads both locales and the manifesto explains its limits', () => {
+  for (const [locale, graph, space, quantum, physics, evidence] of [
+    ['en', 'human knowledge graph', 'logical space', 'quantum information', 'statistical mechanics', 'experiments'],
+    ['zh', '人类知识图谱', '逻辑空间', '量子信息', '统计力学', '实验'],
+  ]) {
+    const home = catalog(locale, 'home.json')
+    const story = catalog(locale, 'story.json')
+    for (const text of [
+      home.eyebrow, home.headline, home.intro, home.frontierTitle, home.frontierAria, home.journeyTitle,
+      story.eyebrow, story.manifestoTitle, story.manifestoLead, story.actsTitle, story.atlasTitle,
+      catalog(locale, 'papers.json').catalogIntro, catalog(locale, 'shell.json').tagline,
+    ]) {
+      assert.ok(text.toLowerCase().includes(graph), text)
+    }
+    assert.ok(story.manifestoLead.toLowerCase().includes(space))
+    assert.doesNotMatch(story.atlasCatalog, /\{count\}|\d/)
+    for (const term of [quantum, physics, 'Target.lean', '¬P']) assert.ok(home.intro.includes(term), term)
+    assert.ok(story.holdsKernelText.toLowerCase().includes(evidence))
+    assert.ok(story.stopsDispositionText.includes('¬P'))
+  }
+})
+
+test('the story atlas reads unfiltered localized tags and ignores invalid optional counts', async () => {
+  const signal = new AbortController().signal
+  const tags = await readTags('en', allProblems, signal, async (url, init) => {
+    assert.equal(url, '/api/v1/problems/tags?locale=en')
+    assert.equal(init?.signal, signal)
+    return Response.json({ tags: [1732, 0, -3, '42', null, undefined].map((problemCount, i) =>
+      ({ category: 'subject', key: String(i), en: 'Analysis', zh: '分析', problemCount })) })
+  })
+  assert.deepEqual(tags.map(tag => tag.problemCount), [1732, 0, undefined, undefined, undefined, undefined])
+})
 
 test('historical attribution uses only the cited names and year in each language', () => {
   const origin = { proposers: ['Ada', 'Emil'], year: 1957, referenceIndex: 1 }
@@ -72,6 +136,10 @@ test('shareable page links use the explicit language and survive switching back 
   }
   assert.equal(pageHref('zh', 'account'), '/zh/account')
   for (const path of ['/api/auth/nyxid/login', '/assets/index.js', '/en/other']) assert.equal(isPortalPath(path), false)
+  const honors = new URL('https://app.test/zh/honors#honors-pillar-papers')
+  assert.equal(isPortalPath(honors.pathname), true)
+  assert.equal(resolveRoute(honors, null).page, 'leaderboard')
+  assert.equal(languageLocation(honors, 'en'), '/en/leaderboard#honors-pillar-papers')
 })
 
 test('published agent quickstart links open the home section in either language', () => {

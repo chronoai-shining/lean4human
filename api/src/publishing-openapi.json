@@ -313,7 +313,7 @@
           }
         ],
         "summary": "Submit an independent source review of the frozen proposition",
-        "description": "Requires problem.review. Supply the two coordinates returned by GET, clause anchors and the reviewer’s mathematical findings. The server constructs the original source packets and computes their digests. A person signing their own target replacement must be a current organization administrator and explicitly attest to checking the independent content review. An identical submission from the same reviewer resumes the recorded review.",
+        "description": "Requires problem.review. Supply the two coordinates returned by GET, clause anchors and the reviewer’s findings about the frozen statement and its source. The server constructs the original source packets and computes their digests. A person signing their own target replacement must be a current organization administrator and explicitly attest to checking the independent content review. An identical submission from the same reviewer resumes the recorded review.",
         "operationId": "submitProblemSourceReview",
         "responses": {
           "200": {
@@ -1211,13 +1211,13 @@
         ]
       },
       "ProblemReferenceInput": {
-        "description": "Use plain text for citations, locators, proposer names and contribution explanations in every language. A formula returns HTTP 400 formula_in_plain_text with the exact field path. Use a DOI or work URL when the original title needs mathematical notation.",
+        "description": "Use plain text for citations, locators, proposer names and contribution explanations in every language. A formula returns HTTP 400 formula_in_plain_text with the exact field path. Use a DOI, official RFC URL or other work URL when the original title needs formal notation.",
         "type": "object",
         "properties": {
           "citation": {"type": "string", "minLength": 1, "maxLength": 2048},
           "url": {"type": "string", "format": "uri", "maxLength": 2048, "description": "Optional HTTP or HTTPS URL."},
-          "locator": {"type": "string", "maxLength": 512, "description": "Theorem, equation, section, or page."},
-          "origin": {"oneOf": [{"$ref": "#/components/schemas/ProblemOriginInput"}, {"type": "null"}], "description": "Historical attribution for the mathematical proposition. Attach it to one located reference. On an unchanged citation, URL and locator, omission preserves its origin and explicit null clears it."},
+          "locator": {"type": "string", "maxLength": 512, "description": "Theorem, equation, specification clause, section, or page."},
+          "origin": {"oneOf": [{"$ref": "#/components/schemas/ProblemOriginInput"}, {"type": "null"}], "description": "Historical attribution for the statement being formalized. Attach it to one located reference. On an unchanged citation, URL and locator, omission preserves its origin and explicit null clears it."},
           "role": {"type": ["string", "null"], "enum": ["written-proof", "open-as-of", "original-conjecture", "prior-solution", null], "description": "Role of this exact citation and locator. Supply null to clear the annotation. Omitting the entire annotation preserves it on an unchanged citation, URL and locator."},
           "asOf": {"type": "string", "format": "date", "description": "YYYY-MM-DD. Required for open-as-of."},
           "contribution": {"oneOf": [{"$ref": "#/components/schemas/ProblemContributionInput"}, {"type": "null"}], "description": "One citation per problem may support a contribution. Supply the role to replace its annotation. A public claim requires a matching verified receipt."},
@@ -1281,7 +1281,7 @@
       },
       "TargetRegistration": {
         "type": "object",
-        "description": "Drafts may omit fields. Publication requires all fields. The publisher supplies the original authors, precise location, prior attribution and the mathematical value in both languages. Use plain text for authors, locator, prior credit and both value fields. Registration freezes these values along with the Lean code.",
+        "description": "Drafts may omit fields. Publication requires all fields. The publisher supplies the original authors, precise location, prior attribution and the value of formalizing the statement in both languages. Use plain text for authors, locator, prior credit and both value fields. Registration freezes these values along with the Lean code.",
         "properties": {
           "kind": {"type":"string","enum":["open-question","written-result"]},
           "authors": {"type":"array","maxItems":128,"items":{"type":"string","maxLength":30000}},
@@ -1308,7 +1308,7 @@
           "source": {"type": "string", "maxLength": 8192, "description": "Plain-text source attribution. Required at publication. Put formulas in statements or assumptions. Formula syntax returns formula_in_plain_text and machine receipt lines return machine_provenance_in_reference, each with a JSON Pointer."},
           "assumptions": {"type": "string", "maxLength": 32768},
           "leanStatement": {"type": "string", "maxLength": 65536, "description": "Complete UTF-8 Target.lean text preserved verbatim in file mode, or a closed Lean Prop expression in proposition mode."},
-          "leanInputKind": {"type": "string", "enum": ["file", "proposition"], "default": "file"},
+          "leanInputKind": {"type": "string", "enum": ["file", "proposition"], "default": "file", "description": "File mode preserves a standalone Lean 4 module verbatim, including any definitions needed to express scientific, mathematical or specification claims. Proposition mode wraps a closed Lean Prop expression in the standard Mathlib template."},
           "tags": {"type": "array", "maxItems": 32, "description": "Categorized bilingual tags. Each new stable key starts with a lowercase ASCII letter and contains lowercase ASCII letters or digits in hyphen-separated words. Keys are unique on the problem. Previously assigned aliases remain valid on edits. Supply both en and zh. Keys and names are trimmed and limited to 192 UTF-8 bytes. When present, tags is the complete replacement. Drafts can be incomplete. Publication and published metadata edits require exactly one primary form after normalization. Missing and conflicting primary forms return HTTP 400 with source_form_required and source_form_conflict respectively.", "items": {"$ref": "#/components/schemas/EditorialTagInput"}},
           "subjects": {"type": "array", "maxItems": 32, "description": "Legacy subject input. New unknown subjects require matching en and zh labels in translations. The English label supplies the stable slug. For an ambiguous or unsuitable slug, submit tags with an explicit key.", "items": {"type": "string", "minLength": 1, "maxLength": 192}},
           "references": {"type": "array", "maxItems": 32, "items": {"$ref": "#/components/schemas/ProblemReferenceInput"}}

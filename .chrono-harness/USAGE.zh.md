@@ -85,9 +85,17 @@ uvx --from copier==9.19.1 copier update --defaults --vcs-ref :current: --answers
 
 ## 依赖更新
 
-模板每天检查 GitHub Actions、网页 npm 包（含 Assistant SDK 标签）和 API 的 Cargo 依赖，更新目标是仓库当前的默认分支。在 GitHub 仓库设置中开启 **Allow auto-merge**，并为该分支指定实际 PR 状态检查为必需，Dependabot PR 便会在检查通过后自动合并。
+Dependabot 在工作日检查 GitHub Actions、`/web` 的 npm 包和 `/api` 的 Cargo 依赖，目标分支是 `dev`。npm 的冷却期为三天，Assistant SDK 除外。[扫描配置](../.github/dependabot.yml)由 Copier 答案生成。
 
-在新仓运行首次 `mise run harness-setup`，提交生成的仓库和分支设置，再调整依赖更新。Copier 的 `dependabot_updates` 接受原生 v2 更新列表。每项使用 `package-ecosystem`、`directory` 或 `directories` 和 `schedule`；例如将现有 `schedule.interval` 从 `daily` 改为 `weekly`。将你要采用的完整列表写入一个 YAML 数据文件，顶层字段为 `dependabot_updates`，然后运行：
+本仓同时启用 `dependabot_auto_merge` 和 `dependabot_compatible_only`。保持 `dev` 的必需检查 `check`，再开启 GitHub 的 **Allow auto-merge**。[合并工作流](../.github/workflows/dependabot-auto-merge.yml)只对同仓 Dependabot 单次签名提交中可核实的单项 npm 或 Cargo 直接依赖升级申请合并。新旧版本必须是同一非零主版本的稳定版，变更限于相应目录的清单和锁文件。GitHub 按申请时的提交和分支要求执行合并。
+
+Actions、分组、0.x、跨主版本、维护者变动和证据不足的更新交给 Agent。先核对 PR 对应的提交、发行说明、实际调用方和受影响的测试。优先处理安全更新。检查失败时按原失败适配并复验，外部阻塞写入关联 Issue，附影响、原始失败和恢复条件。合并后核对 `dev` 落地提交及[适用的 staging 验收](../docs/deployment.zh.md)。需暂停时关闭自动合并并核对已排队的请求。不要仅关闭 `dependabot_compatible_only`，这会放宽合并范围。
+
+**机器人合并后的验收。** GitHub 使用工作流令牌合并时，可能不会触发 `push` 作业。维护 Agent 从已合并的 PR 取得合并提交，核对第二父提交是受检 head。用合并提交查找 [Publish Nyx app](../.github/workflows/publish.yml) 的落地运行。复用已有运行和回执，只有 PR 检查通过还不能证明已部署。
+
+确认缺少落地运行且需要部署时，按[部署恢复说明](../docs/deployment.zh.md)在 `dev` 触发该工作流。`candidate` 填当前 `dev` 顶端的完整 SHA，`base` 填升级合并提交的第一父提交，`initial` 选 false。`project`、`app` 和 `org_id` 分别填仓库变量 `CD_PROJECT`、`CD_APP` 和 `STAGING_CD_ORG` 的值。表单允许留空的 `org_id` 在 `dev` 上必须填写预发布组织。若分支已前移，先确认当前版本仍包含该升级，再在新版补验受影响行为。核对 `check` 和 `staging-verified` 回执。
+
+在新仓运行首次 `mise run harness-setup`，提交生成的仓库和分支设置，再调整依赖更新。Copier 的 `dependabot_updates` 接受原生 v2 更新列表。每项使用 `package-ecosystem`、`directory` 或 `directories` 和 `schedule`。例如将现有 `schedule.interval` 从 `daily` 改为 `weekly`。将你要采用的完整列表写入一个 YAML 数据文件，顶层字段为 `dependabot_updates`，然后运行以下命令。
 
 ```sh
 uvx --from copier==9.19.1 copier update --defaults --vcs-ref :current: --answers-file .chrono-harness/template-answers.yml --data-file updates.yml

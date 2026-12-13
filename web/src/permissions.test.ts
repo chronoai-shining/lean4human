@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { overviewQuery, overviewSchema, presenceSchema, readAdminSample } from './adminPapers.ts'
+import { dispatchSchema, overviewQuery, overviewSchema, presenceSchema } from './adminPapers.ts'
+import { readAccountSample } from './account.ts'
+import { taskCountdown } from './paperAssignmentModel.ts'
 import { expectedSubjectHeader } from './account.ts'
 import { conditionBranches, checkManagementAccess, paperReviewThreshold, requestClaimOptions, requestPermissions, siteClaimValues, validClaimValue } from './permissions.ts'
 
@@ -270,7 +272,7 @@ test('administrator observations bind requests to the active account and preserv
   const at = '2026-12-11T12:00:00Z'
   const path = '/api/v1/admin/presence'
   const zero = { activeAccounts: 0, windowSeconds: 90, observedAt: at }
-  const result = await readAdminSample(path, presenceSchema, subject, signal, async (url, init) => {
+  const result = await readAccountSample(path, presenceSchema, subject, signal, async (url, init) => {
     assert.equal(url, path)
     assert.equal(init?.cache, 'no-store')
     assert.equal(init?.credentials, 'same-origin')
@@ -279,9 +281,9 @@ test('administrator observations bind requests to the active account and preserv
   })
   assert.deepEqual(result, zero)
   for (const [status, error] of [[401, 'signedOut'], [403, 'denied'], [409, 'accountChanged'], [503, 'unavailable']] as const) {
-    await assert.rejects(readAdminSample(path, presenceSchema, subject, signal, async () => new Response(null, { status })), { message: error })
+    await assert.rejects(readAccountSample(path, presenceSchema, subject, signal, async () => new Response(null, { status })), { message: error })
   }
-  await assert.rejects(readAdminSample(path, presenceSchema, subject, signal, async () => Response.json({ ...zero, activeAccounts: null })))
+  await assert.rejects(readAccountSample(path, presenceSchema, subject, signal, async () => Response.json({ ...zero, activeAccounts: null })))
   assert.equal(presenceSchema.safeParse({ ...zero, observedAt: 'local noon' }).success, false)
 })
 
@@ -300,6 +302,37 @@ test('round observation keeps private titles and unknown receipt counts distingu
   assert.equal(query, '?status=changes-requested&before=' + id)
   assert.equal(overviewQuery(null, null), '')
   assert.equal(overviewQuery('blocked', null), '?status=blocked')
-  await assert.rejects(readAdminSample('/api/v1/admin/papers/overview' + query, overviewSchema, 'another', signal,
+  await assert.rejects(readAccountSample('/api/v1/admin/papers/overview' + query, overviewSchema, 'another', signal,
     async () => Response.json(sample)), { message: 'accountChanged' })
+})
+
+test('dispatch keeps account, ticket and worker counts separate even when the actor cannot report its load', async () => {
+  const sample = {
+    subject, observedAt: '2026-12-11T12:00:00Z', page: 1, pageSize: 20,
+    activeAgents: 1, activeTasks: 2, legacyInvitations: 3, expiredTickets: 4,
+    tasks: [
+      { roundId: 'a'.repeat(24), title: 'First', status: 'pending', issuedAt: null, expiresAt: '2026-12-11T12:00:05Z' },
+      { roundId: 'b'.repeat(24), title: 'Second', status: 'adjudicating', issuedAt: '2026-12-11T11:00:00Z', expiresAt: '2026-12-11T13:00:00Z' },
+    ],
+    actor: { state: 'unreachable', leaseUntil: '2026-12-11T12:00:15Z', load: null },
+  }
+  const path = '/api/v1/admin/papers/dispatch?page=1'
+  assert.deepEqual(await readAccountSample(path, dispatchSchema, subject, signal, async () => Response.json(sample)), sample)
+  await assert.rejects(readAccountSample(path, dispatchSchema, 'someone else', signal, async () => Response.json(sample)), { message: 'accountChanged' })
+  const load = { queuedAccounts: 0, blockedAccounts: 1, busyWorkers: 2, totalWorkers: 4,
+    pendingAccounts: 3, accountLimit: 100, uncertainAccounts: 0 }
+  const actor = { ...sample.actor, state: 'available', load }
+  assert.deepEqual(dispatchSchema.parse({ ...sample, actor }).actor.load, load)
+  assert.equal(dispatchSchema.safeParse({ ...sample, actor: { ...actor, load: null } }).success, false)
+  assert.equal(dispatchSchema.safeParse({ ...sample, activeAgents: null }).success, false)
+})
+
+test('task countdown uses sample time and monotonic elapsed time through the exact deadline', () => {
+  const observed = '2026-12-11T12:00:00Z'
+  const expires = '2026-12-11T22:00:00+08:00'
+  assert.equal(taskCountdown(observed, expires, 0), '02:00:00')
+  assert.equal(taskCountdown(observed, expires, 3_475_000), '01:02:05')
+  assert.equal(taskCountdown(observed, expires, 7_199_999), '00:00:01')
+  assert.equal(taskCountdown(observed, expires, 7_200_000), null)
+  assert.equal(taskCountdown(observed, expires, 7_201_000), null)
 })

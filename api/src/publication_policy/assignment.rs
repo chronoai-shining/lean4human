@@ -16,6 +16,39 @@ pub(crate) fn expires_at(issued_ms: i64) -> Option<i64> {
     issued_ms.checked_add(7_200_000)
 }
 
+/// Reclaiming a legacy invitation occupies a seat without introducing a debit.
+#[cfg_attr(verus_keep_ghost, verus_spec(terms => ensures
+    terms.0 == (claimed == Some(true)),
+    terms.1 == (if penalty == Some(1i32) { 1u8 } else { 0u8 }),
+))]
+pub(crate) fn ticket_terms(claimed: Option<bool>, penalty: Option<i32>) -> (bool, u8) {
+    (
+        matches!(claimed, Some(true)),
+        if matches!(penalty, Some(1)) { 1 } else { 0 },
+    )
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const DISPATCH_PAGE_SIZE: i64 = 20;
+
+/// An empty source still supplied a measurement. Only a double outage hides the summary.
+#[cfg_attr(verus_keep_ghost, verus_spec(show => ensures show == (recent || workload)))]
+pub(crate) fn review_activity_available(recent: bool, workload: bool) -> bool {
+    recent || workload
+}
+
+/// One-based pages over the current deadline order. MongoDB's skip is signed.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r is Some <==> page > 0,
+    r matches Some(skip) ==> skip == (page as int - 1) * 20 && skip >= 0,
+))]
+pub(crate) fn dispatch_offset(page: u32) -> Option<i64> {
+    if page == 0 {
+        return None;
+    }
+    Some((page as i64 - 1) * DISPATCH_PAGE_SIZE)
+}
+
 /// The DB filters eligible rows before random sampling. Recompute their capacity
 /// from the stored inputs for the reservation that the actor will actually use.
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures

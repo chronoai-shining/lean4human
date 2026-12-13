@@ -30,6 +30,7 @@ pub(crate) struct LatestEvidence {
 
 #[derive(Default, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+/// Verified proof contributions to published statements across formalizable domains.
 pub(crate) struct ProofHonors {
     linked: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

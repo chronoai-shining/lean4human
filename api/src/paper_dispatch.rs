@@ -40,6 +40,21 @@ pub(crate) use scheduler::PENDING_LIMIT;
 #[derive(Serialize, Deserialize)]
 struct Assign(String);
 
+#[derive(Serialize, Deserialize)]
+struct ReadLoad(String);
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Load {
+    queued_accounts: usize,
+    blocked_accounts: usize,
+    busy_workers: usize,
+    total_workers: usize,
+    pending_accounts: usize,
+    account_limit: usize,
+    uncertain_accounts: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 enum Failure {
     Restricted,
@@ -130,8 +145,14 @@ impl Node {
         timed_result("dispatch.remote", self.send_remote(owner, msg)).await
     }
 
-    // verus-boundary 161a3ea07787fe9f55c81128e034e2a0f3324f6caa7dacafc406f642fe823b1a Deserializes the stored remote actor address, connects to the peer and maps the Kameo reply or error.
-    async fn send_remote(&self, owner: &Document, msg: Assign) -> Result<Value> {
+    // verus-boundary 0bc4464d82707335bb3c24332457e79746b4bde3add01a96e738e5e8a1d4b05e Deserializes the stored remote actor reference and connects to its private network peer.
+    async fn remote(
+        network: &ActorNetwork,
+        owner: &Document,
+    ) -> Result<RemoteActorRef<AssignmentActor>> {
+        // Kameo needs the process swarm to deserialize a remote reference.
+        // A monitoring request can be this replica's first actor operation.
+        let local = network.peer().await.map_err(|_| DOWN)?;
         let target: RemoteActorRef<AssignmentActor> =
             rmp_serde::from_slice(owner.get_binary_generic("actor").map_err(|_| DOWN)?)
                 .map_err(|_| DOWN)?;
@@ -141,13 +162,13 @@ impl Node {
             .map_err(|_| DOWN)?
             .parse::<Multiaddr>()
             .map_err(|_| DOWN)?;
-        self.network
-            .peer()
-            .await
-            .map_err(|_| DOWN)?
-            .connect(peer, address)
-            .await
-            .map_err(|_| NO_HOST)?;
+        local.connect(peer, address).await.map_err(|_| NO_HOST)?;
+        Ok(target)
+    }
+
+    // verus-boundary 9550b4b6a8123fe3b243c390267a4db23967b50dc8a50c65bcb9fcd63235b0ad Sends an assignment to its connected Kameo actor and maps the reply or error.
+    async fn send_remote(&self, owner: &Document, msg: Assign) -> Result<Value> {
+        let target = Self::remote(&self.network, owner).await?;
         summer::tracing::info!(event="paper_dispatch_forwarded", entry=%self.incarnation,
             holder=owner.get_str("incarnation").map_err(|_| DOWN)?);
         target.ask(&msg).await.map_err(|error| match error {
@@ -164,6 +185,67 @@ impl Node {
         endpoint.insert("incarnation", &self.incarnation);
         vec![doc! {"$set":endpoint}, renew()]
     }
+}
+
+// verus-boundary ab6a7c6db54bd05e341e67d33ff05ca905fe51bd6610d38710c7460fa9ed155c Sends a read-only Kameo message to the registered local or remote actor without starting a dispatch node.
+async fn read_load(app: &App, owner: &Document, incarnation: &str) -> Result<Load> {
+    let msg = ReadLoad(incarnation.to_owned());
+    if let Some(node) = app
+        .paper_dispatch
+        .node
+        .get()
+        .filter(|n| n.incarnation == incarnation)
+    {
+        return node.actor.ask(msg).await.map_err(|_| DOWN);
+    }
+    Node::remote(&app.actor_network, owner)
+        .await?
+        .ask(&msg)
+        .await
+        .map_err(|_| DOWN)
+}
+
+// verus-boundary 2c902dea47cf89c64b5d4d728dd09c12bab424a650322301732e17b9433ae702 Reads the owner and lease against MongoDB server time, then publishes only a generation-checked Kameo reply via dispatch_load.
+pub(crate) async fn snapshot(app: &App) -> Result<Value> {
+    let collection = directory(app);
+    let read_owner = || {
+        collection.find_one(doc! {"_id":OWNER})
+        .projection(doc! {"incarnation":1, "actor":1, "address":1, "until":1, "live":{"$gt":["$until","$$NOW"]}})
+    };
+    let unassigned = || serde_json::json!({"state":"unassigned", "leaseUntil":null, "load":null});
+    let Some(owner) = read_owner().await? else {
+        return Ok(unassigned());
+    };
+    let incarnation = owner.get_str("incarnation").map_err(|_| DOWN)?;
+    let (current, reply) = if owner.get_bool("live").map_err(|_| DOWN)? {
+        let reply =
+            tokio::time::timeout(Duration::from_secs(2), read_load(app, &owner, incarnation))
+                .await
+                .ok()
+                .and_then(Result::ok);
+        let Some(current) = read_owner().await? else {
+            return Ok(unassigned());
+        };
+        (current, reply)
+    } else {
+        (owner.clone(), None)
+    };
+    let live = current.get_bool("live").map_err(|_| DOWN)?;
+    let same_owner = current.get_str("incarnation").map_err(|_| DOWN)? == incarnation;
+    let until = current
+        .get_datetime("until")
+        .map_err(|_| DOWN)?
+        .try_to_rfc3339_string()
+        .map_err(|_| DOWN)?;
+    let load = crate::publication_policy::paper_workflow::dispatch_load(live, same_owner, reply);
+    let state = if !live {
+        "expired"
+    } else if load.is_some() {
+        "available"
+    } else {
+        "unreachable"
+    };
+    Ok(serde_json::json!({"state":state,"leaseUntil":until,"load":load}))
 }
 
 // verus-boundary c796219fb9e8312a35a129e114cf4eb65adac96c1cdb7d74d9c79861f67b1ffc Reads or starts the dispatch node, conditionally takes ownership of an expired MongoDB lease and applies takeover_owner before forwarding a losing writer's request.
