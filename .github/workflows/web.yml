@@ -48,6 +48,9 @@ jobs:
             grep -Fq 'id="root"' "$RUNNER_TEMP/page.html"
             test "$cache" = "no-cache"
           done
+          missing=$(curl --silent --show-error --output /dev/null --write-out '%{http_code} %header{cache-control}' \
+            http://127.0.0.1:8080/assets/missing.js)
+          test "$missing" = "404 no-store"
           for alias in www.lean4human.org lean4human-lean4human.apps.nyxid.ai; do
             destination=$(curl --silent --show-error --output /dev/null --write-out '%{http_code} %{redirect_url}' \
               --header "Host: $alias" "http://127.0.0.1:8080$account_url")
