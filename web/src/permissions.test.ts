@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { dispatchSchema, overviewQuery, overviewSchema, presenceSchema, researchPath, researchSchema, researchTasks } from './adminPapers.ts'
+import { dispatchSchema, latestDelivery, overviewQuery, overviewSchema, presenceSchema, researchPath, researchSchema, researchTasks } from './adminPapers.ts'
 import { readAccountSample } from './account.ts'
 import { taskCountdown } from './paperAssignmentModel.ts'
 import { expectedSubjectHeader } from './account.ts'
@@ -365,6 +365,33 @@ test('research monitoring separates anonymous self-reports, subscriptions, accep
     },
   }
   assert.deepEqual(await readAccountSample(path, researchSchema, subject, signal, async () => Response.json(sample)), sample)
+  const stateCounts = { waiting: 2, offered: 0, received: 0, accepted: 0, lost: 1, unknown: 1 }
+  const lastEventAt = {
+    offered: '2026-12-13T16:01:00+01:00', received: observedAt, accepted: observedAt,
+    completed: null, skipped: null, expired: null,
+  }
+  const full = {
+    ...sample,
+    subscriptions: { ...sample.subscriptions, lost: 1, intake: 'online', stateCounts, waitingReasons: { no_candidates: 1, recent: 1 } },
+    history: { ...sample.history, windowStart: '2026-12-12T15:16:14Z',
+      coverage: { warmup: true, gap: true, truncated: false },
+      lastReviewAt: { ...sample.history.lastReviewAt, expired: null, cancelled: observedAt },
+      tasks: sample.history.tasks.map(row => ({ ...row, lastEventAt })),
+    },
+  }
+  const parsed = researchSchema.parse(full)
+  assert.deepEqual(parsed, full)
+  assert.deepEqual(latestDelivery(parsed.history!.tasks[0].lastEventAt), { at: observedAt, events: ['received', 'accepted'] })
+  assert.equal(latestDelivery(researchSchema.parse(sample).history!.tasks[0].lastEventAt), undefined)
+  assert.equal(latestDelivery({ ...lastEventAt, offered: null, received: null, accepted: null }), null)
+  for (const intake of ['none', 'lost', 'unknown']) {
+    const subscriptions = { ...full.subscriptions, intake, online: 0, total: 0, rows: [], waitingReasons: {},
+      stateCounts: { ...stateCounts, waiting: 0, lost: Number(intake === 'lost'), unknown: Number(intake === 'unknown') } }
+    assert.equal(researchSchema.parse({ ...sample, subscriptions }).subscriptions?.intake, intake)
+  }
+  assert.equal(researchSchema.safeParse({ ...sample, subscriptions: { ...full.subscriptions, waitingReasons: { recent: -1 } } }).success, false)
+  assert.equal(researchSchema.safeParse({ ...sample, history: { ...sample.history, tasks: sample.history.tasks.map(t =>
+    ({ ...t, lastEventAt: { ...lastEventAt, offered: 'invalid' } })) } }).success, false)
   await assert.rejects(readAccountSample(path, researchSchema, 'another', signal, async () => Response.json(sample)), { message: 'accountChanged' })
   const partial = { ...sample, presence: null, subscriptions: null, subscribers: null, history: null }
   assert.deepEqual(researchSchema.parse(partial), partial)
