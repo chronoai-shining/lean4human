@@ -32,6 +32,18 @@
     "registration_config": ".chrono-harness/config.json",
     "facts_config": ".chrono-harness/config.json",
     "units": {
+      "transparency": {
+        "tests": [
+          "test:transparency-tests"
+        ],
+        "report_path": ".chrono-harness/state/transparency/check.json"
+      },
+      "transparency-source": {
+        "tests": [
+          "test:transparency-source-tests"
+        ],
+        "report_path": ".chrono-harness/state/transparency-source/check.json"
+      },
       "api": {
         "tests": [
           "test:api-tests"
