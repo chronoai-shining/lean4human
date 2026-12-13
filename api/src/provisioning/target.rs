@@ -1507,7 +1507,7 @@ fn register_paths(contents: &[u8], generated: &[&str]) -> Result<Option<String>,
     Ok(Some(result))
 }
 
-// verus-boundary 18e459d093fbbc27cfd31985e439bc8f42c9971d25c359c516d668348495504e Builds the public target from the verified registry, owner admission, elaboration evidence and GitHub paths.
+// verus-boundary 6a0f383c261d6dc075d68b1c1474f35177f12023d11e6447b771ed9ed3dd9a8b Builds the public target from the verified registry, owner admission, elaboration evidence and GitHub paths.
 pub(super) async fn read_ready(
     session: &ReadSession<'_>,
     repository: &Repository,
@@ -1701,7 +1701,7 @@ pub(in crate::provisioning) use source_review::{
     deliver_source_review, source_review_branch, ReviewDelivery,
 };
 
-// verus-boundary 4d50d6546e207d3f9701ca36eab3c8e26dcd8f3589baf2bdfac02b15e1e2aab1 Checks PR and actor authority, then batches pinned files separately for the pull and admitted heads and applies owner_admission and supports_source.
+// verus-boundary 9aa191fb36780b24ad7a29ff2390629f2291ecac0b22761ea6de607990823d15 Checks PR and actor authority, then batches pinned files separately for the pull and admitted heads and applies owner_admission and supports_source.
 async fn read_owner_admission(
     session: &ReadSession<'_>,
     repo: &Repository,

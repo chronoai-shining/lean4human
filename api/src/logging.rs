@@ -42,7 +42,7 @@ pub(crate) async fn timed_result<T, E>(
     result
 }
 
-// verus-boundary 3433aea156a68e082fa66a31d426e44284e17c2420a1b05e07230831dbfa12d1 Reads matched Axum routes and credential-header presence, assigns a request ID and emits the level and diagnostic payload selected by request_log.
+// verus-boundary dc9dff082b95644c089facefbe2efc7b43318032019e68bc525fad3b22265e31 Reads matched Axum routes and credential-header presence, assigns a request ID and emits the level and diagnostic payload selected by request_log.
 pub(super) async fn request(mut request: Request, next: Next) -> Response {
     let started = Instant::now();
     let id = Uuid::new_v4();

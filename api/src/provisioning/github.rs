@@ -1744,7 +1744,7 @@ fn branch_validator(bytes: &[u8]) -> Option<(reqwest::header::HeaderValue, Commi
 }
 
 impl<'a> ReadSession<'a> {
-    // verus-boundary d11c7da939eef56395dcc7f2c69d85567718aecabe7982f084698e1fb8773048 Bind serialized metadata coordinates to the current deployment, installation, read scope and user grant.
+    // verus-boundary 0fdd1a14023c64eb7866a6dbfcc8578de4ac7499830740ce56677a9bdc4a934f Bind serialized metadata coordinates to the current deployment, installation, read scope and user grant.
     fn metadata(&self, coordinates: impl Serialize) -> Option<super::file_reads::RedisFile<'_>> {
         let redis = self.github.file_routes.as_ref()?.cache.as_ref()?;
         Some(super::file_reads::RedisFile::new(
@@ -2769,7 +2769,7 @@ fn github_api_path(path: &str) -> &str {
     }
 }
 
-// verus-boundary 56abbc0bba125a539bed0c30cea833b026e60fb0fc8a856edea931194d618348 Logs quota_rejection outcomes before external I/O and records the reqwest request and response outcomes.
+// verus-boundary 5e5b50a332a18a736ccd76c01a154441d7007b0cfaceaf038582ae8332b9d8c1 Logs quota_rejection outcomes before external I/O and records the reqwest request and response outcomes.
 async fn send_logged(
     request: RequestBuilder,
     code: FailureCode,
