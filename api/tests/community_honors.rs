@@ -1422,7 +1422,8 @@ async fn problem_charted_works_link_to_confirmed_and_provisional_catalog_keys() 
                 "translations":{"zh":{"citation":"已确认论文","locator":"第 3 页"}}},
             {"role":"open-as-of","url":arxiv,"citation":"Duplicate source","locator":"p. 7"},
             {"role":"open-as-of","url":provisional,"citation":"Original citation",
-                "translations":{"en":{"citation":"English citation","locator":"Lemma 4"}}},
+                "translations":{"en":{"citation":"English citation","locator":"Lemma 4"},
+                    "zh":{"citation":"$Q_n$","locator":"k = 2"}}},
         ],
     });
     db.collection::<Document>("proofProblems")
@@ -1458,6 +1459,8 @@ async fn problem_charted_works_link_to_confirmed_and_provisional_catalog_keys() 
     assert_eq!(charted[0]["confirmed"], true);
     assert_eq!(charted[1]["title"], "English citation");
     assert_eq!(charted[1]["locator"], "Lemma 4");
+    assert_eq!(charted[1]["title"], detail["references"][2]["citation"]);
+    assert_eq!(charted[1]["locator"], detail["references"][2]["locator"]);
     assert_eq!(charted[1]["sourceUrl"], provisional);
     assert_eq!(charted[1]["confirmed"], false);
     assert!(charted[1]["workId"]
@@ -1477,6 +1480,11 @@ async fn problem_charted_works_link_to_confirmed_and_provisional_catalog_keys() 
         .await;
         assert_eq!(result["work"]["id"], work_id);
         assert_eq!(result["problems"][0]["problemId"], OPEN);
+        if reference["sourceUrl"] == provisional {
+            assert_eq!(result["problems"][0]["locator"], "Lemma 4");
+            assert_eq!(result["work"]["title"], "English citation");
+            assert!(list["works"].as_array().unwrap().contains(&result["work"]));
+        }
         assert_eq!(result["work"]["roundCount"], 0);
         assert!(result["work"].get("latestRoundId").is_none());
         assert!(result.get("topology").is_none());

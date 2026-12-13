@@ -24,7 +24,7 @@ pub(super) struct Detail {
 
 // Normalize the ready problem's direct references into rows with the same
 // keys as public round receipts. Never infer a work from a problem title.
-// verus-boundary 8f2e433db827e69159a5ea08d0e9af85b7add98267a8c021dc95e5acb95fcf06 Builds the MongoDB plan projecting work keys and original reference coordinates from ready problem records.
+// verus-boundary 7260884febc39a403d7eb797cc633d2ef92331f61f263d8c080c77634b3d65ef Builds the MongoDB plan projecting work keys and original reference coordinates from ready problem records.
 fn direct_rows(locale: &str, work: Option<&str>) -> Vec<Document> {
     let mut filter = problems::ready();
     if let Some(id) = work {
@@ -39,9 +39,12 @@ fn direct_rows(locale: &str, work: Option<&str>) -> Vec<Document> {
         doc! {"$project":{"_id":0,"kind":{"$literal":"problem"},"key":"$problemId",
         "work":{"$cond":["$workSources.confirmed","$workSources.id",{"$concat":["$workSources.id",".","$problemId"]}]},
         "confirmed":"$workSources.confirmed","citationKey":"$workSources.citationKey","url":"$workSources.url",
-        "label":problems::work_reference_text(locale,"$ref","citation",["$workSources.citationKey".into(),"$problemId".into()]),
+        "reference":{"locale":{"$literal":locale},"text":{"citation":"$ref.citation",
+            "locator":"$ref.locator","translations":"$ref.translations"}},
+        "label":{"$ifNull":[format!("$ref.translations.{locale}.citation"),"$ref.translations.en.citation",
+            "$ref.citation","$workSources.citationKey","$problemId"]},
         "citationTerms":{"$concat":[{"$ifNull":["$ref.citation",""]}," ",{"$ifNull":["$ref.translations.en.citation",""]}," ",{"$ifNull":["$ref.translations.zh.citation",""]}]},
-        "locator":problems::work_reference_text(locale,"$ref","locator",[Bson::Null]),
+        "locator":{"$ifNull":[format!("$ref.translations.{locale}.locator"),"$ref.translations.en.locator","$ref.locator",Bson::Null]},
         "title":problems::translated(locale,"title","$title"),"status":{"$ifNull":["$publicEvidence.status","unknown"]}}},
     ]
 }
@@ -80,13 +83,35 @@ fn round_rows(locale: &str, work: Option<&str>) -> Vec<Document> {
     ]
 }
 
-// verus-boundary 61da7c3bbc0dd1d2f86c1e265c6a7453122c9de48d14e1385509fdf894ac5328 Builds the work aggregation with the tree entries allowed by tree_access.
-fn entities(locale: &str, id: Option<&str>, query: &str, paused: bool) -> Vec<Document> {
+// verus-boundary 769be2ba960fe2e6284d54e2397d9688bc1668170bf8ab3a8b3b2f6d853809ef Applies the common grouping and search plan to the direct sources and public rounds.
+fn entities(locale: &str, id: Option<&str>, query: &str) -> Vec<Document> {
+    group_sources(source_rows(locale, id), id, query, entity_group())
+}
+
+// verus-boundary 83b76044bce712904b25ebc4b40a0fe38258f80febac91e8c04218bb4dfda50d Combines the two public source pipelines before grouping.
+fn source_rows(locale: &str, id: Option<&str>) -> Vec<Document> {
     let mut stages = direct_rows(locale, id);
     stages.push(doc! {"$unionWith":{"coll":"papers","pipeline":round_rows(locale,id)}});
-    if publication_policy::paper_tree::tree_access(paused, true) {
-        stages.push(doc! {"$unionWith":{"coll":"papers","pipeline":tree::entries(locale,id)}});
-    }
+    stages
+}
+
+// verus-boundary c6dbeb05d215d3144eb5e7406340b9c51fcb55cb7857089ae58c317a0308ff99 Groups source rows by the public work and entity keys and preserves the selected direct reference for localization.
+fn entity_group() -> Document {
+    doc! {"_id":{"work":"$work","kind":"$kind","key":"$key"},
+    "label":{"$first":{"$ifNull":["$reference","$label"]}},"url":{"$first":"$url"},
+    "locator":{"$first":{"$ifNull":["$reference","$locator"]}},
+    "confirmed":{"$first":"$confirmed"},"title":{"$first":"$title"},"status":{"$first":"$status"},
+    "pointCount":{"$first":"$pointCount"},"matched":{"$max":"$matched"},
+    "graph":{"$first":"$graph"},"charted":{"$max":"$charted"}}
+}
+
+// verus-boundary d94583761eb38978acbe735dcddac2bee8fcb95dfff8886d84eb0b665d5aae5c Encodes the MongoDB search, sort and grouping stages for the selected sources.
+fn group_sources(
+    mut stages: Vec<Document>,
+    id: Option<&str>,
+    query: &str,
+    group: Document,
+) -> Vec<Document> {
     if let Some(id) = id {
         stages.push(doc! {"$match":{"work":id}});
     }
@@ -97,14 +122,9 @@ fn entities(locale: &str, id: Option<&str>, query: &str, paused: bool) -> Vec<Do
         doc! {"$regexMatch":{"input":{"$concat":[{"$ifNull":["$label",""]}," ",{"$ifNull":["$citationTerms",""]}," ",{"$ifNull":["$citationKey",""]}," ",{"$ifNull":["$url",""]}]},"regex":pattern,"options":"i"}}
     };
     stages.extend([
-        doc!{"$set":{"matched":matched}},
-        doc!{"$sort":{"work":1,"kind":1,"key":1,"url":1,"locator":1}},
-        doc!{"$group":{"_id":{"work":"$work","kind":"$kind","key":"$key"},
-            "treeId":{"$first":"$treeId"},"revision":{"$first":"$revision"},
-            "label":{"$first":"$label"},"url":{"$first":"$url"},"locator":{"$first":"$locator"},
-            "confirmed":{"$first":"$confirmed"},"title":{"$first":"$title"},"status":{"$first":"$status"},
-            "pointCount":{"$first":"$pointCount"},"matched":{"$max":"$matched"},
-            "graph":{"$first":"$graph"},"charted":{"$max":"$charted"}}},
+        doc! {"$set":{"matched":matched}},
+        doc! {"$sort":{"work":1,"kind":1,"key":1,"url":1,"locator":1}},
+        doc! {"$group":group},
     ]);
     stages
 }
@@ -187,9 +207,57 @@ fn work_summary(row: &Document) -> Result<Value> {
     Ok(value)
 }
 
-// verus-boundary ba33f2b1e28a30decc8a08779ec6ad18ba27ac7fbc6ff5b8777b00a9f0ba6384 Encodes a public facet document that contains only response fields.
+// Direct references retain their translations through search, sorting and pagination.
+// Paper round titles and locator keys are scalar values and stay unchanged.
+// verus-boundary 088c11ce620dde37eeeaac9d58f8fc07a8d99439002a667b3bb6d9fac63ed8fd Decodes projected BSON references and serializes the public field selected by Reference::localized.
 fn plain_row(row: &Document) -> Result<Value> {
-    serde_json::to_value(row).map_err(|_| DATA)
+    let mut value = serde_json::to_value(row).map_err(|_| DATA)?;
+    for field in ["title", "locator"] {
+        if let Ok(source) = row.get_document(field) {
+            let text = source.get_document("text").map_err(|_| DATA)?;
+            let reference: publishing::Reference =
+                bson::deserialize_from_document(text.clone()).map_err(|_| DATA)?;
+            let public = reference.localized(source.get_str("locale").map_err(|_| DATA)?);
+            value[field] = if field == "title" {
+                json!(public.citation)
+            } else {
+                json!(public.locator)
+            };
+        }
+    }
+    Ok(value)
+}
+
+#[cfg(test)]
+mod reference_tests {
+    use super::*;
+
+    #[test]
+    fn display_uses_readable_translations_without_changing_round_keys() {
+        let source = doc! {"locale":"zh","text":{
+            "citation":"Original", "locator":"k = 2",
+            "translations":{"zh":{"citation":"$Q_n$", "locator":"n ≥ 7"},
+                "en":{"citation":"English", "locator":"Section six"}}
+        }};
+        let summary = work_summary(&doc! {"title": &source, "id":"work"}).unwrap();
+        assert_eq!(summary["title"], "English");
+        let problem = plain_row(&doc! {"title":"Problem","locator":source}).unwrap();
+        assert_eq!(problem, json!({"title":"Problem","locator":"Section six"}));
+        let round = doc! {"title":"Round", "locator":"$Q_n$"};
+        assert_eq!(plain_row(&round).unwrap()["locator"], "$Q_n$");
+    }
+
+    #[test]
+    fn unreadable_or_missing_locators_preserve_the_source_link() {
+        for text in [doc! {"citation":"$Q_n$","locator":"k = 2"}, doc! {}] {
+            let source = doc! {"locale":"zh","text":text};
+            let row = doc! {"title": &source, "locator":source, "sourceUrl":"https://example.org"};
+            assert_eq!(
+                plain_row(&row).unwrap(),
+                json!({"title":"参考文献","locator":null,"sourceUrl":"https://example.org"})
+            );
+        }
+    }
 }
 
 // verus-boundary a3135548f695432dfe1d9a2681ee8a124521484d9a06f122dabc9725699b919c Removes the internal attribution document and encodes the public round summary.
@@ -321,10 +389,22 @@ fn topology(row: &Document) -> Result<Value> {
     Ok(value)
 }
 
+// verus-boundary 7caad06f5daf3aec031328fd504c182842fa7f70250f083e21821737de455e1c Adds the edition pipeline and edition coordinates only when tree_access allows them.
+fn visible_entities(locale: &str, id: Option<&str>, query: &str, paused: bool) -> Vec<Document> {
+    if !publication_policy::paper_tree::tree_access(paused, true) {
+        return entities(locale, id, query);
+    }
+    let mut rows = source_rows(locale, id);
+    rows.push(doc! {"$unionWith":{"coll":"papers","pipeline":tree::entries(locale,id)}});
+    let mut group = entity_group();
+    group.extend(doc! {"treeId":{"$first":"$treeId"},"revision":{"$first":"$revision"}});
+    group_sources(rows, id, query, group)
+}
+
 #[utoipa::path(get,path="/api/v1/paper-works",operation_id="listPaperWorks",
 params(("q"=Option<String>, Query, description="Search by title, citation, DOI, arXiv identifier or RFC number, such as RFC 9000."),("locale"=Option<String>, Query),("cursor"=Option<String>, Query)),
 responses((status=200,description="Public works grouped by bibliographic identity. Returns works, total and nextCursor. Counts use distinct ready problem IDs and current public rounds. Each work includes edgeCounts for create, local, external and derived receipts from its latest charted public round.")))]
-// verus-boundary 9dc4b02d6882cdbe1316670b682b711ecc2e9f661b27b62aa0585568f2328c72 Decodes public search parameters, executes the work aggregation and serializes its bounded page and total.
+// verus-boundary 17676fbf9c1b24e2e5781e562ff41cb6a9db23b3a50fec52c96ed574cb9fb2b8 Decodes public search parameters, executes the work aggregation and serializes its bounded page and total.
 pub(super) async fn list(
     State(app): State<App>,
     Query(query): Query<Browse>,
@@ -338,7 +418,7 @@ pub(super) async fn list(
         return Err(BAD);
     }
     let key = work_sources::search_key(term);
-    let mut stages = entities(
+    let mut stages = visible_entities(
         locale,
         key.as_deref(),
         if key.is_some() { "" } else { term },
@@ -364,7 +444,7 @@ pub(super) async fn list(
 #[utoipa::path(get,path="/api/v1/paper-works/{id}",operation_id="readPaperWork",
 params(("id"=String,Path),("locale"=Option<String>,Query),("status"=Option<String>,Query),("problemCursor"=Option<String>,Query),("roundCursor"=Option<String>,Query),("treeCursor"=Option<String>,Query)),
 responses((status=200,description="A public work with independently pageable ready problems, submission rounds and authorized tree editions, located citations and current proof status. Includes edgeCounts on the work and an optional topology with up to 200 edges from its latest charted public round."),(status=404,description="No visible source for this work.")))]
-// verus-boundary 8f04e0eb04e273c22ea87ad66124e879bc3de0c1002412ea259bca2d1dbbb3fa Decodes the public work ID and filters, then serializes the work with independent problem and round cursors.
+// verus-boundary 69f82aedb479b28ec65042b080387a16fbde5e1186f92e2ffa4bcd6e55a83c83 Decodes the public work ID and filters, then serializes the work with independent problem and round cursors.
 pub(super) async fn read(
     State(app): State<App>,
     Path(id): Path<String>,
@@ -396,7 +476,7 @@ pub(super) async fn read(
         doc! {"$project":{"_id":0,"id":"$_id.key","title":1,"status":1,"treeId":1,"revision":1}},
     ];
     trees.extend(page("id", q.tree_cursor.as_deref()));
-    let mut stages = entities(locale, Some(&id), "", app.paper_trees_paused);
+    let mut stages = visible_entities(locale, Some(&id), "", app.paper_trees_paused);
     stages.push(
         doc! {"$facet":{"work":summaries(),"problems":problems,"rounds":rounds,"trees":trees}},
     );
