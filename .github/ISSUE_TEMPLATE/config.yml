@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 报告单题或题仓问题
+    url: https://github.com/lean4human/problems-problems/issues
+    about: 在专仓按题号查重并报告题面、Lean 命题或题仓故障。主站系统问题请用本页表单。
