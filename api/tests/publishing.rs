@@ -2172,6 +2172,117 @@ async fn admin_publication(scenario: PublicationPath) {
         archive(409).await;
         assert_eq!(github_state.lock().await.legacy, Some(legacy.clone()));
 
+        let failure = json!({"pullRequest":3,"headSha":"e".repeat(40),"runId":"75","runAttempt":1});
+        let blocked = json!({"revision":open["revision"],"repositoryId":"77",
+            "archived":true,"templateFailure":failure});
+        let retire = |status| expect(&app, M::POST, &endpoint, &h, blocked.clone(), status);
+        github_state.lock().await.failed_pull = true;
+        let mut wrong = blocked.clone();
+        wrong["templateFailure"]["headSha"] = json!("c".repeat(40));
+        expect(&app, M::POST, &endpoint, &h, wrong, 409).await;
+        github_state.lock().await.newer_attempt = true;
+        retire(409).await;
+        github_state.lock().await.newer_attempt = false;
+        github_state.lock().await.later_success = true;
+        retire(409).await;
+        github_state.lock().await.later_success = false;
+        for field in ["acceptedSolution", "proofDecision", "proofMerge"] {
+            problems
+                .update_one(key.clone(), doc! {"$set":{field: ObjectId::new()}})
+                .await
+                .unwrap();
+            retire(409).await;
+            problems
+                .update_one(key.clone(), doc! {"$unset":{field:""}})
+                .await
+                .unwrap();
+        }
+        let pending = attempts
+            .insert_one(doc! {"repositoryId":"77","receiptStatus":"unverified",
+            "receiptDueAt":DateTime::now()})
+            .await
+            .unwrap()
+            .inserted_id;
+        retire(409).await;
+        attempts
+            .update_one(doc! {"_id":&pending}, doc! {"$unset":{"receiptDueAt":""}})
+            .await
+            .unwrap();
+        assert_eq!(github_state.lock().await.archive_calls, 2);
+        github_state.lock().await.concurrent_pull = true;
+        retire(409).await;
+        assert_eq!(github_state.lock().await.legacy, Some(legacy.clone()));
+        github_state.lock().await.concurrent_pull = false;
+        github_state.lock().await.lose_archive_response = true;
+        retire(503).await;
+        let recovered = retire(200).await;
+        assert_eq!(recovered["stage"], "archived");
+        assert_eq!(retire(200).await, recovered);
+        let restored = expect(
+            &app,
+            M::POST,
+            &endpoint,
+            &h,
+            json!({
+            "revision":recovered["revision"],"repositoryId":"77","archived":false}),
+            200,
+        )
+        .await;
+        assert_eq!(restored["stage"], "ready");
+        assert_eq!(restored["repository"], open["repository"]);
+        assert!(attempts
+            .find_one(doc! {"_id":&pending})
+            .await
+            .unwrap()
+            .is_some());
+        attempts.delete_one(doc! {"_id":pending}).await.unwrap();
+        let cases: Value =
+            serde_json::from_str(include_str!("fixtures/failed-source-reviews.json")).unwrap();
+        let sample = &cases[0];
+        let audit: Value = serde_json::from_str(sample["audit"].as_str().unwrap()).unwrap();
+        let review = doc! {"reviewerSubject":"reviewer","reviewer":"reviewer","submissionDigest":"digest",
+        "sourceRevision":BOUND,"targetDigest":"a".repeat(64),"proposal":{},"audit":bson::serialize_to_document(&audit).unwrap()};
+        problems.update_one(key.clone(), doc!{"$set":{"revision":1_i64,"stage":"failed","sourceReview":&review,
+            "provisioning.step":"awaiting_target","provisioning.error":{"code":"target_admission_conflict"}},
+            "$unset":{"target":""}}).await.unwrap();
+        let mut admission_failure = blocked.clone();
+        admission_failure["revision"] = json!(1);
+        github_state.lock().await.no_admission = true;
+        expect(&app, M::POST, &endpoint, &h, admission_failure.clone(), 409).await;
+        github_state.lock().await.failed_review_branch =
+            Some(sample["pull"]["head"]["ref"].as_str().unwrap().into());
+        let hidden = expect(&app, M::POST, &endpoint, &h, admission_failure, 200).await;
+        let original = expect(
+            &app,
+            M::POST,
+            &endpoint,
+            &h,
+            json!({
+            "revision":hidden["revision"],"repositoryId":"77","archived":false}),
+            200,
+        )
+        .await;
+        assert_eq!(original["stage"], "failed");
+        assert_eq!(
+            problems
+                .find_one(key.clone())
+                .await
+                .unwrap()
+                .unwrap()
+                .get_document("sourceReview")
+                .unwrap(),
+            &review
+        );
+        problems
+            .update_one(
+                key.clone(),
+                doc! {"$unset":{"sourceReview":"","provisioning.error":""}},
+            )
+            .await
+            .unwrap();
+        github_state.lock().await.no_admission = false;
+        github_state.lock().await.failed_pull = false;
+
         // Unpublished repositories have no admission, so even a single PR must block.
         problems.update_one(key.clone(),doc!{"$set":{"stage":"provisioning","revision":1_i64,"problemInput":{"correction":false},
             "provisioning.step":"awaiting_target"},"$unset":{"target":"","repository.publicationCommitSha":"","archivedBy":"","archivedAt":""}}).await.unwrap();
@@ -2192,7 +2303,7 @@ async fn admin_publication(scenario: PublicationPath) {
         assert!(statuses.contains(&200));
         assert!(statuses.iter().all(|status| matches!(status, 200 | 409)));
         let mock = github_state.lock().await;
-        assert_eq!(mock.archive_calls, 3);
+        assert_eq!(mock.archive_calls, 6);
         assert_eq!(mock.generate_calls, 0);
         assert_eq!(mock.legacy.as_ref().unwrap()["full_name"], full);
         assert_eq!(mock.legacy.as_ref().unwrap()["archived"], true);

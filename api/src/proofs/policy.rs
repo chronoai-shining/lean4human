@@ -1092,6 +1092,34 @@ pub fn managed_template_checker(checker: Checker) -> bool {
     )
 }
 
+/// The latest template can replace engineering files only. The portal verifies
+/// the repository-specific registry and FILEMAP bytes separately.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed =>
+    ensures allowed <==> if projected { true }
+        else if owned || !official { unchanged } else { matches_official },
+))]
+pub fn official_file(
+    projected: bool,
+    owned: bool,
+    official: bool,
+    unchanged: bool,
+    matches_official: bool,
+) -> bool {
+    projected
+        || if owned || !official {
+            unchanged
+        } else {
+            matches_official
+        }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed =>
+    ensures allowed <==> registered && (migration || requested),
+))]
+pub fn maintenance_source(registered: bool, migration: bool, requested: bool) -> bool {
+    registered && (migration || requested)
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
     allowed == ((checker == Checker::OriginalEvent || checker == Checker::Publication || checker == Checker::SixHourProof)
         && release_valid && next_matches && prior_matches)

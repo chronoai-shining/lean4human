@@ -899,6 +899,105 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
 }
 
 #[test]
+fn latest_official_overlay_preserves_the_topic_and_rejects_mixed_edits() {
+    let tree = |rows: &[(&str, &str)]| {
+        json!({"truncated":false,"tree":rows.iter().map(|(path,sha)|json!({
+            "path":path, "type":"blob","mode":"100644","sha":sha
+        })).collect::<Vec<_>>()})
+    };
+    let frozen = [
+        ("lean/proofs/proposition/Solution.lean", BASE),
+        ("lean/targets/proposition/Target.lean", BASE),
+        ("lean/preparation/proposition/audit.json", BASE),
+        ("README.md", BASE),
+        (".chrono-harness/template-answers.yml", BASE),
+        ("problem.json", BASE),
+        ("docs/project/unrelated.md", BASE),
+    ];
+    let managed = [
+        TARGET_REGISTRY,
+        PROOF_WORKFLOW,
+        PUBLISH_WORKFLOW,
+        "tools/check",
+        book_template::FILEMAP,
+    ];
+    let mut original = frozen.to_vec();
+    original.extend(managed.map(|path| (path, BASE)));
+    let mut candidate = frozen.to_vec();
+    candidate.extend(managed.map(|path| (path, HEAD)));
+    candidate.push((".github/problem-input.cjs", HEAD));
+    let mut official = managed.map(|path| (path, HEAD)).to_vec();
+    official.extend([
+        (".github/problem-input.cjs", HEAD),
+        ("README.md", HEAD),
+        (".chrono-harness/template-answers.yml", HEAD),
+    ]);
+    let check = |rows: &[(&str, &str)]| {
+        book_template::latest_tree(&tree(&original), &tree(rows), &tree(&official))
+    };
+    assert!(check(&candidate).is_ok());
+    for index in 0..candidate.len() {
+        let mut tampered = candidate.clone();
+        tampered[index].1 = LATER_HEAD;
+        if tampered[index].0 != TARGET_REGISTRY && tampered[index].0 != book_template::FILEMAP {
+            assert!(check(&tampered).is_err(), "{}", tampered[index].0);
+        }
+        tampered.remove(index);
+        assert!(check(&tampered).is_err(), "removed {}", candidate[index].0);
+    }
+    candidate.push(("extra", HEAD));
+    assert!(check(&candidate).is_err());
+}
+
+#[test]
+fn latest_official_registry_keeps_historical_binding_and_approved_checker() {
+    let slug = "lean4human/topic";
+    let mut original = json!({"repository":slug,"branch":"main","schema":"mathesis.paper-targets.v1",
+        "environment":{"mathlib_revision":BASE},"harness_revision":SIX_HOUR_PROOF_CHECKER,
+        "auto_merge":false,"targets":{"add-zero":{"target_digest":HEAD}}});
+    let mut official = original.clone();
+    official["targets"] = json!({});
+    official["repository"] = json!(SOURCE);
+    official["allow_solution_updates"] = json!(true);
+    let pin = "84009d86218d9cbd7ae39fa138402d8f2b212e07";
+    official["harness_revision"] = json!(pin);
+    let mut candidate = original.clone();
+    candidate["allow_solution_updates"] = json!(true);
+    candidate["harness_revision"] = json!(pin);
+    let map = b"lean/proofs/proposition/Solution.lean";
+    let installed = b"lean/proofs/add-zero/Solution.lean";
+    let check = |current: &Value, updated: &Value, mapped: &[u8]| {
+        book_template::latest_registry(
+            slug,
+            &serde_json::to_vec(&official).unwrap(),
+            &serde_json::to_vec(current).unwrap(),
+            &serde_json::to_vec(updated).unwrap(),
+            map,
+            mapped,
+        )
+    };
+    assert_eq!(check(&original, &candidate, installed), Ok(pin));
+    assert!(check(&original, &candidate, map).is_err());
+    for key in [
+        "targets",
+        "repository",
+        "branch",
+        "schema",
+        "harness_revision",
+        "environment",
+        "allow_solution_updates",
+        "auto_merge",
+        "injected",
+    ] {
+        let mut altered = candidate.clone();
+        altered[key] = json!("replacement");
+        assert!(check(&original, &altered, installed).is_err(), "{key}");
+    }
+    original["harness_revision"] = json!("unsupported");
+    assert!(check(&original, &candidate, installed).is_err());
+}
+
+#[test]
 fn maintenance_archives_require_an_admitted_checker_in_both_sources() {
     let fixture: Value = serde_json::from_str(MOCK).unwrap();
     let registration = registration();
@@ -935,6 +1034,31 @@ fn maintenance_archives_require_an_admitted_checker_in_both_sources() {
         assert_eq!(check(revision, CHECKER), Some(INVALID_UPGRADE));
         assert_eq!(check(CHECKER, revision), Some(INVALID_UPGRADE));
     }
+    let current = "84009d86218d9cbd7ae39fa138402d8f2b212e07";
+    assert_eq!(check(current, current), Some(INVALID_UPGRADE));
+    run.head_branch = Some(format!("chore/template-{HEAD}"));
+    let mut identity = original_identity();
+    identity["harness_revision"] = json!(current);
+    let mut registry: Registry = serde_json::from_value(fixture["registry"].clone()).unwrap();
+    registry.harness_revision = current.into();
+    let archive = upgrade_archive(&fixture, identity);
+    assert!(check_upgrade_archive(
+        &attempt,
+        &run,
+        None,
+        &registry,
+        read_upgrade_entries(&archive).unwrap()
+    )
+    .is_ok());
+    registry.harness_revision = "0000000000000000000000000000000000000000".into();
+    assert!(check_upgrade_archive(
+        &attempt,
+        &run,
+        None,
+        &registry,
+        read_upgrade_entries(&archive).unwrap()
+    )
+    .is_err());
 }
 
 #[test]
