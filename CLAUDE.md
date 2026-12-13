@@ -236,6 +236,10 @@ Agent 在本项目参与前须逐人核实当前运行时的实际模型，任�
 
 本仓任务一律将 `ChronoAIProject/NyxID` 仓库视为只读。禁止直接或委派修改该仓库的代码、文档、分支、Issue 和 PR。集成问题在本仓或负责的 Lean4Human 技能仓处理。允许正常登录 NyxID 和调用服务。
 
+查询线上业务数据时，先按[接入指南](.agents/skills/chrono-app-participate/SKILL.md)核对目标站的 `/api/app` 和 `/api/nyxid/openapi.json`。支持 NyxID 的受限查询优先复用该环境已有的授权连接，用 `GET /api/v1/me` 核对本人和服务后调用只读接口。即使浏览器未登录，也要核实 NyxID 访问能力。查询失败时说明具体接口和错误，仅将缺失的数据标为未知。
+
+查任务分发时，用管理员的 `account:read` 委托读取 `GET /api/v1/admin/research/dispatch` 和 `GET /api/v1/admin/papers/dispatch`。分别报告自报在线、认证订阅、实际投递和正式领取，注明采样时间和历史覆盖范围。公开统计和部署日志用于补充排查，不能用请求次数推算发单量。
+
 非系统性的题面、Lean 命题和题仓故障，按题号在 [lean4human/problems-problems](https://github.com/lean4human/problems-problems/issues) 查重、提单，只附公开证据。单题输入出错且符合[归档条件](spec/catalog.zh.md)时，由管理员确认归档成功，修正输入后重建并关联新旧题号。不能归档且确有问题时，管理员通过受保护的维护流程直接更新原题仓。使用正常的旧仓保持原状，等维护者或管理员更新模板。建仓结果未知时保留原请求，先核实结果。主站、模板或验证工具的共性故障在负责仓提单、修复并复验。
 
 题仓验证按对应仓库、PR 和固定提交的必需 CI 结论验收，并核对来自同一运行编号和尝试次数的必需交付产物。必需检查失败、取消或超时，当前提交验收不通过。检查仍在运行或缺少可核验产物时，保留待验状态。CI 步骤日志只用于定位故障。[题库导入与证明验收](.agents/skills/import-open-problems/SKILL.md)
