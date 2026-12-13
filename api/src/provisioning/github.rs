@@ -488,6 +488,147 @@ pub(crate) struct ProofAccess<'a> {
     token: String,
 }
 
+#[derive(Deserialize)]
+struct ArchiveState {
+    #[serde(flatten)]
+    repo: Repository,
+    archived: bool,
+}
+
+pub(crate) struct Archive<'a> {
+    access: ProofAccess<'a>,
+    installation: String,
+    name: String,
+    admission: Option<u64>,
+    archived: bool,
+}
+
+impl super::ProblemProvisioner {
+    // verus-boundary 2d60fe0985056d04be6208c389dcfb503e7895db0c3737b2b60542b314652714 Checks the saved installation and GitHub repository against own_repository, including the original name and numeric ID.
+    pub(crate) async fn archive_access(
+        &self,
+        row: &mongodb::bson::Document,
+        admission: Option<u64>,
+        resuming: bool,
+    ) -> Result<Archive<'_>, Failure> {
+        let conflict = FailureCode::RepositoryConflict;
+        let saved: super::Publication =
+            mongodb::bson::deserialize_from_document(row.clone()).map_err(|_| conflict)?;
+        let intent = match saved.provisioning.ok_or(conflict)?.checkpoint {
+            super::Checkpoint::Ready { intent, .. } if admission.is_some() => intent,
+            super::Checkpoint::AwaitingTarget { intent, .. } if admission.is_none() => intent,
+            _ => return Err(conflict.into()),
+        };
+        let old = saved.repository.ok_or(conflict)?;
+        if !valid_id(&old.id)
+            || !valid_sha(&old.initial_tree_sha)
+            || old.initial_tree_sha != intent.template.tree_sha
+            || old.default_branch != "main"
+        {
+            return Err(conflict.into());
+        }
+        let github = self
+            .github
+            .as_ref()
+            .ok_or(FailureCode::GithubAppNotConfigured)?;
+        let session = github.installation().await?;
+        if session.owner_id != intent.owner_id || session.installation_id != old.installation_id {
+            return Err(FailureCode::InstallationScope.into());
+        }
+        let id = old.id.parse().map_err(|_| conflict)?;
+        let access = github.proof_access(&old.installation_id, id).await?;
+        let state: ArchiveState = read(
+            access.request(Method::GET, &format!("repositories/{id}")),
+            StatusCode::OK,
+            FailureCode::RepositoryUnavailable,
+        )
+        .await?;
+        let repo = state.repo;
+        if state.archived && !resuming
+            || repo.default_branch != "main"
+            || !crate::publication_policy::own_repository(crate::publication_policy::Repository {
+                id: repo.id,
+                owner: repo.owner.id.to_string() == intent.owner_id
+                    && repo.owner.login == repository_owner(),
+                name: repo.full_name == format!("{}/{}", repository_owner(), saved.problem_id),
+                public: !repo.private && repo.visibility.as_deref() == Some("public"),
+                template: repo
+                    .template_repository
+                    .as_ref()
+                    .is_none_or(|t| t.id.to_string() == intent.template.id),
+                saved_id_matches: Some(repo.id == id),
+                marker_matches: repo.description.as_deref() == Some(&intent.description),
+            })
+        {
+            return Err(conflict.into());
+        }
+        Ok(Archive {
+            access,
+            installation: old.installation_id,
+            name: saved.problem_id,
+            admission,
+            archived: state.archived,
+        })
+    }
+}
+
+impl Archive<'_> {
+    // verus-boundary 5dcd6e468993fd26b5bd1b189b523818f9f41dada020179ff38987a352cec642 Decodes the complete GitHub PR list and applies only_admission to the registered admission.
+    pub(crate) async fn only_admission(&self) -> Result<bool, Failure> {
+        let id = self.access.repository;
+        let path = format!("repositories/{id}/pulls?state=all&per_page=2");
+        let error = FailureCode::RepositoryUnavailable;
+        let response = send(self.access.request(Method::GET, &path), error).await?;
+        let more = has_next_page(response.headers()).ok_or(error)?;
+        let pulls: Vec<Value> = decode(response, StatusCode::OK, error).await?;
+        let Some(admission) = self.admission else {
+            return Ok(!more && pulls.is_empty());
+        };
+        let [pull] = pulls.as_slice() else {
+            return if pulls.is_empty() {
+                Err(error.into())
+            } else {
+                Ok(false)
+            };
+        };
+        Ok(crate::repository_policy::only_admission(
+            admission,
+            pull["number"].as_u64().ok_or(error)?,
+            pull["state"] == "closed" && pull["merged_at"].is_string(),
+            pull["base"]["repo"]["id"] == id && pull["base"]["ref"] == "main",
+            more,
+        ))
+    }
+
+    // verus-boundary 5fe335ef34228905a0129648909a6b90a5839e78c65cd0676d38fafb7e7351d5 Sends an ID-scoped administration PATCH and checks the returned repository identity and archive state.
+    pub(crate) async fn set_archived(&self, archived: bool) -> Result<(), Failure> {
+        if self.archived == archived {
+            return Ok(());
+        }
+        let github = self.access.github;
+        let id = self.access.repository;
+        let token = github
+            .repository_token(&self.installation, id, json!({"administration":"write"}))
+            .await?;
+        let state: ArchiveState = read(
+            github
+                .request(Method::PATCH, &format!("repositories/{id}"))
+                .bearer_auth(token)
+                .json(&json!({"archived":archived})),
+            StatusCode::OK,
+            FailureCode::RepositoryUnavailable,
+        )
+        .await?;
+        if state.repo.id != id
+            || state.repo.full_name != format!("{}/{}", repository_owner(), self.name)
+            || state.archived != archived
+        {
+            return Err(FailureCode::RepositoryConflict.into());
+        }
+        Ok(())
+    }
+}
+
 impl ProofAccess<'_> {
     // verus-boundary 7534895187cf1ab7bd131905b4a4277592efc3f9774c7afb26d5aed26d4e32d4 Routes the authorized fixed raw GET through the file mailbox after checking its repository binding and Git object ID.
     pub(crate) async fn pinned_file(
@@ -2282,8 +2423,8 @@ impl Session<'_> {
     }
 }
 
-// verus-boundary 7a223ffba7c6d13eead6026b43538695243fcb0d0aaa1622cbc0917a68fdc44f Parses the provider id as u64 and supplies its decimal round trip to github_id.
-fn valid_id(id: &str) -> bool {
+// verus-boundary 0deef7b3a49583238f6fed76e3bafabeec24e79bf9f6c91b2b52dc64e18be6e1 Parses the provider id as u64 and supplies its decimal round trip to github_id.
+pub(crate) fn valid_id(id: &str) -> bool {
     id.parse::<u64>()
         .is_ok_and(|value| crate::repository_policy::github_id(value, value.to_string() == id))
 }

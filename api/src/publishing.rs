@@ -13,6 +13,7 @@ use mongodb::{
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
+mod archive;
 pub(crate) mod paper_review;
 
 #[path = "source_correction.rs"]
@@ -30,7 +31,7 @@ const REVISION_CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "problem_revi
 const NOT_PUBLISHED: ApiError = ApiError(StatusCode::CONFLICT, "problem_not_published");
 pub(crate) const MAX_SUBJECT_BYTES: usize = 192;
 
-// verus-boundary 4eb6a3e3a1f3aa49946102bd39f2e3ac7c609ee4ee6011ea902b37dcca856125 Registers the Axum publication, review and metadata endpoints and their body-size limit.
+// verus-boundary 1a969820b784983d8fed2cba04c8be48f9dad43fe18e0bb11400e4bde039614d Registers the Axum publication, review and metadata endpoints and their body-size limit.
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/problems/publications", post(publish_content))
@@ -41,6 +42,7 @@ pub fn routes() -> Router<App> {
         )
         .route("/api/v1/admin/problems/{id}/publish", post(publish))
         .route("/api/v1/admin/problems/{id}/recover", post(recover))
+        .route("/api/v1/admin/problems/{id}/archive", post(archive::submit))
         .route(
             "/api/v1/admin/problems/{id}/source-correction",
             post(source_correction::submit),
@@ -1552,8 +1554,11 @@ fn publication_repository_url(row: &Document, repo: &Document) -> Option<url::Ur
     (root.path() == format!("/{}/{id}", provisioning::repository_owner())).then_some(root)
 }
 
-// verus-boundary 70334477dd815985305e83364fc3e5ab4dddb9d4b2aba58094e33d94102b7e23 Maps the persisted deleted-stage marker to the publication API conflict response.
+// verus-boundary ba0027322cd097e863d6bb14716760b339dacc0c3371cbf811c9eb9c66611101 Maps the persisted deleted-stage marker to the publication API conflict response.
 fn ensure_not_deleted(row: &Document) -> Result<()> {
+    if matches!(row.get_str("stage").ok(), Some("archived" | "archiving")) {
+        return Err(ApiError(StatusCode::CONFLICT, "problem_archived"));
+    }
     if row.get_str("stage").ok() == Some("deleted") {
         return Err(ApiError(StatusCode::CONFLICT, "problem_deleted"));
     }

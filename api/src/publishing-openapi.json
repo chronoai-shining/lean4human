@@ -414,6 +414,28 @@
         }
       }
     },
+    "/api/v1/admin/problems/{id}/archive": {
+      "parameters": [{"in":"path","name":"id","required":true,"schema":{"type":"string","pattern":"^[0-9a-f]{24}$"}}],
+      "post": {
+        "summary": "Archive a problem and its repository without renaming it",
+        "operationId": "archiveProblem",
+        "description": "Requires problem.publish and current organization administrator status. Submit the admin problem revision and repository.id. A ready repository may have only its recorded merged admission PR. An unregistered first input may have no PRs. Any solution activity blocks archival. Retry the same request after interruption. No new problem is created.",
+        "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}],
+        "requestBody": {"required":true,"content":{"application/json":{"schema":{
+          "type":"object","required":["revision","repositoryId"],"additionalProperties":false,
+          "properties":{"revision":{"type":"integer","format":"int64","minimum":0},"repositoryId":{"type":"string","pattern":"^[1-9][0-9]*$"}}
+        }}}},
+        "responses": {
+          "200": {"description":"Archived problem with the original repository and history.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/AdminProblem"}}}},
+          "400": {"description":"Invalid repository ID or revision."},
+          "401": {"description":"Authentication required."},
+          "403": {"description":"Administrator with publishing permission required."},
+          "404": {"description":"Problem not found."},
+          "409": {"description":"Stale request, ineligible repository, potential submission or concurrent operation."},
+          "503": {"$ref":"#/components/responses/AdminProblemUnavailable"}
+        }
+      }
+    },
     "/api/v1/admin/problems/{id}/title-erratum": {
       "parameters": [
         {
@@ -1369,7 +1391,7 @@
           "id": {"type": "string", "pattern": "^[0-9a-f]{24}$"},
           "revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
           "problemId": {"type": ["string", "null"], "maxLength": 100, "pattern": "^L4H-[0-9]{8}-(?:[01][0-9]|2[0-3])[0-5][0-9][0-5][0-9]-(?:[0-9A-F]{2}){2,8}-(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$", "readOnly": true, "description": "Canonical, case-sensitive identifier. The repository uses this exact name. Null for drafts."},
-          "stage": {"type": "string", "enum": ["draft", "queued", "provisioning", "ready", "failed", "deleted"], "readOnly": true},
+          "stage": {"type": "string", "enum": ["draft", "queued", "provisioning", "ready", "archiving", "archived", "failed", "deleted"], "readOnly": true},
           "title": {"type": "string", "maxLength": 320}
         },
         "required": ["id", "revision", "problemId", "stage", "title"],
@@ -1397,7 +1419,7 @@
           "revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
           "problemId": {"type": ["string", "null"], "maxLength": 100, "pattern": "^L4H-[0-9]{8}-(?:[01][0-9]|2[0-3])[0-5][0-9][0-5][0-9]-(?:[0-9A-F]{2}){2,8}-(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$", "readOnly": true, "description": "Canonical, case-sensitive identifier. The repository uses this exact name. Null for drafts."},
           "problemIdPreview": {"type": ["string", "null"], "maxLength": 100, "readOnly": true, "description": "Draft name with its four-character suffix before reservation. Publication can use more hex characters if a prefix is already assigned. Null when a draft has no valid phrase or the publication is frozen."},
-          "stage": {"type": "string", "enum": ["draft", "queued", "provisioning", "ready", "failed", "deleted"], "readOnly": true},
+          "stage": {"type": "string", "enum": ["draft", "queued", "provisioning", "ready", "archiving", "archived", "failed", "deleted"], "readOnly": true},
           "title": {"type": "string", "maxLength": 320},
           "content": {"$ref": "#/components/schemas/ProblemDraftContent"},
           "preview": {"$ref": "#/components/schemas/ProblemPreview", "readOnly": true, "description": "Display text with per-field fallback. GET accepts a locale. Write responses use English."},
