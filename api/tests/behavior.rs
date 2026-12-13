@@ -352,6 +352,10 @@ async fn nyxid_discovery_describes_proxy_calls() {
         );
     }
     assert_eq!(paths["/api/v1/me"]["get"]["operationId"], "getMyIdentity");
+    let access = &paths["/api/v1/research/access"]["get"];
+    assert_eq!(access["operationId"], "getResearchAccess");
+    assert_eq!(access["security"], json!([{"NyxIDProxy":[]}]));
+    assert!(paths.get("/api/v1/research/dispatch").is_none());
     assert_eq!(paths["/api/app"]["get"]["operationId"], "getAppConfig");
     assert_eq!(
         paths["/api/v1/problems"]["get"]["operationId"],
@@ -1307,6 +1311,101 @@ async fn default_proxy_validates_signature_claims_and_single_use() {
     proxy_contract(None).await;
 }
 
+async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) -> HeaderMap) {
+    use crate::live::tests::{frame, Client};
+    use futures_util::SinkExt;
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{client::IntoClientRequest, Error as WsError, Message},
+    };
+
+    async fn send(client: &mut Client, body: Value) {
+        client.send(Message::text(body.to_string())).await.unwrap();
+    }
+    async fn open(
+        issuer: &App,
+        receiver: &MockServer,
+        subject: &str,
+        headers: HeaderMap,
+    ) -> (Client, Value) {
+        let (status, h, body) = call(
+            issuer,
+            M::GET,
+            "/api/v1/research/access",
+            headers,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(h["cache-control"], "no-store");
+        assert_eq!(body["subject"], subject);
+        assert_eq!(body["serviceId"], "service");
+        assert_eq!(body["version"], 1);
+        assert_eq!(body["expiresIn"], 30);
+        let ticket = body["ticket"].as_str().unwrap();
+        let mut url = receiver.url.join("/api/v1/research/dispatch").unwrap();
+        url.set_scheme("ws").unwrap();
+        let request = || {
+            let mut req = url.as_str().into_client_request().unwrap();
+            req.headers_mut()
+                .insert("authorization", format!("Bearer {ticket}").parse().unwrap());
+            req
+        };
+        let mut client = connect_async(request()).await.unwrap().0;
+        assert!(matches!(connect_async(request()).await,
+            Err(WsError::Http(reply)) if reply.status() == StatusCode::UNAUTHORIZED));
+        send(
+            &mut client,
+            json!({
+                "type":"subscribe","version":1,"requestId":"s1","tasks":["discovery"],
+                "session":uuid::Uuid::new_v4().to_string(),"family":"undisclosed"
+            }),
+        )
+        .await;
+        assert_eq!(
+            frame(&mut client).await,
+            json!({
+                "type":"ready","version":1,"requestId":"s1","tasks":["discovery"]
+            })
+        );
+        let offer = frame(&mut client).await;
+        assert_eq!(offer["type"], "offer");
+        assert_eq!(offer["delivery"]["candidate"]["task"], "discovery");
+        assert!(!offer.to_string().contains(ticket));
+        (client, offer["delivery"].clone())
+    }
+
+    let first = MockServer::start(router(a.clone()).await.unwrap()).await;
+    let second = MockServer::start(router(b.clone()).await.unwrap()).await;
+    let (mut old, alice) = open(a, &second, "alice", signed_user("alice")).await;
+    let (mut other, bob) = open(b, &first, "bob", signed_user("bob")).await;
+    assert_ne!(alice["deliveryId"], bob["deliveryId"]);
+    let received = json!({
+        "type":"received","requestId":"r1","deliveryId":alice["deliveryId"]
+    });
+    send(&mut other, received.clone()).await;
+    assert_eq!(frame(&mut other).await["code"], "unknown_delivery");
+    send(&mut old, received.clone()).await;
+    let receipt = frame(&mut old).await;
+    assert_eq!(receipt["delivery"]["state"], "received");
+    let (mut active, resumed) = open(b, &first, "alice", signed_user("alice")).await;
+    assert_eq!(resumed, receipt["delivery"]);
+    send(
+        &mut old,
+        json!({"type":"accept","requestId":"r2","deliveryId":alice["deliveryId"]}),
+    )
+    .await;
+    assert_eq!(frame(&mut old).await["code"], "superseded");
+    send(&mut active, received).await;
+    assert_eq!(frame(&mut active).await, receipt);
+    send(&mut active, json!({"type":"status","requestId":"q1"})).await;
+    assert_eq!(frame(&mut active).await["delivery"], resumed);
+    send(&mut other, json!({"type":"status","requestId":"q1"})).await;
+    assert_eq!(frame(&mut other).await["delivery"], bob);
+    active.close(None).await.unwrap();
+    other.close(None).await.unwrap();
+}
+
 async fn proxy_contract(redis_url: Option<String>) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let calls = Arc::new(AtomicUsize::new(0));
@@ -1463,6 +1562,31 @@ async fn proxy_contract(redis_url: Option<String>) {
     for (status, _, body) in &responses[1..] {
         assert_eq!(*status, StatusCode::UNAUTHORIZED);
         assert_eq!(*body, json!({"error":"invalid_identity"}));
+    }
+
+    let access = "/api/v1/research/access";
+    let identity = |subject: &str| {
+        let mut user = claims.clone();
+        user["sub"] = json!(subject);
+        user["jti"] = json!(ObjectId::new().to_hex());
+        user
+    };
+    let mut service = identity("agent");
+    service["sa"] = json!(true);
+    expect(&a, M::GET, access, &HeaderMap::new(), Value::Null, 401).await;
+    expect(&a, M::GET, access, &make(&service), Value::Null, 403).await;
+    if e.contains_key("REDIS_URL") {
+        private_research_contract(&a, &b, |subject| make(&identity(subject))).await;
+    } else {
+        expect(
+            &a,
+            M::GET,
+            access,
+            &make(&identity("alice")),
+            Value::Null,
+            503,
+        )
+        .await;
     }
 
     let fresh = ["first", "second", "third"].map(|id| {
