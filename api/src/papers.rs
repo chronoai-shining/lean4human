@@ -55,7 +55,7 @@ const FINDINGS_PROTOCOL: &str = "findings-v1";
 const STALE: ApiError = ApiError(StatusCode::CONFLICT, "paper_review_changed");
 const DATA: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "invalid_paper_record");
 const PAGE: usize = 20;
-const PUBLIC_STATES: [&str; 6] = [
+pub(crate) const PUBLIC_STATES: [&str; 6] = [
     "pending",
     "adjudicating",
     "verified",

@@ -1142,9 +1142,20 @@ async fn research_live_pushes_public_candidates_and_recovers_current_state() {
     let app = Application::new(defaults(), &env).await.unwrap();
     let papers = db.collection::<Document>("papers");
     let id = ObjectId::new();
+    let latest = ObjectId::new();
     papers
         .insert_many([
-            doc! {"_id":id, "owner":"private", "status":"pending", "assignment":"secret"},
+            doc! {"_id":id, "owner":"private", "status":"pending", "assignment":"secret",
+            "sourceSha256":"busy", "decisionSlot":"busy"},
+            doc! {"_id":ObjectId::from_bytes([255;12]),"status":"changes-requested",
+            "sourceSha256":"busy","decisionSlot":"busy"},
+            doc! {"status":"changes-requested","sourceSha256":"done","decisionSlot":"done"},
+            doc! {"status":"completed","sourceSha256":"done","decisionSlot":"done"},
+            doc! {"status":"changes-requested","sourceSha256":"legacy"},
+            doc! {"_id":ObjectId::from_bytes([0;12]),"status":"changes-requested",
+            "sourceSha256":"edition","decisionSlot":"edition"},
+            doc! {"_id":latest,"status":"changes-requested","sourceSha256":"edition",
+            "decisionSlot":"edition","owner":"private","votes":["secret"]},
             doc! {"owner":"other", "status":"withdrawn"},
         ])
         .await
@@ -1159,6 +1170,8 @@ async fn research_live_pushes_public_candidates_and_recovers_current_state() {
     let mut first = server.live(path).await;
     let mut second = server.live(path).await;
     let mut expected = json!({"type":"research", "presenceVersion":1, "papers":[{"id":id.to_hex(), "status":"pending"}],
+        "discoveryDay":crate::identity::now() / 86_400,
+        "revisions":[{"id":latest.to_hex(),"status":"changes-requested"}],
         "problems":[{"problemId":proof,"status":"unproved"}]});
     assert_eq!(frame(&mut first).await, expected);
     assert_eq!(frame(&mut second).await, expected);
@@ -1174,6 +1187,10 @@ async fn research_live_pushes_public_candidates_and_recovers_current_state() {
         .await
         .unwrap();
     expected["papers"] = json!([]);
+    expected["revisions"] = json!([
+        {"id":ObjectId::from_bytes([255;12]).to_hex(),"status":"changes-requested"},
+        {"id":latest.to_hex(),"status":"changes-requested"}
+    ]);
     assert_eq!(frame(&mut second).await, expected);
     let mut reconnect = server.live(path).await;
     assert_eq!(frame(&mut reconnect).await, expected);
