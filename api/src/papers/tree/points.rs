@@ -13,6 +13,8 @@ pub(in crate::papers) struct Batch {
     /// Supply key, locator, form, statement {zh,en}, origin, disposition and reason.
     /// Optional fields: quote, assumptions, derive and cite (point keys), problemId,
     /// evidence {target,leanDeclaration,searchEvidence}, publication and proposal.
+    /// An edge is a local key or workId:treeId:revision:node:key in a public,
+    /// immutable edition. A mathematical premise needs independent approval.
     /// 1–128 per request, 64 KiB each, 512 per leaf including previous batches.
     points: Vec<Value>,
 }
@@ -53,7 +55,7 @@ pub(super) async fn leaf(
     Ok(points)
 }
 
-// verus-boundary f5a849100a2458a831b5f03ea3b03e20ab0a9ef482cdcba690fe659af4e08a17 Parses each point and passes text, form, evidence and edge facts to the existing publication validators.
+// verus-boundary 89aa0d37a21052e1134e80908781a4d1357d3d7cdf5ea146341da26a89a1d913 Parses each point and passes text, form, evidence and edge facts to the existing publication validators.
 fn validate(point: &Value, path: &str) -> std::result::Result<(), JsonError> {
     let err = |field: &str, hint: &str| inventory_error(&format!("{path}/{field}"), hint);
     if !policy::point_size(point.to_string().len()) {
@@ -122,8 +124,11 @@ fn validate(point: &Value, path: &str) -> std::result::Result<(), JsonError> {
             let mut unique = HashSet::new();
             if !edges.as_array().is_some_and(|v| {
                 v.len() <= 512
-                    && v.iter()
-                        .all(|k| k.as_str().is_some_and(|s| valid_key(s) && unique.insert(s)))
+                    && v.iter().all(|k| {
+                        k.as_str().is_some_and(|s| {
+                            (valid_key(s) || external_target(s).is_some()) && unique.insert(s)
+                        })
+                    })
             }) {
                 return Err(err(field, "Provide up to 512 distinct Point keys."));
             }

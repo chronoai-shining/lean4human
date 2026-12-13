@@ -300,6 +300,11 @@ function TreeSection({ data, route, locale, copy }: Props & { data: TreePage; ro
   const link = (change: Partial<PaperTreeRoute>) => paperHref(locale, {
     tree: { ...route, node: data.node, point: undefined, after: undefined, ...change },
   })
+  function targetLink(target: string) {
+    if (!target.includes(':')) return link({ node: undefined, point: target, pending: undefined, disposition: undefined })
+    const [workId, treeId, revision, node, point] = target.split(':')
+    return paperHref(locale, { tree: { workId, treeId, revision: Number(revision), node, point } })
+  }
   function entry(key: string, prefix = ''): ReactNode {
     const n = index.get(key)!
     const title = <a href={link({ node: key })} aria-current={key === data.node ? 'location' : undefined}>
@@ -380,8 +385,8 @@ function TreeSection({ data, route, locale, copy }: Props & { data: TreePage; ro
             {(['derive', 'usedBy', 'cite', 'citedBy'] as const).map(kind => point[kind].length > 0 && <details key={kind}>
               <summary>{copy['tree-' + kind]} ({point[kind].length})</summary>
               <ul aria-label={copy['tree-' + kind]}>{point[kind].map(target =>
-                <li key={target}><a href={link({ node: undefined, point: target, pending: undefined, disposition: undefined })}>
-                  {copy['tree-' + kind]} · {target}</a></li>)}</ul>
+                <li key={target}><a href={targetLink(target)}>
+                  {copy['tree-' + kind]} · {target.includes(':') ? target.split(':').slice(-2).join(' / ') : target}</a></li>)}</ul>
             </details>)}
           </section>)}
           <PageLinks first={route.after || route.point ? link({ after: undefined }) : undefined}

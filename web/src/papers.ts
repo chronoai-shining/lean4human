@@ -93,6 +93,7 @@ const workTopology = z.object({
 })
 const versionRef = z.object({ treeId: z.string().regex(/^[a-f0-9]{24}$/), revision: count.positive() })
 const treeKey = text.regex(/^[A-Za-z0-9_-]{1,96}$/)
+const pointTarget = z.union([treeKey, text.regex(/^[A-Za-z0-9_-]{1,96}:[a-f0-9]{24}:[1-9][0-9]*:[A-Za-z0-9_-]{1,96}:[A-Za-z0-9_-]{1,96}$/)])
 const pages = z.tuple([count, count])
 export const treePage = versionRef.extend({
   rootStatus: text, node: treeKey, text: text.nullish(),
@@ -107,7 +108,7 @@ export const treePage = versionRef.extend({
     disposition: z.enum(dispositions), pending: z.boolean(),
     problemId: text.nullish(), problemStatus: z.enum(workProblemStatuses).nullish(),
     evidence: z.object({ target: z.url({ protocol: /^https:$/ }), leanDeclaration: text }).nullish(),
-    derive: z.array(treeKey), cite: z.array(treeKey), usedBy: z.array(treeKey), citedBy: z.array(treeKey),
+    derive: z.array(pointTarget), cite: z.array(pointTarget), usedBy: z.array(treeKey), citedBy: z.array(treeKey),
   })),
   nextCursor: count.nullish(),
   metrics: z.object({

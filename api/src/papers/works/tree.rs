@@ -4,8 +4,12 @@ use super::*;
 use crate::papers::tree as manuscript;
 use crate::publication_policy::work_tree as policy;
 
-// verus-boundary 2a675b55dd0bd4223b50aea278e75e874b3c4753198bdac50de26518fe05dc24 Projects only consenting root editions, joins their exact pinned reviews and uses the ready catalog for public receipt targets.
-fn roots(work: Option<&str>, edition: Option<(&str, i64)>, locale: &str) -> Vec<Document> {
+// verus-boundary 18e9c9377c13803aa2a2b7509d153c2e0dd791717eeb6f4a2b67568e7a4486ba Projects only consenting root editions, joins their exact pinned reviews and uses the ready catalog for public receipt targets.
+pub(in crate::papers) fn roots(
+    work: Option<&str>,
+    edition: Option<(&str, i64)>,
+    locale: &str,
+) -> Vec<Document> {
     let visible = doc! {
         "contentLicense":"CC-BY-4.0", "treeScope.node":{"$type":"string"},
         "$or":[{"status":{"$in":PUBLIC_STATES.to_vec()}},{"status":"changes-requested","decisionSlot":{"$type":"string"}}]
@@ -94,7 +98,7 @@ pub(in crate::papers) struct Selection {
     pending: Option<bool>,
 }
 
-// verus-boundary cbb02f3428a593def2723e823947d4c882eec90060c1eda31381ba270b1896e9 Encodes the chosen immutable edition, authorized point columns, grouped ready IDs and review status of the exact node pins.
+// verus-boundary 193087db349c2711377e4a5943e6c321bcf33612c79366add7e1b9d0d7067dbc Encodes the chosen immutable edition, authorized point columns, grouped ready IDs and review status of the exact node pins.
 fn render(root: &Value, view: &Value, node: &str, query: &Selection) -> Result<Value> {
     let chapters: BTreeMap<_, _> = root["chapters"]
         .as_array()
@@ -208,10 +212,12 @@ fn render(root: &Value, view: &Value, node: &str, query: &Selection) -> Result<V
                 .iter()
                 .filter_map(Value::as_str)
                 .filter(|target| {
-                    !target.contains(':')
-                        && view["relations"]["byKey"][*target]["node"]
-                            .as_str()
-                            .is_some_and(|key| chapters.contains_key(key))
+                    if target.contains(':') {
+                        return view["relations"]["byKey"].get(*target).is_some();
+                    }
+                    view["relations"]["byKey"][*target]["node"]
+                        .as_str()
+                        .is_some_and(|key| chapters.contains_key(key))
                 })
                 .collect();
             public[field] = json!(visible);

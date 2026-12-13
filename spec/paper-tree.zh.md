@@ -45,6 +45,29 @@
 4. 复用 [Paper 派单](../api/src/papers/assignment_io.rs)、[报告与裁决](../api/src/papers/community.rs)及现行处分和申诉。审核者逐叶核对声明的范围、遗漏、命题和 Lean 对应。内部节点独立核对直接子修订、覆盖缺口、重叠、附录和跨章前提。每个节点按该轮冻结的门槛独立取得共识。不能把子票转成父票。根还需全稿范围完整、无未决异议。重送、重复挂接和沿用结论不重复计分。
 5. [现有执行器](../api/src/papers/execution.rs)在叶子核定且依赖已解决后执行。只为有独立价值和完整预审材料的命题建题。已证结果与定义可只保留条目。多处定位核对定义、假设、结论与适用范围后复用题号。在途结果未知时沿原发布决定和来源坐标对账。父级退修保全已交付题号。题仓准入后才展示永久题号，数学成立或否证以题库验证回执为准。
 
+## 作者接口与恢复
+
+作者在 `/zh/papers/mine/drafts` 或 `/en/papers/mine/drafts` 维护自己的原稿。以下 API 使用原有浏览器会话或签名代理，Agent 写操作须附[参与声明](../docs/PRD-agent-disclosure.zh.md)。请求前缀为 `/api/v1/account/paper-trees`。账号、树和修订号共同确定读写范围。
+
+| 动作 | 请求 | 回执或错误 |
+|---|---|---|
+| 列举本人目录 | GET 前缀，可传 after | 按树编号返回最近一版，每页 20 个。nextCursor 为空时已到末页 |
+| 建稿、编辑或冻结 | POST 前缀 | 首次省略 treeId，expectedRevision 传 0。后续传 treeId 和上次返回的 revision。每次提交完整 nodes 目录和可选的单节点 edit。省略 edit 继承旧正文，只传 edit.node 清除正文。freeze 为真时检查全树并固定材料，另行发起审核 |
+| 查回原件 | GET `/{id}?revision=3&node=root` | 返回该版目录和所选节点的原文。省略 revision 取当前版。旧版不跟随改名和移动 |
+| 追加或修订 Point | POST `/{id}/points` | 按稳定 key 更新，新增项依次追加。每个结果保留原始 index 和 saved、conflict 或 rejected，失败项可单独补交。节点内 locator 要细到子问 |
+| 按原次序读取 | GET `/{id}/points?revision=3&node=root&offset=0` | 只使用同一版本，按 nextOffset 续读。版本变更须重新定位 |
+| 断线查回 | GET `/requests/{requestId}` | 同一作者的 UUID 与回执随修订保存。404 不足以判断写入失败。允许原键原内容重送，键复用或过期的 expectedRevision 返回 409 |
+| 送核 | POST `/{id}/reviews` | 提供 revision 和 node。只有根能明确授权 public。缺少子结论、有效前提或覆盖时返回 409。用 GET 和同一组查询参数查回 |
+| 撤销公开 | POST `/{id}/reviews/{paper_id}/unpublish` | 原有审核与身份保留，匿名查询不再返回该版。重送旧请求不恢复授权 |
+
+目录数组由 root 出发按 children 顺序遍历，节点键为 1 至 96 个 ASCII 字母、数字、短横线或下划线。单树至多 2,048 个节点，根深度 0，最大深度 32，每个父节点最多 256 个直接子节点。材料正文和目录标题均可在草稿留空。明确清除正文时不传空串。
+
+单次 HTTP 请求最多 1 MiB，含 Agent 声明、空白及转义。Point 每批 1 至 128 项，单项紧凑 JSON 最多 64 KiB，每叶累计最多 512 项。每个节点按紧凑 JSON 的 UTF-8 字节统计，节点元数据、直接子修订引用、可选原文和本叶 Point 合计最多 1 MiB。一次依赖解析最多处理 32,768 项、32 MiB 的 Point 数组和 32 个不同跨作品目标。这些是首版遍历限制，未测得更大规模的资源保证。超限先按段落和命题拆章，超过整树限制时分卷。
+
+Point 的 derive 与 cite 各按有序键数组提交。树内用同版唯一的条目键。跨作品使用 `workId:treeId:revision:node:key` 指向公开固定版。冻结时解析实际授权，数学前提还需目标节点通过独立审核。查询时复查授权，撤回后隐藏对应链接。外部前提只绑定已存在版本的材料摘要，不能向未来版本补挂。作者修改同版前提后须生成新修订，原有版本不受影响。
+
+领取树稿时在原有 POST `/api/v1/papers/review-task` 加 `?trees=true`。提交审核报告带上派单的 reviewDigest。匿名读者通过 GET `/api/v1/paper-works/{id}/trees/{treeId}/{revision}` 按 node、point 或 after 查询，受限记录不返回。撤回时先核对已分配题号和回执，禁止清空历史或重建同一题仓。
+
 ## 固定样本和预期
 
 主站维护的 JSON 是领域输入与预期，供后续 Rust 行为测试、网页测试和 staging 对账使用。字段别名与小整数用来在样本内定位对象。各端适配实际请求格式，不能把 expected 字段传作业务结论。

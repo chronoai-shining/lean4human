@@ -370,7 +370,7 @@ fn build_manifest(
 #[utoipa::path(post,path="/api/v1/account/paper-trees",operation_id="savePaperTree",request_body=TreeWrite,
 security(("NyxIDProxy"=[]),("BrowserSession"=[])),
 responses((status=200,description="Owner-only immutable revision and material pins. Freeze records a snapshot without dispatching it."),(status=400,description="Invalid outline, range, edit, UUID or licence."),(status=409,description="Stale revision or conflicting request.")))]
-// verus-boundary 70abcf09bb7b428f6fc85c5be051c62c817916432b6079ce4924b27a2a30a632 Authenticates the writer, reads the head and serializes one revision with its idempotent receipt in a single journaled insert.
+// verus-boundary 12b3b023c2c224628b3a99d2ee0033bbf1dc91bd2d381739eb3a211fc59b75fc Authenticates the writer, reads the head and serializes one revision with its idempotent receipt in a single journaled insert.
 pub(super) async fn save(
     State(a): State<App>,
     h: HeaderMap,
@@ -428,7 +428,10 @@ pub(super) async fn save(
     };
     if input.freeze {
         let mut v = json!(snapshot);
-        let items = all_points(&a, &owner, &tree, &v).await?;
+        let mut items = all_points(&a, &owner, &tree, &v).await?;
+        if !resolve_targets(&a, &mut items).await? {
+            return Ok(inventory_error("/points","Use publicly readable, pinned targets and independently approved premises, at most 32 per edition.").into_response());
+        }
         if let Err(e) = bind_reviews(&mut v, &items) {
             return Ok(e.into_response());
         }
@@ -491,6 +494,104 @@ pub(super) async fn all_points(a: &App, owner: &str, tree: &str, v: &Value) -> R
     Ok(out)
 }
 
+// verus-boundary 1e2c284ab985a36b2d6fd29698067afae763743e029718d5b479b0fc7b802709 Decodes a fixed Work URL's five coordinates using the same node and ObjectId wire formats.
+fn external_target(target: &str) -> Option<(&str, &str, i64, &str, &str)> {
+    let mut fields = target.split(':');
+    let (work, tree, revision, node, key) = (
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+    );
+    let n = revision.parse::<i64>().ok()?;
+    if fields.next().is_some()
+        || !valid_key(work)
+        || parse_id(tree).ok()?.to_hex() != tree
+        || n < 1
+        || n.to_string() != revision
+        || !valid_key(node)
+        || !valid_key(key)
+    {
+        return None;
+    }
+    Some((work, tree, n, node, key))
+}
+
+// verus-boundary 2d3287879d2acff55ec8c34483710d72006050d1318f7336c1e3dd6ca3e45cea Joins public Work grants to exact leaf revisions and calls approved for mathematical premises. Only the authorized coordinate and sealed digest enter the local graph.
+async fn resolve_targets(a: &App, items: &mut Vec<Value>) -> Result<bool> {
+    let mut targets = BTreeMap::<String, bool>::new();
+    for p in items.iter() {
+        for field in ["derive", "cite"] {
+            for raw in p[field]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|s| s.contains(':'))
+            {
+                *targets.entry(raw.to_owned()).or_default() |= field == "derive";
+                if targets.len() > 32 {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    if targets.is_empty() {
+        return Ok(true);
+    }
+    let concern = work_sources::prepare(a).await?;
+    let mut complete = true;
+    for (target, required) in targets {
+        let (work, tree, revision, node, key) = external_target(&target).ok_or(DATA)?;
+        let Some(grant) = collection(a)
+            .await?
+            .aggregate(works::tree::roots(Some(work), Some((tree, revision)), "en"))
+            .read_concern(concern.clone())
+            .await?
+            .try_next()
+            .await?
+        else {
+            complete = false;
+            continue;
+        };
+        let owner = grant.get_str("owner").map_err(|_| DATA)?;
+        let Some(chapter) = grant
+            .get_array("chapters")
+            .map_err(|_| DATA)?
+            .iter()
+            .filter_map(bson::Bson::as_document)
+            .find(|c| c.get_str("node").ok() == Some(node))
+        else {
+            complete = false;
+            continue;
+        };
+        let status = chapter.get_str("status").map_err(|_| DATA)?;
+        let seal = chapter.get_str("digest").map_err(|_| DATA)?;
+        let pinned = at_revision(a, owner, tree, revision, node).await?;
+        let same = pinned["nodePins"][node]["reviewDigest"] == seal;
+        if !same
+            || required
+                && !crate::publication_policy::work_tree::approved(
+                    same,
+                    status == "verified",
+                    status == "materializing",
+                    status == "completed",
+                )
+        {
+            complete = false;
+            continue;
+        }
+        let points = points::leaf(a, owner, tree, &pinned, node).await?;
+        let Some(p) = points.iter().find(|p| p["key"] == key) else {
+            complete = false;
+            continue;
+        };
+        items.push(json!({"key":target,"node":format!("{tree}:{node}"),"locator":p["locator"],"evidence":seal}));
+    }
+    Ok(complete)
+}
+
 // verus-boundary b4695f666e2d97d1d0deb66b42a7707d82f98e2d38a7a19c705d1c1e8e53946a Encodes the actual review inputs bottom-up and binds each premise digest supplied by relations::analyze.
 fn bind_reviews(v: &mut Value, items: &[Value]) -> std::result::Result<(), JsonError> {
     let graph = relations::analyze(items)?;
@@ -539,7 +640,7 @@ fn bind_reviews(v: &mut Value, items: &[Value]) -> std::result::Result<(), JsonE
     Ok(())
 }
 
-// verus-boundary 8506d7f62e1a549b4fe54e85b59dfd1c53f7f5fd806a9679189a5522a1f6dd08 Loads a pinned version after caller authorization, resolves its graph and selects the requested node's points.
+// verus-boundary 2f0f0bb05830fe7e3c8801ba55a43b99ec902c4b201142ab50fd5cba62ed31c9 Loads a pinned version after caller authorization, resolves its graph and selects the requested node's points.
 pub(super) async fn review_material(
     a: &App,
     owner: &str,
@@ -549,6 +650,7 @@ pub(super) async fn review_material(
 ) -> Result<Value> {
     let mut v = at_revision(a, owner, tree, revision, node).await?;
     let mut points = all_points(a, owner, tree, &v).await?;
+    resolve_targets(a, &mut points).await?;
     v["relations"] = relations::analyze(&points).map_err(|_| BAD)?;
     points.retain(|p| p["node"] == node);
     v["points"] = Value::Array(points);
