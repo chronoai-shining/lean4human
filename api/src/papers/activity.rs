@@ -114,9 +114,11 @@ fn entry(row: &Document, account: &str) -> Result<Value> {
     Ok(item)
 }
 
-// verus-boundary 326ee642116eed477de90051c5eb11331c3d9a57798b2e92065cf1ef0b276cc8 Decodes the round's stored phase and comment visibility for the verified round_readable decision.
+// verus-boundary d2b6be89e962c9d84146f174580165147e4f872f8db3cc02206771ea255c7ce3 Decodes the round's stored phase and comment visibility for the verified round_readable decision.
 fn round_readable(row: &Document, owner: bool) -> Result<bool> {
-    let public = !owner && PUBLIC_STATES.contains(&text_field(row, "status")?);
+    let public = !owner
+        && !row.contains_key("treeScope")
+        && PUBLIC_STATES.contains(&text_field(row, "status")?);
     Ok(workflow::round_readable(
         owner,
         public,
@@ -232,7 +234,7 @@ struct PaperReceipt {
     context: bool,
 }
 
-// verus-boundary 248b4060e9f6306ffe4518ad07f1f030e63ac696f83422443cad5ef5047193d6 Encodes scoped BSON values after milestone_evidence_policy decides where the pointer may link and which fields it may show.
+// verus-boundary f83ebd2443744b4dc966c9b601153bdb13da4cca25ec686e6ff43cbaa5aa54a0 Encodes scoped BSON values after milestone_evidence_policy decides where the pointer may link and which fields it may show.
 fn paper_receipt(
     row: &Document,
     kind: MilestoneKind,
@@ -242,11 +244,12 @@ fn paper_receipt(
     locator: Option<&str>,
 ) -> Result<PaperReceipt> {
     let status = text_field(row, "status")?;
-    let public = publication_policy::round_in_public_directory(
-        PUBLIC_STATES.contains(&status),
-        status == "changes-requested",
-        row.get_str("decisionSlot").is_ok(),
-    );
+    let public = !row.contains_key("treeScope")
+        && publication_policy::round_in_public_directory(
+            PUBLIC_STATES.contains(&status),
+            status == "changes-requested",
+            row.get_str("decisionSlot").is_ok(),
+        );
     let (target_kind, include_title) = milestone_evidence_policy(kind, context, public);
     let title = row
         .get_str("title")
@@ -345,7 +348,7 @@ fn first_transition(row: &Document, states: &[&str]) -> Option<DateTime> {
         .min()
 }
 
-// verus-boundary f8e0f02ca9eb60e7386a024a122bf5960646cadeb9438e6e74507cb440c5f4d0 Reads account-scoped MongoDB projections, applies activity_context, ticket_terms, review_honors and earliest_receipt, then encodes the honors and governance response.
+// verus-boundary 2af8598a7f907e47a955fd25a09240f15a682bd76c0b086888bfb3208c877557 Reads account-scoped MongoDB projections, applies activity_context, ticket_terms, review_honors and earliest_receipt, then encodes the honors and governance response.
 pub(crate) async fn honors(
     a: &App,
     issuer: &str,
@@ -357,7 +360,7 @@ pub(crate) async fn honors(
     let mut rows = rounds.aggregate([
         doc! {"$match": projection.filter},
         doc! {"$project": {
-            "status": 1, "title":1, "decisionSlot": 1, "milestones": 1,
+            "status": 1, "title":1, "decisionSlot": 1, "milestones": 1, "treeScope.node":1,
             "edgeCounts":{"$cond":[&projection.owner,edge_counts_projection(),"$$REMOVE"]},
             "reviewProtocol":1, "myFindings":projection.my_findings,
             "isOwner": projection.owner, "vote": projection.vote, "ticket": projection.ticket,
@@ -365,7 +368,7 @@ pub(crate) async fn honors(
             "missedAssignments": projection.missed,
         }},
         doc! {"$project": {
-            "status": 1, "title":1, "edgeCounts":1, "decisionSlot": 1,
+            "status": 1, "title":1, "edgeCounts":1, "decisionSlot": 1, "treeScope.node":1,
             "milestones.status": 1, "milestones.at": 1, "milestones.from": 1,
             "isOwner": 1, "vote.approved": 1, "vote.recordedAt": 1, "ticket.expiresAt": 1, "ticket.claimed":1,
             "reviewProtocol":1, "myFindings.status":1, "myFindings.locator":1, "vote.materialOnly":1,
@@ -628,7 +631,7 @@ pub(super) async fn assignments(
     security(("BrowserSession"=[]),("NyxIDProxy"=[])),
     responses((status=200,description="Own paper submissions, unexpired assignments, personal review outcomes, and submission delivery receipts, newest round first"),
         (status=400,description="Invalid cursor"),(status=401,description="Login required")))]
-// verus-boundary b6a979bbf40cad92dccfcc9102a42a106bc2bd932514b66893d88d26099bb44a Authenticates the account, executes MongoDB cursor pagination with its activity projection and serializes its entries.
+// verus-boundary ca8b379046e2bb68e476d230137ce2935a05673001c114e2bde0c0e382a21d4d Authenticates the account, executes MongoDB cursor pagination with its activity projection and serializes its entries.
 pub(super) async fn read(
     State(a): State<App>,
     h: HeaderMap,
@@ -657,10 +660,10 @@ pub(super) async fn read(
     "cond":{"$and":[&own,{"$eq":["$$r.kind","create"]}]}}};
     let mut rows: Vec<Document> = collection(&a).await?.aggregate([
         doc! {"$match":filter}, doc! {"$sort":{"_id":-1}}, doc! {"$limit":PAGE as i64 + 1},
-        doc! {"$project":{"title":1,"status":1,"decisionSlot":1,"pointCount":1,"isOwner":own,"submissionChannel":1,"vote":vote,"ticket":ticket,"receipts":receipts,
+        doc! {"$project":{"title":1,"status":1,"decisionSlot":1,"treeScope.node":1,"pointCount":1,"isOwner":own,"submissionChannel":1,"vote":vote,"ticket":ticket,"receipts":receipts,
             "earnedCredit":earned,"creditedCorrection":credited_correction,"missedAssignments":missed,
             "milestones.status":1,"milestones.from":1,"reviewProtocol":1,"myFindings":my_findings}},
-        doc! {"$project":{"title":1,"status":1,"decisionSlot":1,"pointCount":1,"isOwner":1,"submissionChannel":1,
+        doc! {"$project":{"title":1,"status":1,"decisionSlot":1,"treeScope.node":1,"pointCount":1,"isOwner":1,"submissionChannel":1,
             "earnedCredit":1,"creditedCorrection":1,"missedAssignments":1,"ticket.expiresAt":1,"ticket.issuedAt":1,
             "ticket.claimed":1,"ticket.timeoutPenalty":1,
             "vote.recordedAt":1,"vote.approved":1,"vote.report.coverage":1,"vote.report.objectionResponse":1,

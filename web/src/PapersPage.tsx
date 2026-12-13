@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { usePaperRefresh } from './usePaperRefresh'
 import { progressChanged, submissionGroup } from './papers'
 import { paperReturnHref } from './paperRoutes'
@@ -7,7 +7,7 @@ import { SkillInvocation } from './SkillInvocation'
 import { Activity, ArrowDown, ArrowUpRight, BookOpenText, FilePenLine, Library, ListChecks, UserRound } from 'lucide-react'
 import type { BrowserAccount } from './useBrowserAccount'
 import { PaperAssignments } from './PaperAssignments'
-import { RoundCatalog, RoundRows, WorkCatalog, WorkDetail } from './PaperDirectory'
+import { RoundCatalog, RoundRows, TreeReader, WorkCatalog, WorkDetail } from './PaperDirectory'
 import { PaperProgress, PaperStatus } from './PaperProgress'
 import { ConsensusTally, FindingResults, PaperHistory, PublicAlias } from './PaperHistory'
 import { PaperInventory, PaperSubmission, ResultTarget, RoundProblems } from './PaperInventory'
@@ -27,6 +27,7 @@ import { countGraphItems, itemsFromPaper } from './workKnowledgeGraphModel'
 type Copy = typeof en & Record<string, string>
 const catalogs: Record<string, Copy> = { en, zh }
 const ccBy = 'https://creativecommons.org/licenses/by/4.0/'
+const PaperEditor = lazy(() => import('./PaperEditor'))
 
 function LicenseNotice({ value, copy, locale }: { value?: string | null; copy: Copy; locale: Locale }) {
   return <small>{copy.originalWriting}{' · '}{value === 'CC-BY-4.0'
@@ -422,6 +423,9 @@ export default function PapersPage({ locale, account, route, hash }: {
     if (!id && hash) document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'start' })
   }, [id, hash])
   if (!route) return <main className="shell papers-page"><a className="back-link" href={href}>← {copy.back}</a><p role="alert">{copy.not_found}</p></main>
+  if (route.tree) return <main className="shell papers-page">
+    <TreeReader route={route.tree} locale={locale} copy={copy} />
+  </main>
   if (route.directory?.view === 'work') return <main className="shell papers-page">
     <WorkDetail route={route.directory} locale={locale} copy={copy} />
   </main>
@@ -429,12 +433,18 @@ export default function PapersPage({ locale, account, route, hash }: {
   const privateView = (account.checkingSession && !subject) || account.leaving ? <p role="status">{copy.loading}</p>
     : account.error ? <p role="alert">{copy.unavailable} <button className="secondary-button" onClick={account.refresh}>{copy.retry}</button></p>
     : !subject ? <p><a href={pageHref(locale, 'account')}>{copy.signInPapers}</a></p> : null
+  if (route.draft) return <main className="shell papers-page" hidden={checking}>
+    {privateView ?? (subject && <Suspense fallback={<p role="status">{copy.loading}</p>}>
+      <PaperEditor key={JSON.stringify([subject, route.draft])} subject={subject} locale={locale} copy={copy} route={route.draft} />
+    </Suspense>)}
+  </main>
   if (id) return <main className="shell papers-page" hidden={checking}>{mine && privateView ? privateView :
     <Detail key={JSON.stringify([id, subject])} locale={locale} subject={subject} id={id} route={route} hash={hash} copy={copy} />}</main>
   return <main className="shell papers-page" hidden={mine && checking}>
     <header className="paper-catalog-heading">
       <div><h1>{mine ? copy.mine : copy.heading}</h1>{!mine && <p>{copy.catalogIntro}</p>}</div>
       <div className="paper-entry-links">
+        <a href={paperHref(locale, { draft: {} })}><BookOpenText size={17} aria-hidden="true" />{copy.drafts}</a>
         <a href={mine ? href + '#paper-submit' : '#paper-submit'}><FilePenLine size={17} aria-hidden="true" />{copy.submitPrompt}</a>
         <a href={mine ? href + '#paper-review' : '#paper-review'}><ListChecks size={17} aria-hidden="true" />{copy.reviewPrompt}</a>
       </div>

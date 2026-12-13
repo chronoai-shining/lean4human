@@ -278,7 +278,7 @@ impl Research {
     }
 }
 
-// verus-boundary 6a8028fc0d4629ba614b787d5767cfec4a7d40dcfbb57ff95d8591e7f71e9502 Project public rows and private revision and ticket counts from MongoDB and bound result sizes with complete_research_page.
+// verus-boundary 405015621c3a05b3c603102bdfe04e28b86efc1ddc5902c218a8e86c440b3df1 Project public rows and private revision and ticket counts from MongoDB and bound result sizes with complete_research_page.
 async fn research_snapshot(app: &App) -> super::Result<(serde_json::Value, Vec<(i64, i32)>)> {
     #[derive(serde::Deserialize)]
     struct Round {
@@ -300,7 +300,7 @@ async fn research_snapshot(app: &App) -> super::Result<(serde_json::Value, Vec<(
     let rounds = crate::papers::collection(app).await?;
     let mut cursor = rounds
         .clone_with_type::<Round>()
-        .find(doc! {"status":{"$in":["adjudicating","pending"]}})
+        .find(doc! {"status":{"$in":["adjudicating","pending"]},"treeScope":{"$exists":false}})
         .projection(doc! {"_id":1,"status":1,"reviewRevision":1,
         "active":{"$size":{"$filter":{"input":{"$ifNull":["$tickets",[]]},
         "as":"t","cond":{"$gt":["$$t.expiresAt",mongodb::bson::DateTime::now()]}}}}})
@@ -323,7 +323,7 @@ async fn research_snapshot(app: &App) -> super::Result<(serde_json::Value, Vec<(
     visible.push("changes-requested");
     let mut cursor = rounds
         .aggregate([
-            doc! {"$match":{"decisionSlot":{"$type":"string"},"sourceSha256":{"$type":"string"},
+            doc! {"$match":{"treeScope":{"$exists":false},"decisionSlot":{"$type":"string"},"sourceSha256":{"$type":"string"},
             "status":{"$in":visible}}},
             doc! {"$group":{"_id":"$sourceSha256","latest":{"$max":"$_id"},
             "busy":{"$max":{"$ne":["$status","changes-requested"]}}}},

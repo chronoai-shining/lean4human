@@ -91,8 +91,48 @@ const workTopology = z.object({
   roundId: text, status: text, contributor: optionalText, supersedes: optionalText,
   addressedCommentCount: count.optional(), edges: z.array(topologyEdge),
 })
+const versionRef = z.object({ treeId: z.string().regex(/^[a-f0-9]{24}$/), revision: count.positive() })
+const treeKey = text.regex(/^[A-Za-z0-9_-]{1,96}$/)
+const pages = z.tuple([count, count])
+export const treePage = versionRef.extend({
+  rootStatus: text, node: treeKey, text: text.nullish(),
+  source: z.object({ sourceUrl: sourceLink, sourceSha256: text, edition: text.nullish() }).nullish(),
+  nodes: z.array(z.object({
+    key: treeKey, title: text, children: z.array(treeKey), pages: pages.nullish(), status: text, pointCount: count,
+    revision: count, roundId: text.nullish(),
+  })),
+  points: z.array(z.object({
+    key: treeKey, node: treeKey, locator: text, form: pointForm,
+    statement: z.object({ zh: text, en: text }), assumptions: text.nullish(), reason: text,
+    disposition: z.enum(dispositions), pending: z.boolean(),
+    problemId: text.nullish(), problemStatus: z.enum(workProblemStatuses).nullish(),
+    evidence: z.object({ target: z.url({ protocol: /^https:$/ }), leanDeclaration: text }).nullish(),
+    derive: z.array(treeKey), cite: z.array(treeKey), usedBy: z.array(treeKey), citedBy: z.array(treeKey),
+  })),
+  nextCursor: count.nullish(),
+  metrics: z.object({
+    coverage: z.object({ checked: count, total: count.nullable(), missing: z.array(pages) }),
+    points: z.object({ verified: count, total: count }),
+    problems: z.record(z.enum(workProblemStatuses), count),
+  }),
+}).refine(page => {
+  const all = new Map(page.nodes.map(n => [n.key, n]))
+  if (!all.has(page.node) || all.size !== page.nodes.length) return false
+  const seen = new Set(['root'])
+  for (const key of seen) {
+    const n = all.get(key)
+    if (!n) return false
+    for (const child of n.children) {
+      if (seen.has(child)) return false
+      seen.add(child)
+    }
+  }
+  return seen.size === all.size && page.points.every(p => p.node === page.node)
+})
+export type TreePage = z.infer<typeof treePage>
 export const paperWorkDetail = z.object({
   work,
+  trees: z.array(versionRef.extend({ title: text, status: text })).optional(), nextTreeCursor: text.nullish(),
   problems: z.array(z.object({ problemId: text, title: text, status: z.enum(workProblemStatuses), locator: text.nullable(), sourceUrl: sourceLink })),
   rounds: z.array(summary), nextProblemCursor: text.nullable(), nextRoundCursor: text.nullable(),
   topology: workTopology.optional(),
@@ -249,7 +289,7 @@ export function ownerActions(paper: Paper) {
   }
 }
 
-export async function paperRequest(path: string, subject: string | null, options: RequestInit = {}): Promise<unknown> {
+export async function paperRequest(path: string, subject: string | null, { receipt, ...options }: RequestInit & { receipt?: boolean } = {}): Promise<unknown> {
   const response = await fetch(path, {
     ...options, cache: 'no-store', credentials: subject ? 'same-origin' : 'omit',
     headers: { Accept: 'application/json', ...(subject ? expectedSubjectHeader(subject) : {}),
@@ -257,10 +297,13 @@ export async function paperRequest(path: string, subject: string | null, options
   })
   if (!response.ok) {
     const error = await response.json().catch(() => null)
-    throw Object.assign(new Error(typeof error?.error === 'string' ? error.error : 'unavailable'), { status: response.status })
+    throw Object.assign(new Error(typeof error?.error === 'string' ? error.error : 'unavailable'), {
+      status: response.status, path: typeof error?.path === 'string' ? error.path : undefined,
+      diagnostic: typeof error?.diagnostic === 'string' ? error.diagnostic : undefined,
+      missing: z.array(z.tuple([z.number(), z.number()])).safeParse(error?.missing).data,
+    })
   }
-  // A successful command is acknowledged by its HTTP status. Its callers use no response body.
-  if (options.method === 'POST') return
+  if (options.method === 'POST' && !receipt) return
   return response.json()
 }
 

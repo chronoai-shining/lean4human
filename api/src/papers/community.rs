@@ -90,8 +90,21 @@ pub(super) fn cancellable_tickets(now: DateTime) -> Document {
     doc! {"$or":[{"timeoutPenalty":{"$ne":1}},{"expiresAt":{"$gt":now}}]}
 }
 
-// verus-boundary 00150ec621257c96a4554cc28c5c005110c7a146586ec8a9ec79bdbb868be5af Creates the community's MongoDB indexes and initializes the corrections and governance collections.
+// verus-boundary 078480defb4823e21ee9f1581e3a03b990fe8e9056ad07a23e1a52e60f5b977d Creates the community's MongoDB indexes and initializes the corrections and governance collections.
 pub(super) async fn indexes(a: &App, rounds: &Collection<Document>) -> Result<()> {
+    a.store
+        .durable_collection("paperTreeReviewDrafts")
+        .create_index(
+            IndexModel::builder()
+                .keys(doc! {"expiresAt":1})
+                .options(
+                    IndexOptions::builder()
+                        .expire_after(std::time::Duration::ZERO)
+                        .build(),
+                )
+                .build(),
+        )
+        .await?;
     rounds
         .create_indexes([
             IndexModel::builder()
@@ -156,11 +169,25 @@ pub(super) async fn check_reviewer(a: &App, account: &str) -> Result<()> {
     }
 }
 
-#[utoipa::path(post,path="/api/v1/papers/review-task",operation_id="claimIndependentPaperReview",security(("NyxIDProxy"=[])),responses((status=200,description="Return the caller's active assignment or assign this caller a random eligible round for two hours. A null paper means no eligible round was available.")))]
-// verus-boundary eb2580ca786d61a733b83aead4e9f38628342d24adc9c4b8276aeaba994c57ec Authenticates the reviewer and forwards the assignment request to the dispatch actor.
-async fn claim(State(a): State<App>, h: HeaderMap) -> Result<Json<Value>> {
+#[derive(Deserialize)]
+struct ClaimOptions {
+    #[serde(default)]
+    trees: bool,
+}
+
+#[utoipa::path(post,path="/api/v1/papers/review-task",operation_id="claimIndependentPaperReview",params(("trees"=Option<bool>,Query,description="Set true to also review frozen Paper tree nodes. Check the node, its direct children and every point. A tree report must include the assigned reviewDigest.")),security(("NyxIDProxy"=[])),responses((status=200,description="Return the caller's active assignment or assign this caller a random eligible round for two hours. A null paper means no eligible round was available.")))]
+// verus-boundary 11550ba53a02166fa4d67f8b1c0f0b6e998b69f9613a2a9f60b54b59f08bb0f3 Authenticates the reviewer and forwards the assignment request to the dispatch actor.
+async fn claim(
+    State(a): State<App>,
+    h: HeaderMap,
+    Query(q): Query<ClaimOptions>,
+) -> Result<Json<Value>> {
     let account = principal(&a, &h, true).await?;
-    let result = crate::paper_dispatch::claim(&a, &account).await?;
+    let result = if q.trees {
+        crate::paper_dispatch::claim_with_options(&a, &account, true).await?
+    } else {
+        crate::paper_dispatch::claim(&a, &account).await?
+    };
     crate::presence::observe_review_agent(&a, &account).await;
     Ok(Json(result))
 }
@@ -291,15 +318,43 @@ fn review_findings(
 }
 
 #[utoipa::path(post,path="/api/v1/papers/reviews",operation_id="reviewPaperInventory",request_body=PaperReport,security(("NyxIDProxy"=[])),responses((status=200,description="Assigned report recorded. Answer every assigned pending finding by ID on findings-v1 rounds. Earlier rounds use objectionResponse."),(status=409,description="Expired, changed or unassigned round")))]
-// verus-boundary b773643826539bf82acc53f5d46bcf3c1e6578cd87a84ab766dfc5c04469a447 Authenticates a signed review, applies the verified ballot history, eligibility, budget and decision rules and atomically writes the result to MongoDB.
+// verus-boundary c51bd630b5ad02492cbc843808d46f2b19a860e316da94c66aab6c8a416ad43f Authenticates a signed review, applies the verified ballot history, eligibility, budget and decision rules and atomically writes the result to MongoDB.
 async fn review(
     State(a): State<App>,
     h: HeaderMap,
-    Json(report): Json<PaperReport>,
+    Json(mut report): Json<PaperReport>,
 ) -> Result<Response> {
     let key = principal(&a, &h, true).await?;
     let rounds = collection(&a).await?;
     let oid = parse_id(&report.paper_id)?;
+    if let Some(revision) = report.draft_revision {
+        if !report.checks.is_empty() || revision < 1 {
+            return Err(BAD);
+        }
+        check_reviewer(&a, &key).await?;
+        let stored=rounds.find_one(doc!{"_id":oid,"treeScope":{"$exists":true},"votes":{
+            "$elemMatch":{"id":&report.assignment_id,"account":&key,"report.draftRevision":revision}
+        }}).projection(doc!{"votes.$":1}).await?;
+        let saved = if let Some(row) = stored {
+            docs(&row, "votes")?
+                .first()
+                .ok_or(DATA)?
+                .get_document("report")
+                .map_err(|_| DATA)?
+                .clone()
+        } else {
+            let draft = active_draft(&a, &key, oid, &report.assignment_id)
+                .await?
+                .1
+                .ok_or(STALE)?;
+            if draft.get_i64("revision").ok() != Some(revision) {
+                return Err(STALE);
+            }
+            draft
+        };
+        report.checks = bson::deserialize_from_bson(saved.get("checks").ok_or(DATA)?.clone())
+            .map_err(|_| DATA)?;
+    }
     let submitted = serialize_to_document(&report).map_err(|_| BAD)?;
     // Re-read after a concurrent revision. The original phase, receipt and expiry
     // decide whether an outstanding legacy or current report can still count.
@@ -368,6 +423,21 @@ async fn review(
         if !response_allowed {
             return Err(BAD);
         }
+        if let Ok(scope) = row.get_document("treeScope") {
+            if !workflow::node_report(
+                report.review_digest.as_deref() == Some(text_field(scope, "reviewDigest")?),
+                report.complete,
+                scope.get_bool("overlap").map_err(|_| DATA)?,
+                report
+                    .overlap_evidence
+                    .as_deref()
+                    .is_some_and(|s| checked_text(s, 2048)),
+            ) {
+                return Err(BAD);
+            }
+        } else if report.review_digest.is_some() || report.overlap_evidence.is_some() {
+            return Err(BAD);
+        }
         if let Err(error) = report.check_display() {
             return Ok(error.into_response());
         }
@@ -420,7 +490,7 @@ async fn review(
             let Ok(identity) = row.get_str("paperIdentity") else {
                 return Err(BAD);
             };
-            let source_url = text_field(&row, "sourceUrl")?;
+            let source_url = row.get_str("sourceUrl").unwrap_or(identity);
             let declared = reported.ok_or(DATA)?;
             let finding = format!("Assigned reviewer declared a complete check of {source_url} with sourceSha256 {declared}; the frozen sourceSha256 was {frozen}.");
             let evidence = governance::ReviewContradiction {
@@ -575,11 +645,137 @@ fn submitted_size(report: &Document) -> Result<usize> {
         .map_err(|_| DATA)
 }
 
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct DraftBatch {
+    expected_revision: i64,
+    /// Start at zero. Replace the saved suffix from this offset to correct a previous batch.
+    offset: usize,
+    checks: Vec<PointCheck>,
+}
+
+// verus-boundary 4a220dfb90aaaacf8e2e6ec6aac97020a095966a5ef0c34b79e7aafe755d221d Re-checks reviewer standing and the unexpired, account-bound assignment at MongoDB server time before loading its private draft.
+async fn active_draft(
+    a: &App,
+    key: &str,
+    id: ObjectId,
+    ticket: &str,
+) -> Result<(Document, Option<Document>)> {
+    check_reviewer(a, key).await?;
+    parse_id(ticket)?;
+    let row=collection(a).await?.find_one(doc!{"_id":id,"status":{"$in":REVIEWABLE.to_vec()},"decisionWork":{"$ne":"select"},
+        "treeScope":{"$exists":true},"owner":{"$ne":key},"reviewAuthors":{"$ne":key},
+        "tickets":{"$elemMatch":{"account":key,"id":ticket}},
+        "$expr":{"$anyElementTrue":[{"$map":{"input":"$tickets","as":"t",
+        "in":{"$and":[{"$eq":["$$t.account",key]},{"$eq":["$$t.id",ticket]},{"$gt":["$$t.expiresAt","$$NOW"]}]}}}]}
+    }).projection(doc!{"tickets":1,"points.locator":1}).await?.ok_or(STALE)?;
+    let draft = a
+        .store
+        .durable_collection("paperTreeReviewDrafts")
+        .find_one(doc! {"_id":ticket,"reviewer":key,"paper":id})
+        .await?;
+    Ok((row, draft))
+}
+
+// verus-boundary 67731fdd9395f8231753d704f9588760836c22bee70522dd9762e37c5fe85781 Projects only application-visible review draft fields for an authenticated live ticket.
+fn draft_json(draft: Option<&Document>) -> Result<Json<Value>> {
+    match draft {
+        None => Ok(Json(json!({"revision":0,"checks":[]}))),
+        Some(row) => Ok(Json(
+            json!({"revision":row.get_i64("revision").map_err(|_|DATA)?,"checks":row.get_array("checks").map_err(|_|DATA)?}),
+        )),
+    }
+}
+
+#[utoipa::path(get,path="/api/v1/papers/{id}/review-drafts/{assignment_id}",operation_id="readPaperReviewDraft",
+    params(("id"=String,Path),("assignment_id"=String,Path)),security(("NyxIDProxy"=[])),
+    responses((status=200,description="Saved checks in assignment order. Zero means no draft."),(status=409,description="Expired, unassigned or unrelated ticket.")))]
+// verus-boundary 3adeb139146bf4afd641fa5106f23c39298263fb25fe4bfde913966a141947d6 Delegates a private draft lookup to active_draft with the proxy-authenticated account.
+async fn read_draft(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path((id, ticket)): Path<(String, String)>,
+) -> Result<Json<Value>> {
+    let (issuer, subject, _) = auth::paper_principal(&a, &h, &Method::GET, true).await?;
+    let (_, draft) =
+        active_draft(&a, &account_key(&issuer, &subject), parse_id(&id)?, &ticket).await?;
+    draft_json(draft.as_ref())
+}
+
+#[utoipa::path(post,path="/api/v1/papers/{id}/review-drafts/{assignment_id}",operation_id="savePaperReviewDraft", request_body=DraftBatch,
+    params(("id"=String,Path),("assignment_id"=String,Path)),security(("NyxIDProxy"=[])),
+    responses((status=200,description="Private draft only, with no vote. Confirm all checks via reviewPaperInventory using draftRevision before expiry."),
+    (status=409,description="Expired assignment or stale revision. Read the saved draft before retrying.")))]
+// verus-boundary 16d1a6662789c1609397ee64aa42631ae7bbb2eb151634d1bf647fff940f20ff Verifies assigned locators, keeps this ticket's original expiry and writes a draft with a unique identifier and conditional next_revision.
+async fn save_draft(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path((id, ticket)): Path<(String, String)>,
+    Json(q): Json<DraftBatch>,
+) -> Result<Json<Value>> {
+    let key = principal(&a, &h, true).await?;
+    let oid = parse_id(&id)?;
+    let (row, draft) = active_draft(&a, &key, oid, &ticket).await?;
+    let expires = docs(&row, "tickets")?
+        .into_iter()
+        .find(|t| t.get_str("id").ok() == Some(&ticket))
+        .ok_or(STALE)?
+        .get_datetime("expiresAt")
+        .map_err(|_| DATA)?;
+    let mut checks = Vec::new();
+    let mut revision = 0;
+    if let Some(saved) = draft {
+        revision = saved.get_i64("revision").map_err(|_| DATA)?;
+        checks = saved.get_array("checks").map_err(|_| DATA)?.clone();
+    }
+    let next = publication_policy::paper_tree::next_revision(q.expected_revision, revision)
+        .ok_or(STALE)?;
+    let points = docs(&row, "points")?;
+    if q.offset > checks.len()
+        || q.checks.is_empty()
+        || q.offset.saturating_add(q.checks.len()) > points.len()
+    {
+        return Err(BAD);
+    }
+    checks.truncate(q.offset);
+    for (check, point) in q.checks.iter().zip(&points[q.offset..]) {
+        if check.locator != text_field(point, "locator")? {
+            return Err(BAD);
+        }
+        checks.push(Bson::Document(
+            serialize_to_document(check).map_err(|_| BAD)?,
+        ));
+    }
+    let record = doc! {"_id":&ticket,"paper":oid,"reviewer":&key,"expiresAt":*expires,"revision":next,"checks":checks};
+    if workflow::review_budget_exceeded(submitted_size(&record)?, 0, 1) {
+        return Err(ApiError(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "paper_review_budget_exceeded",
+        ));
+    }
+    let drafts = a.store.durable_collection("paperTreeReviewDrafts");
+    match drafts
+        .replace_one(
+            doc! {"_id":&ticket,"revision":revision,"reviewer":&key,"paper":oid},
+            &record,
+        )
+        .upsert(revision == 0)
+        .await
+    {
+        Ok(r) if r.matched_count == 1 || r.upserted_id.is_some() => draft_json(Some(&record)),
+        Ok(_) => Err(STALE),
+        Err(e) if store::duplicate_key(&e) => Err(STALE),
+        Err(e) => Err(e.into()),
+    }
+}
+
 #[derive(OpenApi)]
 #[openapi(
     paths(
         claim,
         review,
+        save_draft,
+        read_draft,
         governance::concern,
         governance::moderate,
         governance::evidence,
@@ -591,6 +787,7 @@ fn submitted_size(report: &Document) -> Result<usize> {
     ),
     components(schemas(
         PaperReport,
+        DraftBatch,
         governance::Finding,
         governance::Sanction,
         governance::Reason,
@@ -598,10 +795,14 @@ fn submitted_size(report: &Document) -> Result<usize> {
     ))
 )]
 pub(crate) struct CommunityCatalog;
-// verus-boundary 1cb2f61e17d6a26bd6cc90ffd09175784541235d2adfb272d8bbcf169a3e2386 Wires the paper review, dispatch and governance handlers into the Axum router.
+// verus-boundary ab6c6b648f13eea6ae95141b6d13fe8b9aa5bf5fd124f2ec5a232b4f2d8b5883 Wires the paper review, dispatch and governance handlers into the Axum router.
 pub(super) fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/papers/review-task", post(claim))
         .route("/api/v1/papers/reviews", post(review))
+        .route(
+            "/api/v1/papers/{id}/review-drafts/{assignment_id}",
+            get(read_draft).post(save_draft),
+        )
         .merge(governance::routes())
 }

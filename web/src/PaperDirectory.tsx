@@ -4,8 +4,9 @@ import type { ZodType } from 'zod'
 import { EdgeBreakdown } from './EdgeBreakdown'
 import { countText, edgeTotal, shownEdges } from './knowledgeEdges'
 import { messages } from './messages'
-import { contributionTermsHref, paperHref, roundStatuses, workProblemStatuses, type PaperDirectoryRoute } from './paperRoutes'
-import { countedPaperList, paperRequest, paperWorkDetail, paperWorks, reviewActivity, type EdgeCounts, type PaperWorkDetail } from './papers'
+import { contributionTermsHref, dispositions, paperHref, roundStatuses, treePath, workProblemStatuses, type PaperDirectoryRoute, type PaperTreeRoute } from './paperRoutes'
+import { countedPaperList, paperRequest, paperWorkDetail, paperWorks, reviewActivity, treePage, type EdgeCounts, type PaperWorkDetail, type TreePage } from './papers'
+import { MathText } from './MathText'
 import { PublicAlias } from './PaperHistory'
 import { PaperStatus } from './PaperProgress'
 import { problemHref } from './problems'
@@ -272,8 +273,127 @@ function LiveRoundRows({ rounds, locale, copy, route }: Props & { rounds: Round[
   </>
 }
 
+
+export function TreeReader({ route, locale, copy }: Props & { route: PaperTreeRoute }) {
+  const path = treePath(route, true)
+  const work = route.from ?? { view: 'work', workId: route.workId }
+  return <>
+    <a className="back-link" href={directoryHref(locale, work) + '#work-trees'}>← {copy.treeVersions}</a>
+    <PublicPage key={path} path={path} schema={treePage} copy={copy}>{data =>
+      data.treeId === route.treeId && data.revision === route.revision && (!route.node || route.node === data.node)
+        ? <TreeSection data={data} route={route} locale={locale} copy={copy} />
+        : <p role="alert">{copy.workUnavailable}</p>}
+    </PublicPage>
+  </>
+}
+
+function TreeSection({ data, route, locale, copy }: Props & { data: TreePage; route: PaperTreeRoute }) {
+  const index = new Map(data.nodes.map(n => [n.key, n]))
+  const current = index.get(data.node)!
+  const root = index.get('root')!
+  const expanded = new Set([data.node])
+  const parents = new Map(data.nodes.flatMap(n => n.children.map(k => [k, n.key] as const)))
+  for (const key of expanded) {
+    const parent = parents.get(key)
+    if (parent) expanded.add(parent)
+  }
+  const link = (change: Partial<PaperTreeRoute>) => paperHref(locale, {
+    tree: { ...route, node: data.node, point: undefined, after: undefined, ...change },
+  })
+  function entry(key: string, prefix = ''): ReactNode {
+    const n = index.get(key)!
+    const title = <a href={link({ node: key })} aria-current={key === data.node ? 'location' : undefined}>
+      {prefix} {n.title}
+    </a>
+    return <li key={key}>{n.children.length ? <details open={expanded.has(key) || undefined}>
+      <summary>{title}</summary>
+      <ol>{n.children.map((child, i) => entry(child, prefix ? prefix + '.' + (i + 1) : String(i + 1)))}</ol>
+    </details> : title}</li>
+  }
+  const { coverage, points, problems } = data.metrics
+  const checked = ['verified', 'materializing', 'completed'].includes(current.status)
+  const source = data.source
+  useLayoutEffect(() => {
+    if (route.point) document.getElementById('tree-point-' + route.point)?.focus()
+  }, [route.point])
+  return <article className="paper-reader">
+    <header>
+      <h1>{root.title}</h1>
+      <p>{copy.draftPinned} {route.revision} · <PaperStatus status={data.rootStatus} copy={copy} /></p>
+      <p>{copy.sourceUnconfirmed}</p>
+      <h2>{copy.treeTotals}</h2>
+      <dl className="reader-totals">
+        <div><dt>{copy.treeCoverage}</dt><dd>{coverage.total
+          ? coverage.checked + ' / ' + coverage.total : copy.treeUnknown}</dd></div>
+        <div><dt>{copy.treeVerified}</dt><dd>{points.verified} / {points.total}</dd></div>
+        <div><dt>{copy.treeProofs}</dt><dd>{workProblemStatuses.map(status =>
+          <span key={status}>{copy['proof-' + status]} {problems[status]} </span>)}</dd></div>
+      </dl>
+      {coverage.missing.length > 0 && <p className="reader-gaps">
+        <a href={link({ node: 'root' }) + '#work-tree-coverage'}>{copy.treeGaps}</a>{' '}
+        {coverage.missing.map(range => range.join('–')).join(', ')}
+      </p>}
+    </header>
+    <div className="reader-body">
+      <nav aria-label={copy.draftOutline}><h2>{copy.draftOutline}</h2><ol>{entry('root')}</ol></nav>
+      <div className="reader-section" id="work-tree-coverage">
+        <h2>{current.title}</h2>
+        <p>{copy.draftVersion} {current.revision} · <PaperStatus status={current.status} copy={copy} />
+          {current.pages && ' · ' + copy.treePages + ' ' + current.pages.join('–')}</p>
+        {source && <p>{source.sourceUrl
+          ? <a href={source.sourceUrl} target="_blank" rel="noreferrer">{copy.original} {source.edition} ↗</a>
+          : copy.treeSourceUnavailable}{' '}<code>{source.sourceSha256}</code></p>}
+        {data.text ? <MathText text={data.text} /> : <small>{copy.treeNoText}</small>}
+        {current.children.length > 0 ? <>
+          <h3>{copy.draftChildren}</h3>
+          <ol>{current.children.map(key => {
+            const n = index.get(key)!
+            return <li key={key}>
+              <a href={link({ node: key })}>{n.title}</a> · {copy.draftVersion} {n.revision}
+              {n.pages && ' · ' + copy.treePages + ' ' + n.pages.join('–')}{' '}
+              <PaperStatus status={n.status} copy={copy} />
+            </li>
+          })}</ol>
+        </> : <>
+          <h3>{copy.draftPoints} · {current.pointCount}</h3>
+          <nav className="directory-filters" aria-label={copy.treeDisposition}>
+            <a href={link({ disposition: undefined })} aria-current={!route.disposition ? 'page' : undefined}>{copy.treeAllEntries}</a>
+            {dispositions.map(disposition => <a key={disposition} href={link({ disposition })}
+              aria-current={route.disposition === disposition ? 'page' : undefined}>{copy['kind-' + disposition]}</a>)}
+          </nav>
+          <nav className="directory-filters" aria-label={copy.treeVerification}>
+            <a href={link({ pending: undefined })} aria-current={!route.pending ? 'page' : undefined}>{copy.treeAllStates}</a>
+            {(['true', 'false'] as const).map(pending => <a key={pending} href={link({ pending })}
+              aria-current={route.pending === pending ? 'page' : undefined}>{pending === 'true' ? copy.treePending : copy.treeResolved}</a>)}
+          </nav>
+          {!data.points.length && <p>{current.pointCount ? copy.treeNoMatches : checked ? copy.treeCheckedEmpty : copy.treeUnchecked}</p>}
+          {data.points.map(point => <section className="reader-point" key={point.key} tabIndex={-1} id={'tree-point-' + point.key}>
+            <h3><a href={link({ point: point.key, node: undefined })}>{point.locator}</a> · {copy[point.form]}</h3>
+            <p>{copy['kind-' + point.disposition]} · {point.pending ? copy.treePending : checked ? copy.treeApproved : copy.treeRecorded}</p>
+            {point.assumptions && <MathText text={point.assumptions} />}
+            <MathText text={locale === 'zh' ? point.statement.zh : point.statement.en} />
+            <p>{point.reason}</p>
+            {point.problemId && <p><a href={problemHref(locale, point.problemId)}>{point.problemId}</a>{' '}
+              {copy['proof-' + (point.problemStatus ?? 'unknown')]}</p>}
+            {point.evidence && <p><a href={point.evidence.target} target="_blank" rel="noreferrer">
+              {point.evidence.leanDeclaration} ↗</a></p>}
+            {(['derive', 'usedBy', 'cite', 'citedBy'] as const).map(kind => point[kind].length > 0 && <details key={kind}>
+              <summary>{copy['tree-' + kind]} ({point[kind].length})</summary>
+              <ul aria-label={copy['tree-' + kind]}>{point[kind].map(target =>
+                <li key={target}><a href={link({ node: undefined, point: target, pending: undefined, disposition: undefined })}>
+                  {copy['tree-' + kind]} · {target}</a></li>)}</ul>
+            </details>)}
+          </section>)}
+          <PageLinks first={route.after || route.point ? link({ after: undefined }) : undefined}
+            next={data.nextCursor != null ? link({ after: data.nextCursor }) : undefined} copy={copy} />
+        </>}
+      </div>
+    </div>
+  </article>
+}
 export function WorkDetail({ route, locale, copy }: Props & { route: Route<'work'> }) {
   const params = new URLSearchParams({ locale })
+  if (route.treeCursor) params.set('treeCursor', route.treeCursor)
   if (route.status) params.set('status', route.status)
   if (route.problemCursor) params.set('problemCursor', route.problemCursor)
   if (route.roundCursor) params.set('roundCursor', route.roundCursor)
@@ -282,9 +402,20 @@ export function WorkDetail({ route, locale, copy }: Props & { route: Route<'work
     <a className="back-link" href={directoryHref(locale, { view: 'works', q: route.q, cursor: route.cursor }) + '#work-' + route.workId}>← {copy.worksTab}</a>
     <PublicPage key={path} path={path} schema={paperWorkDetail} copy={copy}>{data => <>
       <h1>{data.work.title}</h1>
+      <p><a href={paperHref(locale, { draft: { treeId: 'new' } })}>{copy.draftNew}</a></p>
       {!data.work.identityConfirmed && <p>{copy.sourceUnconfirmed}</p>}
       {data.work.sourceUrl && <a href={data.work.sourceUrl} target="_blank" rel="noopener noreferrer">{copy.original} ↗</a>}
       <p>{copy.workCredit}{' '}<a href={contributionTermsHref(locale)}>{copy.contributionTerms}</a></p>
+      {Boolean(data.trees?.length || route.treeCursor) && <section className="paper-records" id="work-trees">
+        <h2>{copy.treeVersions}</h2>
+        <ul>{data.trees?.map(tree => <li key={tree.treeId + ':' + tree.revision}>
+          <a href={paperHref(locale, { tree: { treeId: tree.treeId, revision: tree.revision, workId: route.workId, from: route } })}>
+            {tree.title} · {copy.draftVersion} {tree.revision}</a>{' '}
+          <PaperStatus status={tree.status} copy={copy} />
+        </li>)}</ul>
+        <PageLinks first={route.treeCursor && directoryHref(locale, { ...route, treeCursor: undefined }) + '#work-trees'}
+          next={data.nextTreeCursor ? directoryHref(locale, { ...route, treeCursor: data.nextTreeCursor }) + '#work-trees' : undefined} copy={copy} />
+      </section>}
       <WorkTopology data={data} locale={locale} copy={copy} route={route} />
       <section className="paper-records" id="work-problems"><h2>{copy.relatedProblems}</h2>
         <nav className="directory-filters" aria-label={copy.relatedProblems}>

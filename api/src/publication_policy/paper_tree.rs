@@ -3,6 +3,34 @@
 use vstd::prelude::*;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (count <= 32768 && bytes <= 33554432),
+))]
+pub(crate) fn graph_fits(count: i64, bytes: i64) -> bool {
+    count <= 32768 && bytes <= 33554432
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (count > 0 && count <= 128),
+))]
+pub(crate) fn batch_size(count: usize) -> bool {
+    count > 0 && count <= 128
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (bytes <= 65536),
+))]
+pub(crate) fn point_size(bytes: usize) -> bool {
+    bytes <= 65536
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (count <= 512 && bytes <= 1048576),
+))]
+pub(crate) fn leaf_fits(count: usize, bytes: usize) -> bool {
+    count <= 512 && bytes <= 1048576
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (first > 0 && first <= last && parent_first <= first && last <= parent_last),
 ))]
 pub(crate) fn in_range(first: u32, last: u32, parent_first: u32, parent_last: u32) -> bool {

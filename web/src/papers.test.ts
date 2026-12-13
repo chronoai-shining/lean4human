@@ -1,8 +1,148 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { paperHref, paperReturnHref, parsePaperRoute, type PaperDirectoryRoute } from './paperRoutes.ts'
+import { paperHref, paperReturnHref, parsePaperRoute, treePath, type PaperDirectoryRoute } from './paperRoutes.ts'
 import { watchPaperRefresh } from './usePaperRefresh.ts'
-import { progressChanged, reviewActivity, submissionGroup } from './papers.ts'
+import { progressChanged, reviewActivity, submissionGroup, treePage } from './papers.ts'
+
+test('tree reading preserves version, filters and catalog origin while requesting only the pinned page', () => {
+  const treeId = '6b17ecd029676c97f0c62451'
+  const workId = 'arxiv.1'
+  const path = 'papers/works/' + workId + '/trees/' + treeId + '/9'
+  const from = { view: 'work' as const, workId, treeCursor: 't1', q: 'reference', cursor: 'c1' }
+  const tree = { treeId, revision: 9, workId, node: 'appendix', after: 513,
+    disposition: 'derived' as const, pending: 'false' as const, from }
+  const href = paperHref('zh', { tree })
+  const parsed = parsePaperRoute(path, new URL(href, 'https://test.invalid').search)!
+  assert.equal(paperHref('en', parsed), href.replace('/zh/', '/en/'))
+  assert.equal(treePath(parsed.tree!, true), '/api/v1/paper-works/' + workId + '/trees/' + treeId
+    + '/9?node=appendix&after=513&disposition=derived&pending=false')
+  const point = parsePaperRoute(path, '?point=A&node=appendix&after=513')!
+  assert.equal(paperHref('zh', point), '/zh/' + path + '?point=A')
+  for (const bad of ['?after=NaN', '?after=-1', '?pending=maybe', '?node=../', '?disposition=missing']) {
+    assert.equal(parsePaperRoute(path, bad), null)
+  }
+})
+
+test('one public page preserves a long relation list and unknown coverage without inflating work totals', () => {
+  const references = Array.from({ length: 201 }, (_, i) => 'p' + i)
+  const node = { title: 'Book', status: 'pending', revision: 1, pointCount: 0, pages: null }
+  const rows = [
+    { ...node, key: 'root', children: ['x'] }, { ...node, key: 'x', children: [], pointCount: 500 },
+  ]
+  const point = { key: 'a', locator: 'Theorem 1', node: 'x', statement: {zh:'猜想',en:'Conjecture'},
+    form: 'conjecture', reason: 'pending', disposition: 'uncertain', pending: true,
+    derive: ['p1'], cite: references, usedBy: [], citedBy: [] }
+  const page = { treeId: '6b17ecd029676c97f0c62451', revision: 2, rootStatus: 'pending', node: 'x',
+    nodes: rows, points: [point], nextCursor: 1, metrics: {
+      coverage: { checked: 0, total: null, missing: [] }, points: { verified: 31, total: 500 },
+      problems: { proved: 2, disproved: 1, unknown: 0, unproved: 10 },
+    } }
+  assert.deepEqual(treePage.parse(page), page)
+  assert.equal(treePage.safeParse({ ...page, nodes: rows.slice(0, 1) }).success, false)
+  assert.equal(treePage.safeParse({ ...page, node: 'root' }).success, false)
+  assert.equal(treePage.safeParse({ ...page, nodes: [rows[0], { ...rows[1], children: ['root'] }] }).success, false)
+  assert.equal(treePage.safeParse({ ...page, points: [{ ...point,
+    evidence: { target: 'javascript:alert(1)', leanDeclaration: 'A' } }] }).success, false)
+})
+import { moveSection, pointBatches, requestBytes, readPoints, pendingKey, resolveResults, pendingRequest,
+  rememberRequest, recover, type Point } from './paperTree.ts'
+
+test('private draft links carry only an opaque id and a pinned revision across languages', () => {
+  const id = '6b17ecd029676c97f0c62451'
+  const route = parsePaperRoute('papers/mine/drafts/' + id + '/37', '?node=private&q=private')
+  assert.equal(paperHref('zh', route!), '/zh/papers/mine/drafts/' + id + '/37')
+  assert.equal(paperHref('en', route!), '/en/papers/mine/drafts/' + id + '/37')
+  for (const bad of ['new/1', 'secret', id + '/0', id + '/9007199254740992']) {
+    assert.equal(parsePaperRoute('papers/mine/drafts/' + bad, ''), null)
+  }
+  assert.notEqual(pendingKey('author-a'), pendingKey('author-b'))
+})
+
+test('a chapter keeps its subtree and stable keys when moved, and cannot adopt an ancestor', () => {
+  const nodes = [{ key: 'root', title: 'Book', children: ['a', 'b'] },
+    { key: 'a', title: 'A', children: ['intro'] }, { key: 'intro', title: 'Introduction', children: [] },
+    { key: 'b', title: 'B', children: [] }]
+  assert.equal(moveSection(nodes, 'a', 'intro'), nodes)
+  assert.equal(moveSection(nodes, 'root', 'b'), nodes)
+  assert.equal(moveSection(nodes, 'a', 'unknown'), nodes)
+  assert.deepEqual(moveSection(nodes, 'b', 'root', 0)[0].children, ['b', 'a'])
+  const moved = moveSection(nodes, 'a', 'b')
+  assert.deepEqual(moved.map(n => n.children), [['b'], ['intro'], [], ['a']])
+  assert.deepEqual(nodes[0].children, ['a', 'b'])
+})
+
+const item: Point = { key: 'a', locator: 'p.1 (a)', statement: { zh: '猜想 $\\frac{n}{2}$\n', en: 'Test' },
+  origin: 'test', reason: 'No proof yet', disposition: 'uncertain', form: 'conjecture' }
+test('request plans preserve text and order at the exact UTF-8, batch and item limits', () => {
+  const rows = Array.from({ length: 512 }, (_, i) => ({ ...item, key: String(i), locator: 'p.1 (' + i + ')' }))
+  const batches = pointBatches('intro', 8, rows)
+  assert.deepEqual(batches.map(b => b.points.length), [128, 128, 128, 128])
+  assert.deepEqual(batches.map(b => b.expectedRevision), [8, 9, 10, 11])
+  assert.deepEqual(batches.flatMap(b => b.points), rows)
+  assert.equal(requestBytes(item), Buffer.byteLength(JSON.stringify(item)))
+  const exact = { ...item, key: '0', reason: item.reason + 'a'.repeat(65_536 - requestBytes(item)) }
+  const long = Array.from({ length: 16 }, (_, i) => ({ ...exact, key: i.toString(16) }))
+  const first = pointBatches('root', 8, long)
+  assert.deepEqual(first.map(b => b.points.length), [15, 1])
+  assert.ok(first.every(b => requestBytes(b) <= 1_048_576))
+  assert.throws(() => pointBatches('root', 8, [{ ...exact, reason: exact.reason + 'x' }]), /0/)
+  assert.deepEqual(pointBatches('root', 8, []), [])
+})
+
+test('a lost or incomplete receipt never confirms an entry and retry skips proven writes', () => {
+  const rows = [item, { ...item, key: 'b' }, { ...item, key: 'c' }]
+  const [batch] = pointBatches('root', 1, rows)
+  const reply = { requestId: batch.requestId, revision: 2, treeId: '6b17ecd029676c97f0c62451',
+    results: [{ index: 0, key: 'a', status: 'saved' }, { index: 1, key: 'b', status: 'rejected', error: 'locator' },
+      { index: 2, key: 'c', status: 'saved' }] }
+  assert.deepEqual(resolveResults(batch, reply).rejected.map(row => row.key), ['b'])
+  assert.throws(() => resolveResults(batch, { ...reply, requestId: crypto.randomUUID() }))
+  assert.throws(() => resolveResults(batch, { ...reply, results: reply.results.slice(0, 2) }))
+})
+
+test('points paginate within the requested immutable revision and drop the server-only node field', async t => {
+  const urls: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    urls.push(url)
+    return Response.json({ points: [{ ...item, node: 'intro', key: String(urls.length) }], nextOffset: urls.length === 1 ? 1 : null })
+  })
+  const rows = await readPoints('author', '6b17ecd029676c97f0c62451', 18, 'intro')
+  assert.deepEqual(rows.map(row => row.key), ['1', '2'])
+  assert.equal('node' in rows[0], false)
+  assert.deepEqual(urls.map(url => url.split('?')[1]), ['revision=18&node=intro&offset=0', 'revision=18&node=intro&offset=1'])
+})
+
+test('recovery is bound to the account and the original request, never to a cached private payload', async t => {
+  const saved = new Map()
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: {
+    getItem: (k: string) => saved.get(k), setItem: (k: string, v: string) => saved.set(k, v), removeItem: (k: string) => saved.delete(k),
+  } })
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'sessionStorage', previous)
+    else Reflect.deleteProperty(globalThis, 'sessionStorage')
+  })
+  const requestId = crypto.randomUUID()
+  const reply = { treeId: '6b17ecd029676c97f0c62451', requestId, revision: 18 }
+  rememberRequest('a', requestId, false)
+  assert.equal(pendingRequest('b'), undefined)
+  assert.equal(pendingRequest('a'), requestId)
+  assert.deepEqual([...saved.values()], [requestId])
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(new Headers(init.headers).get('x-chrono-expected-subject'), 'a')
+    assert.equal(init.cache, 'no-store')
+    return Response.json(reply)
+  })
+  assert.deepEqual(await paperRequest('/api/v1/account/paper-trees', 'a', {
+    method: 'POST', body: '{}', receipt: true,
+  }), reply)
+  assert.deepEqual(await recover('a', requestId), reply)
+  await assert.rejects(recover('a', crypto.randomUUID()))
+  rememberRequest('b', requestId, true)
+  assert.equal(pendingRequest('a'), requestId)
+  rememberRequest('a', requestId, true)
+  assert.equal(pendingRequest('a'), undefined)
+})
 
 test('public review activity separates recent contacts, task holders and the two review stages', () => {
   const observedAt = '2026-12-12T01:02:03.000Z'

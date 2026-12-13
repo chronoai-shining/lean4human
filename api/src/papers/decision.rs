@@ -151,12 +151,12 @@ async fn archive(
     Ok(())
 }
 
-// verus-boundary b7bce009c30f2aeb7d4aa72de3c45e09f3d9cfc41be2aef2f94d327273f1ae7f Applies the verified election and round_update to its guarded MongoDB round transition and durable journal.
+// verus-boundary 1b6d66568a1ae72ea0bcd28e8b691180e591d766b18db7862c27b31e42b519c6 Applies the verified election and round_update to its guarded MongoDB round transition and durable journal.
 pub(super) async fn apply(a: &App, id: ObjectId) -> Result<()> {
     let rounds = collection(a).await?;
     let Some(row) = rounds
         .find_one(doc! {"_id":id,"decisionSlot":{"$exists":true}})
-        .projection(doc!{"status":1,"decisionSlot":1,"decisionWork":1,"qualifiedCredits":1,"approvals":1,"approvalThreshold":1})
+        .projection(doc!{"status":1,"decisionSlot":1,"decisionWork":1,"qualifiedCredits":1,"approvals":1,"approvalThreshold":1,"treeScope.node":1})
         .await?
     else {
         return Ok(());
@@ -204,7 +204,9 @@ pub(super) async fn apply(a: &App, id: ObjectId) -> Result<()> {
         recorded_work.is_some(),
     ) {
         workflow::RoundUpdate::Verify => {
-            update = doc! {"$set":{"status":"verified","active":true,"credits":row.get_array("qualifiedCredits").map_err(|_|DATA)?,"decisionWork":"sweep"},"$unset":{"qualifiedCredits":""},"$inc":{"reviewRevision":1_i64}};
+            // The legacy unique active-source index admits a single entire file.
+            // Tree decisions bind a range instead and are never whole-file plans.
+            update = doc! {"$set":{"status":"verified","active":!row.contains_key("treeScope"),"credits":row.get_array("qualifiedCredits").map_err(|_|DATA)?,"decisionWork":"sweep"},"$unset":{"qualifiedCredits":""},"$inc":{"reviewRevision":1_i64}};
             update.insert("$push", doc! {"milestones":milestone("verified")});
             Some("verified")
         }

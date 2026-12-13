@@ -31,11 +31,15 @@ struct Item {
     external: Option<workflow::ExternalEvidence>,
 }
 
-// verus-boundary 30d35a8fed2f57050e6555a56449d490d9c8421722ed0ed7bbfc47fe44dd15dd Decodes the frozen BSON points, validates statement uniqueness and dependency resolution, obtains reviewed targets and constructs the stored plan and receipts.
+// verus-boundary fce6ade977df91ca6d4fabb3e172e33314c0ce1cf8942fac48868761ca35e82c Decodes the frozen BSON points, validates statement uniqueness and dependency resolution, obtains reviewed targets and constructs the stored plan and receipts.
 fn prepare(round: &Document) -> Result<Vec<Item>> {
     let round_id = round.get_object_id("_id").map_err(|_| INVALID)?;
-    let identity = field(round, "paperIdentity")?;
-    let url = field(round, "sourceUrl")?;
+    let tree = round.get_document("treeScope").ok();
+    let identity = round.get_str("paperIdentity").ok();
+    let url = round.get_str("sourceUrl").ok();
+    if tree.is_none() && (identity.is_none() || url.is_none()) {
+        return Err(INVALID);
+    }
     let digest = field(round, "sourceSha256")?;
     let points = round.get_array("points").map_err(|_| INVALID)?;
     if points.is_empty() || points.len() > 512 {
@@ -90,16 +94,26 @@ fn prepare(round: &Document) -> Result<Vec<Item>> {
                 row.insert("paperPreReview", review);
 
                 // Ordinary direct publication keys are serialized JSON arrays.
-                let request = format!(
-                    "paper:{}",
-                    crate::auth::sha256(
-                        &serde_json::json!([identity, locator.trim().to_lowercase()]).to_string()
-                    )
-                );
+                let coordinate = if let Some(scope) = tree {
+                    serde_json::json!([
+                        field(scope, "treeId")?,
+                        field(scope, "node")?,
+                        field(point, "key")?,
+                        field(scope, "reviewDigest")?
+                    ])
+                } else {
+                    serde_json::json!([identity, locator.trim().to_lowercase()])
+                };
+                let request = format!("paper:{}", crate::auth::sha256(&coordinate.to_string()));
                 row.extend(doc!{"publicationRequest":request, "paperStatementKey":statement_key,
                     "paperOrigin": {"roundId":round_id.to_hex(),"paperIdentity":identity,"sourceSha256":digest,
                         "sourceUrl":url,"locator":locator,"quote":field(point,"quote")?,"statement":statement,
                         "form":field(point,"form")?, "disposition":decision}});
+                if let Some(scope) = tree {
+                    let origin = row.get_document_mut("paperOrigin").map_err(|_| INVALID)?;
+                    origin.extend(doc!{"treeId":field(scope,"treeId")?,"node":field(scope,"node")?,
+                        "revision":scope.get_i64("revision").map_err(|_|INVALID)?,"key":field(point,"key")?});
+                }
                 draft = Some(row);
             }
             "local" => {
@@ -114,6 +128,13 @@ fn prepare(round: &Document) -> Result<Vec<Item>> {
                 let declaration = decision.get_str("leanDeclaration").ok();
                 external = Some(super::external_evidence(target, declaration));
                 receipt.insert("target", target);
+            }
+            "derived" if tree.is_some() => {
+                let premises = point.get_array("derive").map_err(|_| INVALID)?;
+                if premises.is_empty() {
+                    return Err(INVALID);
+                }
+                receipt.insert("derive", premises.clone());
             }
             "derived" => {
                 let target = field(decision, "target")?;
@@ -146,7 +167,7 @@ fn prepare(round: &Document) -> Result<Vec<Item>> {
 
 // An existing draft may already have been edited or published since the initial
 // insertion. Compare the stored origin and return its real ID without editing it.
-// verus-boundary 632c7c2107041e1dea20f1a62edc75a0ec1f5989747dfafa9bffabfe42f9d71e Reads the numbered MongoDB record for the frozen draft and checks its origin and frozen content before reuse.
+// verus-boundary 4e8d9d418fef44a3241b06fd7366d288f439c51d90c4b18e8a8f22605c487e92 Reads the numbered MongoDB record for the frozen draft and checks its origin and frozen content before reuse.
 async fn inspect_draft(c: &Collection<Document>, draft: &Document) -> Result<Option<Document>> {
     let request = field(draft, "publicationRequest")?;
     if let Some(own) = c
@@ -171,12 +192,16 @@ async fn inspect_draft(c: &Collection<Document>, draft: &Document) -> Result<Opt
         draft.get_document("frozen").map_err(|_| INVALID)?,
         "leanStatement",
     )?;
+    let urls: Vec<_> = ["paperIdentity", "sourceUrl"]
+        .iter()
+        .filter_map(|k| origin.get_str(k).ok())
+        .collect();
     let other = c.find_one(doc!{"publicationRequest":{"$ne":request}, "$or":[
         {"paperStatementKey":field(draft,"paperStatementKey")?},
         {"statement":statement}, {"frozen.statement":statement},
         {"paperPreReview.targetDigest":target},{"sourceReview.targetDigest":target},{"target.digest":target},
         {"frozen.leanStatement":lean, "frozen.leanInputKind":draft.get_document("frozen").map_err(|_|INVALID)?.get("leanInputKind")},
-        {"references":{"$elemMatch":{"url":{"$in":[field(origin,"paperIdentity")?,field(origin,"sourceUrl")?]},"locator":field(origin,"locator")?}}}
+        {"references":{"$elemMatch":{"url":{"$in":urls},"locator":field(origin,"locator")?}}}
     ]}).projection(doc!{"_id":1}).await?;
     if other.is_some() {
         return Err(DUPLICATE);
@@ -276,12 +301,15 @@ async fn hold(
     Ok(())
 }
 
-// verus-boundary 66f3be52a713cb68fe078873959b39c1b8fa35d0ae464ba698d9aba94f303cc6 Builds the MongoDB predicate for active verified and materializing rounds.
+// verus-boundary d8adf312bc81a1c95eb8fbde424ad50e70ce79388523d82a5f4875039f1364be Builds the MongoDB predicate for active verified and materializing rounds.
 fn executable_rounds() -> Document {
-    doc! {"active":true,"status":{"$in":["verified","materializing"]}}
+    doc! {"status":{"$in":["verified","materializing"]},"$or":[
+        {"treeScope":{"$exists":false},"active":true},
+        {"treeScope.children":{"$size":0},"decisionSlot":{"$type":"string"},"pointCount":{"$gt":0}}
+    ]}
 }
 
-// verus-boundary 41eee38faa49b9dc66d5e8982a9b930798d5cd01dd64af52a8942eb1e74d5185 Loads the durable round and election, applies admitted, step and pending_item, and persists each materialization receipt with a guarded cursor advance.
+// verus-boundary 4a0c376685be48b42f6c7c589454103d718f3416cd493977dc380cd5b6890e85 Loads the durable round and election, applies admitted, step and pending_item, and persists each materialization receipt with a guarded cursor advance.
 pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
     let papers = super::collection(a).await?;
     let mut selection = executable_rounds();
@@ -295,14 +323,22 @@ pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
         None
     };
     let status = field(&round, "status")?;
+    let scope = round.get_document("treeScope").ok();
     if !policy::admitted(
-        round.get_bool("active").ok() == Some(true),
+        policy::executable(
+            scope.is_some(),
+            scope.is_some_and(|s| s.get_array("children").is_ok_and(Vec::is_empty)),
+            selected == Some(true),
+            round.get_i32("pointCount").is_ok_and(|n| n > 0),
+            round.get_bool("active").ok() == Some(true),
+        ),
         matches!(status, "verified" | "materializing"),
         selected,
     ) {
         return Err(INVALID);
     }
-    let base = doc! {"_id":id,"active":true,"status":status};
+    let mut base = executable_rounds();
+    base.extend(doc! {"_id":id,"status":status});
     let items = match prepare(&round) {
         Ok(items) => items,
         Err(error) => return hold(papers, base, error, None).await,
@@ -352,7 +388,8 @@ pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
         tracing::info!(event="paper_plan_state", round_id=%id, status="materializing");
     }
     loop {
-        let active = doc! {"_id":id,"status":"materializing","active":true};
+        let mut active = executable_rounds();
+        active.extend(doc! {"_id":id,"status":"materializing"});
         let Some(state) = papers
             .find_one(active.clone())
             .projection(doc! {"planCursor":1,"writingPoint":1,"pauseRequested":1,

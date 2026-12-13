@@ -447,7 +447,7 @@ impl Inventory {
     }
 }
 
-// verus-boundary 7f832987f6802ab930701ddbca06a5b4d4995b97c435bf57175a92083e9bbc00 Opens the durable papers collection and initializes the partial unique and paging indexes with MongoDB.
+// verus-boundary c2c7b3e3e5f8983453cd6c0ab51a8c3b05a4f9111cb9138843df492764f0062b Opens the durable papers collection and initializes the partial unique and paging indexes with MongoDB.
 pub(crate) async fn collection(a: &App) -> Result<&Collection<Document>> {
     a.store
         .papers
@@ -478,6 +478,8 @@ pub(crate) async fn collection(a: &App) -> Result<&Collection<Document>> {
                     .keys(doc! {"status":1,"_id":1})
                     .build(),
                 IndexModel::builder().keys(doc! {"credits":1}).build(),
+                IndexModel::builder().keys(doc! {"treeScope.public":1,"treeScope.node":1,"workSource.id":1,"treeScope.treeId":1,"treeScope.revision":1})
+                    .options(IndexOptions::builder().partial_filter_expression(doc!{"treeScope.public":true}).build()).build(),
                 IndexModel::builder()
                     .keys(doc! {"owner":1,"_id":-1})
                     .build(),
@@ -764,13 +766,19 @@ fn view(row: &Document) -> Result<Value> {
     inventory_view(row, MaterialUse::Review)
 }
 
-// verus-boundary 63d80dfcd90977e9e7a1415c4245378c0c387d49c582380db680f700a675a73d Projects frozen inventory rows and asks the reviewer material builder to validate the publication form on new intake.
+// verus-boundary 716ea06b8305509d9fe7a249ecbfae5b2486a543d7f36f7b51dc46af86b3639c Projects frozen inventory rows and asks the reviewer material builder to validate the publication form on new intake.
 fn inventory_view(row: &Document, purpose: MaterialUse) -> Result<Value> {
     let mut data = summary(row)?;
     data["contentLicense"] = json!(workflow::confirmed_content_license(
         row.get_str("contentLicense").ok()
     ));
+    if let Ok(scope) = row.get_document("treeScope") {
+        data["treeScope"] = json!(scope);
+    }
     for field in ["sourceUrl", "sourceSha256", "points"] {
+        if field == "sourceUrl" && row.contains_key("treeScope") && !row.contains_key(field) {
+            continue;
+        }
         data[field] = serde_json::to_value(row.get(field).ok_or(DATA)?).map_err(|_| DATA)?;
     }
     if let Some(points) = data.get_mut("points").and_then(Value::as_array_mut) {
@@ -945,7 +953,7 @@ struct ReadOptions {
 }
 
 #[utoipa::path(get,path="/api/v1/papers/{id}",operation_id="readPaperInventory",params(("id"=String,Path),("progress"=Option<bool>,Query,description="Return only status, history, receiptCount and isOwner for the same readable round.")),security((),("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Public inventory with its current status and all points in source order. Versioned changes requested and superseded inventories remain publicly readable. Withdrawn and moderated inventories are readable only by their submitter. contentLicense applies only to the submitter’s original explanations and is null without a recorded grant. History contains the round creation time (submittedAt), recorded transitions (milestones with status and at), and review totals (supports, objections, and days grouped by UTC date). Missing review evidence is null. Undated receipts contribute only to totals. Reviewer reports, assignments and private feedback are excluded from public reads.")))]
-// verus-boundary 2aa1ec6b8022c95733d9fd3dc26368b72e1a70c70896120f039753d6b32035cc Resolves the request identity and loads a MongoDB inventory, applies round_readable, private_feedback, public_findings and revisions rules, then serializes the permitted fields.
+// verus-boundary 9fdd6023018167c96b05782a63c6321eb8c84c731aa5cc464bd7bbc5aa461767 Resolves the request identity and loads a MongoDB inventory, applies round_readable, private_feedback, public_findings and revisions rules, then serializes the permitted fields.
 async fn read(
     State(a): State<App>,
     h: HeaderMap,
@@ -955,7 +963,7 @@ async fn read(
     let query = collection(&a).await?.find_one(doc! {"_id":parse_id(&raw)?});
     let query = if options.progress {
         query.projection(doc! {
-            "owner":1,"status":1,"decisionSlot":1,"milestones":1,
+            "owner":1,"status":1,"decisionSlot":1,"milestones":1,"treeScope.node":1,
             "votes.approved":1,"votes.recordedAt":1,"votes.materialOnly":1,
             "approvals":1,"objections":1,
             "receiptCount":{"$cond":[{"$isArray":"$planResults"},{"$size":"$planResults"},null]}
@@ -964,7 +972,8 @@ async fn read(
         query
     };
     let row = query.await?.ok_or(MISSING)?;
-    let public = PUBLIC_STATES.contains(&row.get_str("status").map_err(|_| DATA)?);
+    let public = !row.contains_key("treeScope")
+        && PUBLIC_STATES.contains(&row.get_str("status").map_err(|_| DATA)?);
     let authenticated = h.contains_key("x-nyxid-identity-token")
         || h.contains_key("cookie")
         || h.contains_key("authorization")
@@ -1106,7 +1115,7 @@ async fn submission_receipt(a: &App, row: &Document) -> Result<Json<Value>> {
 }
 
 #[utoipa::path(post,path="/api/v1/papers",operation_id="submitPaperInventory",request_body=Inventory,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Frozen inventory and review state with the original contentLicense, null when no grant was recorded"),(status=400,description="Missing or invalid contentLicense confirmation, or an invalid inventory. For inventory field errors, use path (JSON Pointer) and diagnostic to correct the submitted field."),(status=409,description="Source version already submitted"),(status=429,description="Pending submission limit reached")))]
-// verus-boundary f8dd4e8a422c0a5b0076ece5e87d3621a0df25311850c44fec57db68b9dd2513 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
+// verus-boundary 93ec4da1fc9f2e89199f86c8de4cc26f4e5a7484580772bdfe6c18b0320f6b22 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
 async fn submit(
     State(a): State<App>,
     h: HeaderMap,
@@ -1158,7 +1167,7 @@ async fn submit(
     let mut decision_slot = input.source_sha256.clone();
     let mut inherited_authors = Vec::new();
     if let Some(prior) = &input.supersedes {
-        let previous = c.find_one(doc!{"_id":parse_id(prior)?, "paperIdentity":&input.paper_identity, "sourceSha256":&input.source_sha256}).await?.ok_or(STALE)?;
+        let previous = c.find_one(doc!{"_id":parse_id(prior)?, "treeScope":{"$exists":false},"paperIdentity":&input.paper_identity, "sourceSha256":&input.source_sha256}).await?.ok_or(STALE)?;
         let status = previous.get_str("status").map_err(|_| DATA)?;
         let owner = previous.get_str("owner").ok() == Some(&owner);
         if !revisions::may_revise(
@@ -1305,6 +1314,15 @@ struct FindingResponse {
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct PaperReport {
+    /// For tree tasks only. Pass an empty checks array and the confirmed draft revision to submit every saved check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    draft_revision: Option<i64>,
+    /// Required for tree nodes. Echo the immutable reviewDigest from the assigned scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review_digest: Option<String>,
+    /// Account for overlapping child ranges before affirming complete coverage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    overlap_evidence: Option<String>,
     assignment_id: String,
     /// Scientific discrepancies newly discovered by this reviewer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1329,10 +1347,13 @@ struct PaperReport {
     checks: Vec<PointCheck>,
 }
 impl PaperReport {
-    // verus-boundary a5038126c39f7bf2f75c0f49cd3923c51f18816d9617f0ab75d4985455742782 Maps the decoded report, its per-point metadata and findings to the verified digest and plain-text validators with JSON pointers.
+    // verus-boundary c03077c4a23b78e19ad8f0b6df07997164f779c8ca738a558fe74288396cbf52 Maps the decoded report, its per-point metadata and findings to the verified digest and plain-text validators with JSON pointers.
     fn check_display(&self) -> std::result::Result<(), JsonError> {
         let Self {
             coverage,
+            review_digest: _,
+            draft_revision: _,
+            overlap_evidence,
             checks,
             findings,
             responses: _,
@@ -1344,6 +1365,9 @@ impl PaperReport {
             material_unavailable: _,
         } = self;
         publishing::display_plain(coverage, "/coverage")?;
+        if let Some(explanation) = overlap_evidence {
+            publishing::display_plain(explanation, "/overlapEvidence")?;
+        }
         if let Some(reply) = objection_response {
             publishing::display_plain(reply, "/objectionResponse")?;
         }
@@ -1508,6 +1532,9 @@ async fn withdraw(
         activity::assignments,
         activity::read,
         activity::review,
+        tree::review::submit_node,
+        tree::review::receipt,
+        tree::review::unpublish,
         overview::read,
         dispatch_monitor::read,
         dispatch_monitor::research,
@@ -1520,6 +1547,10 @@ async fn withdraw(
         governance_policy::publish,
         works::list,
         works::read,
+        works::tree::read,
+        tree::points::save,
+        tree::points::read,
+        tree::points::receipt,
         tree::save,
         tree::read,
         tree::mine,
@@ -1534,6 +1565,7 @@ async fn withdraw(
         tree::TreeWrite,
         tree::TreeMaterial,
         tree::TreeSource,
+        tree::points::Batch,
         PaperPoint,
         SourceForm,
         Disposition,
@@ -1544,6 +1576,7 @@ async fn withdraw(
         FindingVerdict,
         FindingResponse,
         settings::ReviewSettings,
+        tree::review::Submission,
         governance_policy::PolicyVersion,
         governance_policy::PolicyEdit,
         governance_policy::PolicyHistory,
@@ -1557,7 +1590,7 @@ pub(crate) struct PaperCatalog;
 pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
     PaperCatalog::openapi().merge_from(community::CommunityCatalog::openapi())
 }
-// verus-boundary 58c32553e00b86f359d1d7119a5bf63e636aa75e82af4efd09c0675f33e103e6 Register the paper and administrator observation routes in Axum.
+// verus-boundary 0f80d513a8b668ba0073cd65f68b06e7228c84d10cf7ae9688394f4bce56c177 Register the paper and administrator observation routes in Axum.
 pub(crate) fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/admin/papers/overview", get(overview::read))
@@ -1584,7 +1617,27 @@ pub(crate) fn routes() -> Router<App> {
         )
         .route("/api/v1/paper-works", get(works::list))
         .route("/api/v1/paper-works/{id}", get(works::read))
+        .route(
+            "/api/v1/paper-works/{id}/trees/{treeId}/{revision}",
+            get(works::tree::read),
+        )
+        .route(
+            "/api/v1/account/paper-trees/{id}/points",
+            get(tree::points::read).post(tree::points::save),
+        )
+        .route(
+            "/api/v1/account/paper-trees/requests/{key}",
+            get(tree::points::receipt),
+        )
         .route("/api/v1/papers", get(list).post(submit))
+        .route(
+            "/api/v1/account/paper-trees/{id}/reviews",
+            get(tree::review::receipt).post(tree::review::submit_node),
+        )
+        .route(
+            "/api/v1/account/paper-trees/{id}/reviews/{paper_id}/unpublish",
+            post(tree::review::unpublish),
+        )
         .route("/api/v1/papers/{id}", get(read))
         .route("/api/v1/account/papers", get(mine))
         .route(

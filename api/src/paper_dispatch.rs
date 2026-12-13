@@ -38,7 +38,11 @@ use scheduler::AssignmentActor;
 pub(crate) use scheduler::PENDING_LIMIT;
 
 #[derive(Serialize, Deserialize)]
-struct Assign(String);
+#[serde(untagged)]
+enum Assign {
+    Legacy(String),
+    WithTrees { account: String },
+}
 
 #[derive(Serialize, Deserialize)]
 struct ReadLoad(String);
@@ -131,9 +135,15 @@ impl Node {
         })
     }
 
-    // verus-boundary 0cd3a0188f09d737c25b7f81decefdafdea81ca7769e4e5bdb63dbd7a29612d3 Addresses the matching local Kameo incarnation or forwards the request to its remote actor reference.
-    async fn send(&self, owner: &Document, account: &str) -> Result<Value> {
-        let msg = Assign(account.to_owned());
+    // verus-boundary 7fde5bfa25ec39d3dfc3524d43deff24eee40c13f38e3270f95135f8620ce007 Addresses the matching local Kameo incarnation or forwards the request to its remote actor reference.
+    async fn send(&self, owner: &Document, account: &str, trees: bool) -> Result<Value> {
+        let msg = if trees {
+            Assign::WithTrees {
+                account: account.to_owned(),
+            }
+        } else {
+            Assign::Legacy(account.to_owned())
+        };
         if owner.get_str("incarnation").ok() == Some(self.incarnation.as_str()) {
             return timed_result("dispatch.local", self.actor.ask(msg))
                 .await
@@ -248,9 +258,20 @@ pub(crate) async fn snapshot(app: &App) -> Result<Value> {
     Ok(serde_json::json!({"state":state,"leaseUntil":until,"load":load}))
 }
 
-// verus-boundary feb0ad81267e55d391f4115dcdb3fd52d3b4d3076c9cb2259887fc98539d5a03 Observe the completed dispatch request separately from assignment decisions and return the original reply.
+// verus-boundary 4c3a1b51a3f75f190636e034d945d207f0e7710ca5933d6f81c79ebf54c5e272 Observe the completed dispatch request separately from assignment decisions and return the original reply.
 pub(crate) async fn claim(app: &App, account: &str) -> Result<Value> {
-    let answer = request(app, account).await;
+    claim_with_options(app, account, false).await
+}
+
+// verus-boundary c8e8d36bb12c483131b1c65c77375fdd016f2ea1448da9678809c151116a3d85 Project the original response protocol for clients without tree support, including same-account retries.
+pub(crate) async fn claim_with_options(app: &App, account: &str, trees: bool) -> Result<Value> {
+    let answer = request(app, account, trees).await.map(|task| {
+        if !trees && task["paper"]["treeScope"].is_object() {
+            serde_json::json!({"paper":null})
+        } else {
+            task
+        }
+    });
     let kind = match &answer {
         Ok(v) if v.get("assignmentId").is_none() => "empty",
         _ => "requests",
@@ -259,8 +280,8 @@ pub(crate) async fn claim(app: &App, account: &str) -> Result<Value> {
     answer
 }
 
-// verus-boundary 408585a27c6d1ccf3a9bcff8ff636e6f02e7fc1214dd01fdc4583d42e0960933 Read or start the dispatch node and route a request to the lease holder.
-async fn request(app: &App, account: &str) -> Result<Value> {
+// verus-boundary 78f71ea159650bc90a63121dd1da828a3ce84d186998ada0cbe273ed48529ec9 Read or start the dispatch node and route a request to the lease holder.
+async fn request(app: &App, account: &str, trees: bool) -> Result<Value> {
     // Complete the existing index initialization before publishing or calling a host.
     // Index building on a fresh deployment must not consume message or lease time.
     papers::collection(app).await?;
@@ -278,7 +299,7 @@ async fn request(app: &App, account: &str) -> Result<Value> {
     let collection = directory(app);
     let owner = find_owner(&collection).await?;
     let previous = match owner {
-        Some(ref owner) => match node.send(owner, account).await {
+        Some(ref owner) => match node.send(owner, account, trees).await {
             Ok(result) => return Ok(result),
             Err(error) if error.1 == NO_HOST.1 => {
                 Some(owner.get_str("incarnation").map_err(|_| DOWN)?)
@@ -324,7 +345,7 @@ async fn request(app: &App, account: &str) -> Result<Value> {
             winner
         }
     };
-    node.send(&owner, account).await
+    node.send(&owner, account, trees).await
 }
 
 #[cfg(test)]

@@ -66,6 +66,7 @@ struct Reservation {
 }
 
 struct Pending {
+    trees: bool,
     replies: Vec<ReplySender<Answer>>,
     reservation: Option<Reservation>,
     uncertain: bool,
@@ -194,12 +195,16 @@ impl Message<ReadLoad> for AssignmentActor {
 #[remote_message]
 impl Message<Assign> for AssignmentActor {
     type Reply = DelegatedReply<Answer>;
-    // verus-boundary 34b1c49988270d79ec9182e735a9030b6fd7d6fbf43cc779a26e0e445cd4e611 Applies queue_action to the current waiter and reservation facts, then queues, joins or rejects the Kameo request.
+    // verus-boundary e0a47fcc5bf47fda47d8ff66fcbac395960f89d9f78ed5a2dac04bbfb36ad658 Applies queue_action to the current waiter and reservation facts, then queues, joins or rejects the Kameo request.
     async fn handle(
         &mut self,
-        Assign(account): Assign,
+        request: Assign,
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
+        let (account, trees) = match request {
+            Assign::Legacy(account) => (account, false),
+            Assign::WithTrees { account } => (account, true),
+        };
         let (delegated, reply) = ctx.reply_sender();
         let Some(reply) = reply else { return delegated };
         #[cfg(test)]
@@ -234,6 +239,7 @@ impl Message<Assign> for AssignmentActor {
                 self.pending.insert(
                     account.clone(),
                     Pending {
+                        trees,
                         replies: vec![reply],
                         reservation: None,
                         uncertain: false,
@@ -248,7 +254,7 @@ impl Message<Assign> for AssignmentActor {
 }
 
 impl AssignmentActor {
-    // verus-boundary e7c19750d2c93c4b09a91f5226492c4ab109c775fe56d5ab68508c5706e48ba0 Dispatches to the lease and storage actors and applies preserve_uncertain to failures while reconciling a prior write.
+    // verus-boundary 036bf9ecd5f57fba094d970a2e225c5cbe8def70f384d7d429dc6cd08592a850 Dispatches to the lease and storage actors and applies preserve_uncertain to failures while reconciling a prior write.
     fn dispatch(&mut self, this: &ActorRef<Self>) {
         while self.active.try_join_next().is_some() {}
         while self.timers.try_join_next().is_some() {}
@@ -256,6 +262,7 @@ impl AssignmentActor {
             let worker = self.idle.pop().unwrap();
             let account = self.queue.pop_front().unwrap();
             let pending = &self.pending[&account];
+            let trees = pending.trees;
             let reservation = pending.reservation.clone();
             let reconciling = pending.uncertain;
             let this = this.clone();
@@ -307,6 +314,7 @@ impl AssignmentActor {
                         },
                         None => match worker
                             .ask(Inspect {
+                                trees,
                                 account: account.clone(),
                                 until,
                             })

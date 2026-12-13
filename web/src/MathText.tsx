@@ -2,7 +2,9 @@ import { useEffect, useRef } from 'react'
 import { mathRenderSource } from './mathSource'
 import './mathText.css'
 
-export function MathText({ text, wrap = false, bare = false }: { text: string; wrap?: boolean; bare?: boolean }) {
+export function MathText({ text, wrap = false, bare = false, confidential = false }: {
+  text: string; wrap?: boolean; bare?: boolean; confidential?: boolean
+}) {
   const paragraph = useRef<HTMLParagraphElement>(null)
   useEffect(() => {
     const element = paragraph.current
@@ -32,11 +34,13 @@ export function MathText({ text, wrap = false, bare = false }: { text: string; w
             .replaceAll('\n', '\\newline\\quad ')
           : undefined,
         strict: wrap ? code => code === 'newLineInDisplayMode' ? 'ignore' : 'warn' : undefined,
+        // KaTeX's default warning and parse-error handlers include user input.
+        ...(confidential ? { strict: 'ignore' as const, errorCallback: () => {} } : {}),
       })
       if (rendered.querySelector('.katex')) element.replaceChildren(...Array.from(rendered.childNodes))
     }).catch(() => { /* The original text remains visible if rendering or asset loading fails. */ })
     return () => { active = false }
-  }, [text, wrap, bare])
+  }, [text, wrap, bare, confidential])
 
   // KaTeX updates this paragraph's descendants. Replace the node if its input changes.
   const className = wrap ? 'problem-math problem-math--wrap' : 'problem-math'

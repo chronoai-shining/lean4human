@@ -1772,7 +1772,7 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Body<Content>) -> Resu
 
 /// Prepare the same validated, frozen publication as the authenticated publishing
 /// endpoint. The paper worker only persists it after an attested plan is due.
-// verus-boundary 7ae955734ecd70697d3e883dc75c196340a1d07c508d52172092f9f020835317 Decodes a paper round's BSON and builds the same validated frozen publication and citation used at intake.
+// verus-boundary 665264bae979ad2c77b1e70c1c0c4a1634dc255f2f1bcf3447c2a15d6cda3a4b Decodes a paper round's BSON and builds the same validated frozen publication and citation used at intake.
 pub(crate) fn paper_publication(
     input: &Document,
     round: &Document,
@@ -1804,14 +1804,31 @@ pub(crate) fn paper_publication(
     write_aliases(&mut row, &aliases)?;
     crate::papers::work_sources::write_problem_sources(&mut row);
     let get = |d: &Document, key: &str| d.get_str(key).map(str::to_owned).map_err(|_| BAD_DATA);
-    let citation = format!(
-        "{}\n\n{}\n\nFile SHA-256: {}\n\n{}\n\n{}\n",
-        get(round, "title")?,
-        get(round, "sourceUrl")?,
-        get(round, "sourceSha256")?,
-        get(point, "locator")?,
-        get(point, "quote")?
-    );
+    let citation = if let Ok(scope) = round.get_document("treeScope") {
+        let source = round
+            .get_str("sourceUrl")
+            .map(|s| format!("\n\n{s}"))
+            .unwrap_or_default();
+        format!(
+            "{}{source}\n\nPaper {} / {} / {}\n\nSHA-256: {}\n\n{}\n\n{}\n",
+            get(round, "title")?,
+            get(scope, "treeId")?,
+            scope.get_i64("revision").map_err(|_| BAD_DATA)?,
+            get(scope, "node")?,
+            get(round, "sourceSha256")?,
+            get(point, "locator")?,
+            get(point, "quote")?
+        )
+    } else {
+        format!(
+            "{}\n\n{}\n\nFile SHA-256: {}\n\n{}\n\n{}\n",
+            get(round, "title")?,
+            get(round, "sourceUrl")?,
+            get(round, "sourceSha256")?,
+            get(point, "locator")?,
+            get(point, "quote")?
+        )
+    };
     // Rebuild material for saved rounds even when their issued names use the old syntax.
     let slug = content
         .statement_slug(problem_ids::valid_new_slug)

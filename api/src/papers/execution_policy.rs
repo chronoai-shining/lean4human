@@ -4,6 +4,23 @@
 use vstd::prelude::*;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (if tree { leaf && selected && points } else { active }),
+))]
+pub(crate) fn executable(
+    tree: bool,
+    leaf: bool,
+    selected: bool,
+    points: bool,
+    active: bool,
+) -> bool {
+    if tree {
+        leaf && selected && points
+    } else {
+        active
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == (active && executable_stage && (selected is None || selected == Some(true))),
 ))]
 pub(crate) fn admitted(active: bool, executable_stage: bool, selected: Option<bool>) -> bool {

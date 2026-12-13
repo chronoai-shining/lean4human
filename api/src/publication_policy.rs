@@ -281,12 +281,16 @@ pub(crate) fn returned_for_materials(
 pub(crate) mod assignment;
 #[path = "papers/execution_policy.rs"]
 pub(crate) mod paper_execution;
+#[path = "publication_policy/paper_relations.rs"]
+pub(crate) mod paper_relations;
 #[path = "publication_policy/paper_tree.rs"]
 pub(crate) mod paper_tree;
 #[path = "publication_policy/paper_workflow.rs"]
 pub(crate) mod paper_workflow;
 #[path = "publication_policy/revisions.rs"]
 pub(crate) mod revisions;
+#[path = "publication_policy/work_tree.rs"]
+pub(crate) mod work_tree;
 
 /// A contents-read session may join a shared GET only within its minted repository scope.
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures

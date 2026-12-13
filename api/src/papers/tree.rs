@@ -1,6 +1,27 @@
 //! Ordered, owner-private Paper revisions.
 use super::*;
 use crate::publication_policy::paper_tree as policy;
+pub(super) mod points;
+mod relations;
+pub(super) mod review;
+
+// verus-boundary 99481da6ea7312860fd28c21689406f028b147db4ad47de534bc529d1cfc2711 Encodes source and review hashes in the lowercase hex format used by the Paper review protocol.
+fn material_digest(s: &str) -> String {
+    use std::fmt::Write;
+    let mut value = String::with_capacity(64);
+    for byte in ring::digest::digest(&ring::digest::SHA256, s.as_bytes()).as_ref() {
+        write!(value, "{byte:02x}").unwrap();
+    }
+    value
+}
+
+// verus-boundary 9becc9fb27161282f583d33921e37cc789dcfbf72f9c787504474000784a7433 Checks ASCII wire keys using the existing text limit and the node key alphabet.
+fn valid_key(key: &str) -> bool {
+    checked_text(key, 96)
+        && key
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
 
 #[derive(Serialize, Deserialize, ToSchema, Clone)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -52,20 +73,14 @@ pub(super) struct TreeWrite {
     content_license: Option<String>,
 }
 
-// verus-boundary 05604cdada59a9da5b865a7e6439cb167cdbf4947b411550b21cf6b4c30bdf45 Converts wire keys, ordered child arrays and page coordinates to visit, in_range and complete decisions.
+// verus-boundary acb0c83f5b18300d6aca62892ddf45fab7542410f0f74357d828b391958aa8c2 Converts wire keys, ordered child arrays and page coordinates to visit, in_range and complete decisions.
 fn validate_outline(nodes: &[TreeNode]) -> std::result::Result<Vec<usize>, JsonError> {
     if !policy::complete(nodes.len(), nodes.len()) {
         return Err(inventory_error("/nodes", "Provide 1 to 2048 nodes."));
     }
     let mut positions = BTreeMap::new();
     for (i, node) in nodes.iter().enumerate() {
-        if !checked_text(&node.key, 96)
-            || !node
-                .key
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-            || positions.insert(node.key.as_str(), i).is_some()
-        {
+        if !valid_key(&node.key) || positions.insert(node.key.as_str(), i).is_some() {
             return Err(inventory_error(
                 &format!("/nodes/{i}/key"),
                 "Use a unique ASCII letter, digit, hyphen or underscore key.",
@@ -161,7 +176,7 @@ fn manifest(row: &Document) -> Result<Value> {
     Ok(json!(public))
 }
 
-// verus-boundary 9e0bf082ba7df387ed1060ddb17f6b96a130c7960dd7b931959a923deecc124f Looks up the subject's request and reads back the original write after a dropped response or duplicate-key failure.
+// verus-boundary 800e7f24f73dbca255b5d31eca73c046a0aa5574eb888554a7da53c4ce62324d Looks up the subject's request and reads back the original write after a dropped response or duplicate-key failure.
 async fn replay(
     c: &Collection<Document>,
     owner: &str,
@@ -173,10 +188,18 @@ async fn replay(
     if row.get_str("requestDigest").map_err(|_| DATA)? != digest {
         return Err(ApiError(StatusCode::CONFLICT, "idempotency_conflict"));
     }
-    manifest(&row).map(Some)
+    write_receipt(&row).map(Some)
 }
 
-// verus-boundary fadae1a666b2ed4929627ccdd60de82eae6b3f66577076bd35a72ca8f3ea3f43 Decodes revision references, preserves exact source bytes and applies has_material to the pinned outline.
+// verus-boundary 96d2809c0178ca2ae47c2298f172cdc12fbd367d3b87c0d1fb64dd948c35e83b Selects a batch receipt or the original saved manifest for writes that replace an outline.
+fn write_receipt(row: &Document) -> Result<Value> {
+    if let Some(receipt) = row.get("receipt") {
+        return Ok(json!(receipt));
+    }
+    manifest(row)
+}
+
+// verus-boundary ada8f6bb49c6d647fe78560af719f68f8b456c37f77e6d6e2533c3fec23f5e96 Decodes revision references, preserves exact source bytes and applies has_material to the pinned outline.
 fn build_manifest(
     input: &TreeWrite,
     previous: Option<&Document>,
@@ -194,6 +217,14 @@ fn build_manifest(
     };
     let keys: HashSet<_> = input.nodes.iter().map(|n| n.key.as_str()).collect();
     pins.retain(|k, _| keys.contains(k.as_str()));
+    let point_pins = previous
+        .and_then(|v| v.get_document("pointPins").ok())
+        .cloned()
+        .unwrap_or_default();
+    let point_pins: Document = point_pins
+        .into_iter()
+        .filter(|(k, _)| keys.contains(k.as_str()))
+        .collect();
     if let Some(edit) = &input.edit {
         if !keys.contains(edit.node.as_str()) {
             return Err(inventory_error("/edit/node", "Unknown node."));
@@ -260,6 +291,12 @@ fn build_manifest(
     let mut ordered = Vec::with_capacity(order.len());
     for i in order {
         let node = &input.nodes[i];
+        if !node.children.is_empty() && point_pins.contains_key(&node.key) {
+            return Err(inventory_error(
+                &format!("/nodes/{i}/children"),
+                "Move leaf Points before adding children.",
+            ));
+        }
         if input.freeze && node.title.is_empty() {
             return Err(inventory_error(
                 &format!("/nodes/{i}/title"),
@@ -270,7 +307,7 @@ fn build_manifest(
             && !policy::has_material(
                 pins.contains_key(&node.key),
                 input.source.is_some(),
-                false,
+                point_pins.contains_key(&node.key),
                 !node.children.is_empty(),
             )
         {
@@ -283,18 +320,33 @@ fn build_manifest(
     }
     let mut node_pins = BTreeMap::<String, Pin>::new();
     let previous_pins = previous.and_then(|v| v.get_document("nodePins").ok());
+    let (mut graph_count, mut graph_bytes) = (0_i64, 0_i64);
     for node in ordered.iter().rev() {
         let children: Vec<_> = node.children.iter().map(|k| &node_pins[k]).collect();
         let metadata = json!({"node":node,"source":input.source,"author":input.author,"origin":input.origin,
             "paperIdentity":input.paper_identity,"contentLicense":input.content_license,"children":children});
-        let bytes = metadata.to_string().len() as i64 + pins.get(&node.key).map_or(0, |p| p.bytes);
-        if bytes > 1024 * 1024 {
+        let point_pin = json!(point_pins.get(&node.key));
+        graph_count += point_pin["count"].as_i64().unwrap_or_default();
+        graph_bytes += point_pin["bytes"].as_i64().unwrap_or_default();
+        if !policy::graph_fits(graph_count, graph_bytes) {
+            return Err(inventory_error(
+                &format!("/nodes/{}", node.key),
+                "Split into volumes here (32,768 Points or 32 MiB of Point data per tree).",
+            ));
+        }
+        let bytes = metadata.to_string().len() as i64
+            + pins.get(&node.key).map_or(0, |p| p.bytes)
+            + point_pin["bytes"].as_i64().unwrap_or_default();
+        if !policy::leaf_fits(
+            point_pin["count"].as_u64().unwrap_or_default() as usize,
+            bytes as usize,
+        ) {
             return Err(inventory_error(
                 &format!("/nodes/{}", node.key),
                 "Split this section at a paragraph before saving (1 MiB maximum).",
             ));
         }
-        let digest = auth::sha256(&json!([metadata, pins.get(&node.key)]).to_string());
+        let digest = auth::sha256(&json!([metadata, pins.get(&node.key), point_pin]).to_string());
         let version = previous_pins
             .and_then(|v| v.get_document(&node.key).ok())
             .filter(|v| v.get_str("digest").ok() == Some(digest.as_str()))
@@ -311,14 +363,14 @@ fn build_manifest(
     }
     let stored = json!({"nodes":ordered,"pins":pins,"nodePins":node_pins,"paperIdentity":input.paper_identity,"source":input.source,
         "frozen":input.freeze,"contentLicense":input.content_license,"author":input.author,"origin":input.origin,
-        "citationKey":citation_key});
+        "pointPins":point_pins,"citationKey":citation_key});
     serialize_to_document(&stored).map_err(|_| inventory_error("/nodes", "Unencodable outline."))
 }
 
 #[utoipa::path(post,path="/api/v1/account/paper-trees",operation_id="savePaperTree",request_body=TreeWrite,
 security(("NyxIDProxy"=[]),("BrowserSession"=[])),
 responses((status=200,description="Owner-only immutable revision and material pins. Freeze records a snapshot without dispatching it."),(status=400,description="Invalid outline, range, edit, UUID or licence."),(status=409,description="Stale revision or conflicting request.")))]
-// verus-boundary 487c2957dc0bba067d0cc4dd02d6964379f69ceaa16944f1707cc02300c2efd6 Authenticates the writer, reads the head and serializes one revision with its idempotent receipt in a single journaled insert.
+// verus-boundary 70abcf09bb7b428f6fc85c5be051c62c817916432b6079ce4924b27a2a30a632 Authenticates the writer, reads the head and serializes one revision with its idempotent receipt in a single journaled insert.
 pub(super) async fn save(
     State(a): State<App>,
     h: HeaderMap,
@@ -370,10 +422,18 @@ pub(super) async fn save(
         .map(|r| r.get_document("manifest"))
         .transpose()
         .map_err(|_| DATA)?;
-    let snapshot = match build_manifest(&input, prior, next) {
+    let mut snapshot = match build_manifest(&input, prior, next) {
         Ok(v) => v,
         Err(error) => return Ok(error.into_response()),
     };
+    if input.freeze {
+        let mut v = json!(snapshot);
+        let items = all_points(&a, &owner, &tree, &v).await?;
+        if let Err(e) = bind_reviews(&mut v, &items) {
+            return Ok(e.into_response());
+        }
+        snapshot = serialize_to_document(&v).map_err(|_| DATA)?;
+    }
     let hash = auth::sha256(&serde_json::to_string(&snapshot).map_err(|_| DATA)?);
     let mut row = doc! {"_id":ObjectId::new(),"treeId":tree,"revision":next,"owner":&owner,"submissionChannel":channel,
     "manifest":snapshot,"requestId":&input.request_id,"requestDigest":&digest,"digest":hash};
@@ -390,6 +450,111 @@ pub(super) async fn save(
     Ok(Json(receipt).into_response())
 }
 
+// verus-boundary 045e70a991d2dca709dbaaa3d1542a93f5329dd88eb88836ef8b974a9f69d904 Opens the exact owner and version requested and checks membership before loading the pinned body.
+async fn at_revision(a: &App, owner: &str, tree: &str, revision: i64, node: &str) -> Result<Value> {
+    let c = revisions(a).await?;
+    let row = c
+        .find_one(doc! {"owner":owner,"treeId":tree,"revision":revision})
+        .projection(doc! {"points":0,"material":0})
+        .await?
+        .ok_or(MISSING)?;
+    let mut v = manifest(&row)?;
+    if !v["nodes"]
+        .as_array()
+        .ok_or(DATA)?
+        .iter()
+        .any(|n| n["key"] == node)
+    {
+        return Err(MISSING);
+    }
+    if let Some(pin) = v["pins"][node]["revision"].as_i64() {
+        let material = c
+            .find_one(doc! {"treeId":tree,"owner":owner,"revision":pin,"material.node":node})
+            .projection(doc! {"material":1})
+            .await?
+            .ok_or(DATA)?;
+        v["material"] = json!(material.get_document("material").map_err(|_| DATA)?);
+        if auth::sha256(v["material"]["text"].as_str().ok_or(DATA)?) != v["pins"][node]["digest"] {
+            return Err(DATA);
+        }
+    }
+    Ok(v)
+}
+
+// verus-boundary f4dcae9b5e22063a05fc2a292ff1f4cfdbff6b9c2ecdd1f272e1755566a5fe59 Joins only pinned nonempty leaf records from the same tree in the frozen outline's traversal order.
+pub(super) async fn all_points(a: &App, owner: &str, tree: &str, v: &Value) -> Result<Vec<Value>> {
+    let mut out = Vec::new();
+    for node in v["nodes"].as_array().ok_or(DATA)? {
+        let key = node["key"].as_str().ok_or(DATA)?;
+        out.extend(points::leaf(a, owner, tree, v, key).await?);
+    }
+    Ok(out)
+}
+
+// verus-boundary b4695f666e2d97d1d0deb66b42a7707d82f98e2d38a7a19c705d1c1e8e53946a Encodes the actual review inputs bottom-up and binds each premise digest supplied by relations::analyze.
+fn bind_reviews(v: &mut Value, items: &[Value]) -> std::result::Result<(), JsonError> {
+    let graph = relations::analyze(items)?;
+    let mut points = BTreeMap::<&str, Vec<&Value>>::new();
+    for p in items {
+        let node = p["node"]
+            .as_str()
+            .ok_or_else(|| inventory_error("/points", "Missing leaf key."))?;
+        let key = p["key"]
+            .as_str()
+            .ok_or_else(|| inventory_error("/points", "Missing point key."))?;
+        points
+            .entry(node)
+            .or_default()
+            .push(&graph["byKey"][key]["digest"]);
+    }
+    let mut reviews = BTreeMap::<&str, String>::new();
+    for n in v["nodes"].as_array().unwrap().iter().rev() {
+        let key = n["key"].as_str().unwrap();
+        let children: Vec<_> = n["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|k| &reviews[k.as_str().unwrap()])
+            .collect();
+        let material = json!([
+            v["source"],
+            v["paperIdentity"],
+            v["author"],
+            v["origin"],
+            v["contentLicense"],
+            n["pages"],
+            v["pins"][key]["digest"],
+            points.get(key),
+            children
+        ]);
+        reviews.insert(key, material_digest(&material.to_string()));
+    }
+    let reviews: Vec<_> = reviews
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect();
+    for (node, hash) in reviews {
+        v["nodePins"][node]["reviewDigest"] = json!(hash);
+    }
+    Ok(())
+}
+
+// verus-boundary 8506d7f62e1a549b4fe54e85b59dfd1c53f7f5fd806a9679189a5522a1f6dd08 Loads a pinned version after caller authorization, resolves its graph and selects the requested node's points.
+pub(super) async fn review_material(
+    a: &App,
+    owner: &str,
+    tree: &str,
+    revision: i64,
+    node: &str,
+) -> Result<Value> {
+    let mut v = at_revision(a, owner, tree, revision, node).await?;
+    let mut points = all_points(a, owner, tree, &v).await?;
+    v["relations"] = relations::analyze(&points).map_err(|_| BAD)?;
+    points.retain(|p| p["node"] == node);
+    v["points"] = Value::Array(points);
+    Ok(v)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Selection {
@@ -401,7 +566,7 @@ pub(super) struct Selection {
 params(("id"=String,Path),("revision"=Option<i64>,Query),("node"=Option<String>,Query)),
 security(("NyxIDProxy"=[]),("BrowserSession"=[])),
 responses((status=200,description="Latest or pinned owner manifest, plus a requested node material if available."),(status=404,description="Unknown or inaccessible version.")))]
-// verus-boundary 3a67d26410e15199905e8e861e3b645a6e822e2e5d1f4fe0b10e05c72905d654 Queries the caller's immutable revision and joins only its selected material by the stored revision reference.
+// verus-boundary c41627be6bcf5f53f6ff2d67bd20ba22d82f37a90cfd823896b22dfff787002a Queries the caller's immutable revision and joins only its selected material by the stored revision reference.
 pub(super) async fn read(
     State(a): State<App>,
     h: HeaderMap,
@@ -421,24 +586,12 @@ pub(super) async fn read(
         .sort(doc! {"revision":-1})
         .await?
         .ok_or(MISSING)?;
-    let mut v = manifest(&row)?;
+    let v = manifest(&row)?;
     if let Some(key) = q.node {
-        if !v["nodes"]
-            .as_array()
-            .ok_or(DATA)?
-            .iter()
-            .any(|n| n["key"] == key)
-        {
-            return Err(MISSING);
-        }
-        if let Some(r) = v["pins"][&key]["revision"].as_i64() {
-            let material = c
-                .find_one(doc! {"treeId":tree,"owner":owner,"revision":r,"material.node":key})
-                .projection(doc! {"material":1})
-                .await?
-                .ok_or(DATA)?;
-            v["material"] = json!(material.get_document("material").map_err(|_| DATA)?);
-        }
+        let revision = v["revision"].as_i64().ok_or(DATA)?;
+        return at_revision(&a, &owner, &tree, revision, &key)
+            .await
+            .map(Json);
     }
     Ok(Json(v))
 }
