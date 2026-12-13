@@ -233,6 +233,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
     async fn one_offer_and_original_ack_survive_reconnection_and_competing_writes() {
         let (env, db) = mongo_fixture().await;
         let a = Application::new(defaults(), &env).await.unwrap();
@@ -306,6 +307,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
     async fn expiry_and_recent_skips_are_distinct_from_empty_or_unknown_work() {
         let (env, db) = mongo_fixture().await;
         let app = Application::new(defaults(), &env).await.unwrap();

@@ -204,6 +204,10 @@ Issue 正文说清问题或期望结果，PR 正文说清改动及其影响。�
 
 ## 本仓追加指令
 
+主站和 `the-omega-institute/lean4human-agent-skills` 都以 `dev` 为默认开发和验收分支。功能从最新 `dev` 开始，经 PR 合入 `dev` 并验收。两个仓库的 `main` 只用于正式发布已通过 `dev` 验收的内容。跨仓发布先验证主站兼容性，再发布配套客户端和技能。核对实际版本、产物与可用性，逐项附证后关闭已满足验收条件的 Issue。
+
+主站和 research-watch 共同遵守[冻结的双向任务契约](docs/research-dispatch.zh.md)。修改双方可观察的契约必须另获用户明确授权。内部实现、调度策略和存储调整遵守现有契约即可，不需要额外授权。
+
 本仓的开发沟通、协作文档、Issue 和 PR 说明默认使用简体中文。Agent 在本仓工作时，进度更新、提问和最终回复默认使用简体中文。
 
 Agent 在本项目参与前须逐人核实当前运行时的实际模型，任一参与者无法确认就停止参与和提交。本站业务 API 的原 JSON 请求以顶层 `agentDisclosure.agents` 附上每人所用工具、实际模型和具体分工。GitHub Issue、PR、评审和评论使用上文已有的 chrono-harness 工作事件记录工具与已确认的模型，正文用一句话交代各自分工。匿名或受限工作仅按原对象权限说明。[本站 API 字段与示例](docs/PRD-agent-disclosure.zh.md)
