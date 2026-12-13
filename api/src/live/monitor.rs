@@ -2,13 +2,14 @@
 use super::{coordinator::OWNER, dispatch::TASKS, history, ledger::COLLECTION, observation};
 use crate::{
     publication_policy::assignment::{dispatch_offset, DISPATCH_PAGE_SIZE},
+    runtime_policy::{research_intake, ResearchIntake},
     ApiError, App, Result, StatusCode,
 };
 use futures_util::TryStreamExt;
 use mongodb::bson::{doc, DateTime};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{future::Future, time::Duration};
+use std::{collections::BTreeMap, future::Future, time::Duration};
 use utoipa::ToSchema;
 
 const UNAVAILABLE: ApiError = ApiError(
@@ -60,6 +61,10 @@ pub(crate) struct Sample {
 #[serde(rename_all = "camelCase")]
 struct Subscriptions {
     observed_at: String,
+    /// Global across filters. Only present when the Redis sample was read.
+    intake: &'static str,
+    state_counts: BTreeMap<&'static str, usize>,
+    waiting_reasons: BTreeMap<String, usize>,
     online: usize,
     lost: usize,
     total: usize,
@@ -86,7 +91,7 @@ fn stamp(seconds: Option<i64>) -> Option<String> {
         .ok()
 }
 
-// verus-boundary 1d2089d9782f79a0bdc13026b1a1f2bc97be0fea5eca93afad11eb035971dd1d Sort the redacted Redis projection and apply validated filters to the paginated rows, separately from source totals.
+// verus-boundary 0684125a51c245d78feb67d587b115e2a04116248adb3455ee70938873cd6817 Convert the redacted Redis projection to global counts and research_intake before applying the requested page.
 fn sessions(
     mut rows: Vec<observation::Row>,
     filters: &Filters,
@@ -100,11 +105,25 @@ fn sessions(
                 && r.tasks.iter().any(|t| t == task))
             .count());
     }
-    let lost = rows.iter().filter(|r| r.state == "lost").count();
-    let online = rows
-        .iter()
-        .filter(|r| !matches!(r.state.as_str(), "lost" | "unknown"))
-        .count();
+    let mut state_counts = BTreeMap::from(STATES.map(|state| (state, 0_usize)));
+    let mut waiting_reasons = BTreeMap::new();
+    for row in &rows {
+        *state_counts
+            .get_mut(row.state.as_str())
+            .ok_or(UNAVAILABLE)? += 1;
+        if row.state == "waiting" {
+            *waiting_reasons.entry(row.reason.clone()).or_default() += 1;
+        }
+    }
+    let lost = state_counts["lost"];
+    let unknown = state_counts["unknown"];
+    let online = rows.len() - lost - unknown;
+    let intake = match research_intake(online, unknown, lost) {
+        ResearchIntake::Online => "online",
+        ResearchIntake::Unknown => "unknown",
+        ResearchIntake::Lost => "lost",
+        ResearchIntake::None => "none",
+    };
     rows.retain(|r| {
         filters.state.as_ref().is_none_or(|s| s == &r.state)
             && filters.task.as_ref().is_none_or(|t| r.tasks.contains(t))
@@ -129,6 +148,9 @@ fn sessions(
     Ok((
         counts,
         Subscriptions {
+            intake,
+            state_counts,
+            waiting_reasons,
             observed_at: DateTime::now()
                 .try_to_rfc3339_string()
                 .map_err(|_| UNAVAILABLE)?,
@@ -320,11 +342,52 @@ mod tests {
             (23, 1, 21, 1)
         );
         assert_eq!(page.rows[0].alias, "anon-24");
+        let snapshot = serde_json::to_value(&page).unwrap();
+        assert_eq!(snapshot["intake"], "online");
+        assert_eq!(
+            snapshot["stateCounts"],
+            json!({
+                "waiting":22,"lost":1,"unknown":1,"received":1,"offered":0,"accepted":0
+            })
+        );
+        assert_eq!(snapshot["waitingReasons"], json!({"recent":22}));
         assert_eq!(
             page.rows[0].heartbeat_at.as_deref(),
             Some("1970-01-02T00:00:00Z")
         );
         assert!(page.rows[0].expires_at.is_none());
+    }
+
+    #[test]
+    fn distinguish_unknown_from_confirmed_loss_and_no_observation() {
+        let filters = Filters {
+            page: None,
+            task: None,
+            state: None,
+        };
+        for (count, intake) in ["none", "lost", "unknown", "online"]
+            .into_iter()
+            .enumerate()
+        {
+            let rows = ["lost", "unknown", "offered"]
+                .into_iter()
+                .take(count)
+                .map(|state| observation::Row {
+                    alias: "anon".into(),
+                    tasks: vec!["proof".into()],
+                    state: state.into(),
+                    reason: "unknown".into(),
+                    heartbeat_at: None,
+                    decided_at: None,
+                    expires_at: None,
+                    task: None,
+                })
+                .collect();
+            let (_, sample) = sessions(rows, &filters, 0).unwrap();
+            let value = serde_json::to_value(sample).unwrap();
+            assert_eq!(value["intake"], intake);
+            assert_eq!(value["waitingReasons"], json!({}));
+        }
     }
 
     #[tokio::test]

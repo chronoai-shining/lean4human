@@ -1,6 +1,6 @@
 import { ArrowLeft, ArrowRight } from 'lucide-react'
 import type { z } from 'zod'
-import { researchStates, researchTasks, type researchSchema, type ResearchFilters } from './adminPapers'
+import { deliveryEvents, latestDelivery, researchStates, researchTasks, type researchSchema, type ResearchFilters } from './adminPapers'
 import type { Locale } from './locale'
 import { messages } from './messages'
 
@@ -9,14 +9,43 @@ type History = NonNullable<Data['history']>
 type Filters = { filters: ResearchFilters; onFilter: (filters: ResearchFilters) => void }
 type Units = { copy: Record<string, string>; stamp: (iso: string | null) => React.ReactNode; number: (n?: number) => string }
 
-const deliveryEvents = ['offered', 'received', 'accepted', 'completed', 'skipped', 'expired'] as const
 const reviewEvents = ['requests', 'empty', 'issued', 'resumed', 'reports', 'expired', 'cancelled'] as const
-const recentEvents = ['requests', 'empty', 'issued', 'resumed', 'reports'] as const
+
+function Intake({ subscriptions, units }: { subscriptions: Data['subscriptions']; units: Units }) {
+  const { copy, number } = units
+  if (!subscriptions) return <p>{copy.sessionsUnavailable}</p>
+  const { intake, stateCounts, waitingReasons } = subscriptions
+  return <div className="research-intake">
+    <p>{intake ? copy['intake_' + intake] : copy.intakeUnavailable}</p>
+    {stateCounts && <dl aria-label={copy.allSessions}>{researchStates.map(key =>
+      <div key={key}><dt>{copy[key]}</dt>
+        <dd className={key === 'lost' && stateCounts.lost ? 'research-lost' : undefined}>{number(stateCounts[key])}</dd>
+      </div>)}</dl>}
+    {stateCounts && stateCounts.waiting > 0 && <p>
+      <strong>{copy.waitingReasons}</strong>　{waitingReasons && Object.keys(waitingReasons).length
+        ? Object.entries(waitingReasons).map(([key, n]) => <span key={key}>{copy['reason_' + key]} <b>{number(n)}</b></span>)
+        : copy.unknown}
+    </p>}
+  </div>
+}
+
+function Coverage({ history, units }: { history: History; units: Units }) {
+  const { copy, stamp } = units
+  const { coverage, windowStart, since, observedAt } = history
+  return <p className="admin-sampled research-coverage">
+    {windowStart && <span>{copy.windowStart} {stamp(windowStart)}</span>}
+    <span>{copy.through} {stamp(observedAt)}</span>
+    <span>{copy.since} {stamp(since)}</span>
+    {!history.complete && <strong>{copy.partialHistory}</strong>}
+    {coverage && Object.entries(coverage).map(([key, present]) => present && <span key={key}>{copy['coverage_' + key]}</span>)}
+  </p>
+}
 
 function Current({ data, units }: { data: Data; units: Units }) {
   const { copy, stamp, number } = units
   const { subscriptions, presence, scheduler, review, reviewActor } = data
   return <>
+    <Intake subscriptions={subscriptions} units={units} />
     <dl className="research-sources">
       <div><dt>{copy.selfReported}</dt>
         <dd>{presence ? <>
@@ -35,18 +64,23 @@ function Current({ data, units }: { data: Data; units: Units }) {
         </> : copy.unknown}</dd></div>
     </dl>
     <p className="admin-sampled">{copy.presenceNote}</p>
+    {data.history && <Coverage history={data.history} units={units} />}
     <div className="research-table" role="region" aria-label={copy.current} tabIndex={0}>
       <table aria-label={copy.current}>
-        <thead><tr>{['taskType', 'candidates', 'subscribers', 'offered', 'received', 'accepted'].map(key =>
+        <thead><tr>{['taskType', 'candidates', 'subscribers', 'offered', 'received', 'accepted', 'latestDelivery'].map(key =>
           <th scope="col" key={key}>{copy[key]}</th>)}</tr></thead>
-        <tbody>{researchTasks.map(task => <tr key={task}>
+        <tbody>{researchTasks.map(task => {
+          const last = latestDelivery(data.history?.tasks.find(row => row.task === task)?.lastEventAt)
+          return <tr key={task}>
           <th scope="row">{copy[task]}</th>
           <td>{number(data.candidates?.[task])}</td>
           <td>{number(data.subscribers?.[task])}</td>
           <td>{number(data.deliveries?.[task].offered)}</td>
           <td>{number(data.deliveries?.[task].received)}</td>
           <td className="research-accepted">{number(data.deliveries?.[task].accepted)}</td>
-        </tr>)}</tbody>
+          <td>{last ? <>{last.events.map(key => copy['events_' + key]).join(' / ')} <small>{stamp(last.at)}</small></>
+            : last === null ? copy.noRecentEvent : copy.unknown}</td>
+        </tr>})}</tbody>
       </table>
     </div>
     <div className="research-nodes">
@@ -63,9 +97,7 @@ function Current({ data, units }: { data: Data; units: Units }) {
     </p>}
     {data.history && <>
       <h4>{copy.latestReview}</h4>
-      <p className="admin-sampled">{!data.history.complete && <strong>{copy.partialHistory}　</strong>}
-        {copy.since} {stamp(data.history.since)}　{copy.through} {stamp(data.history.observedAt)}</p>
-      <dl className="admin-load research-latest">{recentEvents.map(key => {
+      <dl className="admin-load research-latest">{reviewEvents.map(key => {
         const last = data.history?.lastReviewAt?.[key]
         return <div key={key}><dt>{copy['claims_' + key]}</dt>
           <dd>{number(data.history?.review[key].events)}
@@ -82,14 +114,16 @@ function Recent({ history, units, locale }: { history: History; units: Units; lo
   const amount = (n: History['review']['requests']) => <>{number(n.events)} <small>/ {number(n.accounts)}</small></>
   return <details className="research-history">
     <summary>{copy.recentHistory} {!history.complete && <span>{copy.partialHistory}</span>}</summary>
-    <p className="admin-sampled">{copy.since} {stamp(history.since)}　{copy.through} {stamp(history.observedAt)}</p>
     <p className="admin-sampled">{copy.eventDefinition}</p>
     <div className="research-table" role="region" aria-label={copy.recentHistory} tabIndex={0}>
       <table aria-label={copy.recentHistory}>
         <thead><tr><th scope="col">{copy.taskType}</th>{deliveryEvents.map(key =>
           <th key={key} scope="col">{copy['events_' + key]}</th>)}<th scope="col">{copy.acceptanceRate}</th></tr></thead>
         <tbody>{history.tasks.map(row => <tr key={row.task}><th scope="row">{copy[row.task]}</th>
-          {deliveryEvents.map(key => <td key={key}>{amount(row[key])}</td>)}
+          {deliveryEvents.map(key => <td key={key}>{amount(row[key])}
+            {row.lastEventAt && <small className="research-event-time">{row.lastEventAt[key] === null
+              ? copy.noRecentEvent : stamp(row.lastEventAt[key])}</small>}
+          </td>)}
           <td className="research-accepted">{row.acceptanceRate === null ? copy.noRate :
             <>{rate.format(row.acceptanceRate)} <small>({number(row.acceptedOffers)} / {number(row.offered.events)})</small></>}</td>
         </tr>)}</tbody>
@@ -105,7 +139,7 @@ function Recent({ history, units, locale }: { history: History; units: Units; lo
 function Sessions({ data, units, filters, onFilter, loading }: Filters & { data: Data; units: Units; loading: boolean }) {
   const { copy, stamp, number } = units
   const { subscriptions, page, pageSize } = data
-  if (!subscriptions) return <p>{copy.sessionsUnavailable}</p>
+  if (!subscriptions) return null
   const { rows, total, observedAt } = subscriptions
   return <>
     <p className="admin-sampled" role="status">{copy.matches.replace('{count}', number(total))}</p>

@@ -32,6 +32,8 @@ export const dispatchSchema = z.object({
 
 export const researchTasks = ['review', 'revision', 'discovery', 'proof'] as const
 export const researchStates = ['waiting', 'offered', 'received', 'accepted', 'lost', 'unknown'] as const
+export const deliveryEvents = ['offered', 'received', 'accepted', 'completed', 'skipped', 'expired'] as const
+const deliveryTimes = z.record(z.enum(deliveryEvents), time.nullable())
 const task = z.enum(researchTasks)
 const state = z.enum(researchStates)
 const totals = z.object({ events: count, accounts: count })
@@ -43,6 +45,9 @@ export const researchSchema = z.object({
   redispatchEnabled: z.boolean(),
   subscriptions: z.object({
     observedAt: time, online: count, lost: count, total: count,
+    intake: z.enum(['online', 'unknown', 'lost', 'none']).optional(),
+    stateCounts: z.record(state, count).optional(),
+    waitingReasons: z.partialRecord(reason, count).optional(),
     rows: z.array(z.object({
       alias: z.string(), tasks: z.array(task), state, reason,
       heartbeatAt: time.nullable(), decidedAt: time.nullable(), expiresAt: time.nullable(), task: task.nullable(),
@@ -56,19 +61,31 @@ export const researchSchema = z.object({
   review: z.object({ activeAgents: count, activeTasks: count, observedAt: time }).nullable(),
   history: z.object({
     observedAt: time, since: time.nullable(), complete: z.boolean(), windowSeconds: z.literal(86400),
+    windowStart: time.optional(),
+    coverage: z.object({ warmup: z.boolean(), gap: z.boolean(), truncated: z.boolean() }).optional(),
     lastReviewAt: z.object({
       requests: time.nullable(), empty: time.nullable(), issued: time.nullable(),
       resumed: time.nullable(), reports: time.nullable(),
+      expired: time.nullable().optional(), cancelled: time.nullable().optional(),
     }).optional(),
     tasks: z.array(z.object({
       task, offered: totals, received: totals, accepted: totals, completed: totals, skipped: totals, expired: totals,
       acceptedOffers: count, acceptanceRate: z.number().min(0).max(1).nullable(),
+      lastEventAt: deliveryTimes.optional(),
     })),
     review: z.object({
       requests: totals, empty: totals, issued: totals, resumed: totals, reports: totals, expired: totals, cancelled: totals,
     }),
   }).nullable(),
 })
+
+// A timestamp can cover several deliveries. Keep ties without inventing an order.
+export function latestDelivery(times?: z.infer<typeof deliveryTimes>) {
+  if (!times) return undefined
+  const latest = Math.max(...deliveryEvents.map(key => Date.parse(times[key] ?? '')).filter(Number.isFinite))
+  const events = deliveryEvents.filter(key => Date.parse(times[key] ?? '') === latest)
+  return events.length ? { at: times[events[0]], events } : null
+}
 
 export type ResearchFilters = { page: number; task: string; state: string }
 export function researchPath({ page, task, state }: ResearchFilters) {

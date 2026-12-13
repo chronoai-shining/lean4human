@@ -224,6 +224,39 @@ pub fn research_heartbeat(
     )
 }
 
+pub enum ResearchIntake {
+    Online,
+    Unknown,
+    Lost,
+    None,
+}
+
+/// Describe observed connections only. Missing telemetry bypasses this decision.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    (result is Online) == (online > 0),
+    (result is Unknown) == (online == 0 && unknown > 0),
+    (result is Lost) == (online == 0 && unknown == 0 && lost > 0),
+    (result is None) == (online == 0 && unknown == 0 && lost == 0),
+))]
+pub fn research_intake(online: usize, unknown: usize, lost: usize) -> ResearchIntake {
+    if online > 0 {
+        ResearchIntake::Online
+    } else if unknown > 0 {
+        ResearchIntake::Unknown
+    } else if lost > 0 {
+        ResearchIntake::Lost
+    } else {
+        ResearchIntake::None
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(complete => ensures
+    complete == (!warmup && !gap && !truncated),
+))]
+pub fn history_complete(warmup: bool, gap: bool, truncated: bool) -> bool {
+    !warmup && !gap && !truncated
+}
+
 pub enum ResearchWait {
     Daily,
     Recent,
