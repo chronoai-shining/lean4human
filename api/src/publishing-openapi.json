@@ -419,11 +419,16 @@
       "post": {
         "summary": "Archive or reopen a problem and its repository without renaming it",
         "operationId": "archiveProblem",
-        "description": "Requires problem.publish and current organization administrator status. Submit the admin problem revision and repository.id. A ready repository may have only its recorded merged admission PR. An unregistered first input may have no PRs. Any solution activity blocks archival. Retry the same request after interruption. No new problem is created.",
+        "description": "Requires problem.publish and current organization administrator status. Submit the admin problem revision and repository.id. Normally a ready repository may have only its recorded merged admission PR and an unregistered first input may have no PRs. For an administrator-diagnosed template failure blocking a solution on a ready problem or a reviewed source PR with target_admission_conflict, include templateFailure when archiving. The portal checks the exact failed run, head and PR before and after making the original repository read-only. Verified proofs, active merges, pending work and competing open PRs prevent archival. Existing history stays in the original repository. Retry the identical request after interruption. Reopen with archived=false and the new revision, without templateFailure. Independently publishing with the current template assigns a new problem ID.",
         "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}],
         "requestBody": {"required":true,"content":{"application/json":{"schema":{
           "type":"object","required":["revision","repositoryId","archived"],"additionalProperties":false,
-          "properties":{"archived":{"type":"boolean","description":"True archives. False restores the previous stage and repository writability."},"revision":{"type":"integer","format":"int64","minimum":0},"repositoryId":{"type":"string","pattern":"^[1-9][0-9]*$"}}
+          "properties":{"archived":{"type":"boolean","description":"True archives. False restores the previous stage and repository writability."},"revision":{"type":"integer","format":"int64","minimum":0},"repositoryId":{"type":"string","pattern":"^[1-9][0-9]*$"},
+            "templateFailure":{"type":"object","additionalProperties":false,
+              "description":"The administrator has identified the old template as the blocker. Supply the current failed paper-proof.yml PR run in the original repository.",
+              "required":["pullRequest","headSha","runId","runAttempt"],
+              "properties":{"pullRequest":{"type":"integer","minimum":1},"headSha":{"type":"string","pattern":"^[0-9a-f]{40}$"},"runId":{"type":"string","pattern":"^[1-9][0-9]*$"},"runAttempt":{"type":"integer","minimum":1}}}
+          }
         }}}},
         "responses": {
           "200": {"description":"Current problem with original repository and history.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/AdminProblem"}}}},

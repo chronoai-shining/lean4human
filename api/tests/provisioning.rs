@@ -92,6 +92,10 @@ pub(crate) struct Mock {
     pub(crate) legacy: Option<Value>,
     pub(crate) submitted: bool,
     pub(crate) concurrent_pull: bool,
+    pub(crate) failed_pull: bool,
+    pub(crate) failed_review_branch: Option<String>,
+    pub(crate) newer_attempt: bool,
+    pub(crate) later_success: bool,
     pub(crate) no_admission: bool,
     pub(crate) lose_archive_response: bool,
     pub(crate) lose_restore_response: bool,
@@ -236,12 +240,21 @@ pub(crate) async fn mock_github(
             }
             ("GET", "/repositories/77/pulls") => {
                 assert_eq!(auth, "Bearer inspect");
-                assert_eq!(request_query.as_deref(), Some("state=all&per_page=2"));
+                assert!(matches!(
+                    request_query.as_deref(),
+                    Some("state=all&per_page=2" | "state=all&per_page=100&page=1")
+                ));
                 let mut pulls = vec![
                     json!({"number":1,"state":"closed","merged_at":"2026-12-01T00:00:00Z","base":{"repo":{"id":77},"ref":"main"}}),
                 ];
                 if mock.no_admission {
                     pulls.clear();
+                }
+                if mock.failed_pull {
+                    pulls.push(json!({"number":3,"state":"open","merged_at":null,
+                        "head":{"sha":"e".repeat(40),"ref":mock.failed_review_branch.as_deref().unwrap_or("feat/proof"),
+                            "repo":{"id":if mock.no_admission {77} else {86}}},
+                        "base":{"repo":{"id":77},"ref":"main"}}));
                 }
                 if mock.submitted
                     || mock.concurrent_pull && mock.legacy.as_ref().unwrap()["archived"] == true
@@ -249,6 +262,21 @@ pub(crate) async fn mock_github(
                     pulls.push(json!({"number":2,"state":"closed"}));
                 }
                 return Json(pulls).into_response();
+            }
+            ("GET", "/repositories/77/actions/workflows/paper-proof.yml/runs") => {
+                assert_eq!(auth, "Bearer inspect");
+                let mut runs = vec![
+                    json!({"id":75,"run_attempt":if mock.newer_attempt {2} else {1},
+                    "status":"completed","conclusion":if mock.newer_attempt {"success"} else {"failure"},
+                    "path":".github/workflows/paper-proof.yml","event":"pull_request_target",
+                    "repository":{"id":77},"head_repository":{"id":if mock.no_admission {77} else {86}},"head_sha":"e".repeat(40),
+                    "head_branch":mock.failed_review_branch.as_deref().unwrap_or("feat/proof"),"pull_requests":[]}),
+                ];
+                if mock.later_success {
+                    runs.push(json!({"id":76,"status":"completed","conclusion":"success"}));
+                }
+                return Json(json!({"total_count":runs.len(),"workflow_runs":runs}))
+                    .into_response();
             }
             ("PATCH", "/repositories/77") => {
                 assert_eq!(auth, "Bearer retire");
