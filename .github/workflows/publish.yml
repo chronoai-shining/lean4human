@@ -57,7 +57,6 @@ jobs:
       web: ${{ steps.delta.outputs.web }}
       api: ${{ steps.delta.outputs.api }}
       spec: ${{ steps.delta.outputs.spec }}
-      transparency: ${{ steps.delta.outputs.transparency }}
       publish: ${{ steps.delta.outputs.publish }}
       environment: ${{ steps.delta.outputs.environment }}
       org: ${{ steps.delta.outputs.org }}
@@ -120,7 +119,6 @@ jobs:
           web=true
           api=true
           spec=true
-          transparency=true
           publish=false
           environment=''
           CD_ORG=$MANUAL_ORG
@@ -156,7 +154,6 @@ jobs:
               web=$(jq -r .web <<< "$selected")
               api=$(jq -r .api <<< "$selected")
               spec=$(jq -r .spec <<< "$selected")
-              transparency=$(jq -r .transparency <<< "$selected")
             fi
           fi
           if [[ "$web" == true || "$api" == true || "$spec" == true ]]; then
@@ -188,7 +185,6 @@ jobs:
           {
             printf 'org=%s\nenvironment=%s\npublish=%s\n' "$CD_ORG" "$environment" "$publish"
             printf 'web=%s\napi=%s\nspec=%s\n' "$web" "$api" "$spec"
-            printf 'transparency=%s\n' "$transparency"
           } >> "$GITHUB_OUTPUT"
   files:
     uses: ./.github/workflows/file-checks.yml
@@ -208,14 +204,10 @@ jobs:
     needs: select
     if: needs.select.outputs.spec == 'true'
     uses: ./.github/workflows/deploy-check.yml
-  transparency:
-    needs: select
-    if: needs.select.outputs.transparency == 'true'
-    uses: ./.github/workflows/transparency.yml
   check:
     name: ${{ github.event_name == 'pull_request' && 'check' || 'App checks' }}
     if: always()
-    needs: [select, files, web, api, spec, transparency]
+    needs: [select, files, web, api, spec]
     runs-on: ubuntu-24.04
     steps:
       - name: Require the registered checks for this change
@@ -224,38 +216,10 @@ jobs:
         run: |
           jq -e '
             . as $jobs | .select.result == "success" and .files.result == "success" and
-            all("web", "api", "spec", "transparency";
+            all("web", "api", "spec";
               . as $name | $jobs[$name].result ==
                 (if $jobs.select.outputs[$name] == "true" then "success" else "skipped" end))
           ' <<< "$RESULTS"
-  publish-transparency:
-    needs: [check, transparency]
-    # Unrelated web/API jobs may be skipped upstream of the aggregate check.
-    if: >-
-      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' &&
-      needs.check.result == 'success' && needs.transparency.result == 'success' &&
-      needs.transparency.outputs.artifact != ''
-    permissions:
-      contents: read
-      packages: write
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          artifact-ids: ${{ needs.transparency.outputs.artifact }}
-          merge-multiple: true
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - run: |
-          docker load -i transparency.tar
-          image="ghcr.io/${GITHUB_REPOSITORY,,}-transparency:$GITHUB_SHA"
-          docker tag transparency:tested "$image"
-          docker push "$image"
-          docker inspect --format '{{index .RepoDigests 0}}' "$image" >> "$GITHUB_STEP_SUMMARY"
   publish:
     needs: [select, check, web, api]
     if: ${{ !cancelled() && needs.select.result == 'success' && needs.check.result == 'success' && needs.select.outputs.publish == 'true' }}
@@ -375,7 +339,7 @@ jobs:
             for revision in $later; do
               base=$(git rev-parse "$revision^1")
               selected=$(bash .chrono-harness/ci/app-jobs.sh "$base" "$revision")
-              if jq -e '.web or .api or .spec' <<< "$selected" >/dev/null; then
+              if jq -e 'any(.[]; . == true)' <<< "$selected" >/dev/null; then
                 echo 'Deployment skipped. A later release branch commit changed release inputs.' >> "$GITHUB_STEP_SUMMARY"
                 exit 0
               fi

@@ -1,7 +1,0 @@
-**
-!transparency/
-!transparency/*.ts
-!integrations/
-!integrations/lean4human-transparency/
-!integrations/lean4human-transparency/*.ts
-**/*.test.ts
