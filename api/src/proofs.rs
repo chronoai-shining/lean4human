@@ -425,16 +425,16 @@ fn batch_receipts(
 
 // Produce a marker for each proven or disproven catalog row. Any valid
 // legacy decision is sufficient to exclude that row from the open board.
-// verus-boundary 2beb3a12a3865cac0d28a65ef6c3b8d3d1b5b7a4f420c753c8d150367a2eb93b Constructs the MongoDB aggregation for ready catalog rows with an accepted proof decision.
+// verus-boundary a9a4a36f6751e3ae58abb5494f1c26e38eef718feace01b99687ab2050cc9bb3 Project the verified MongoDB receipt join onto unique catalog problem IDs.
 pub(crate) fn settled_catalog_rows() -> Vec<Document> {
     let mut stages = vec![doc! {"$match": problems::ready()}];
     stages.extend(batch_receipts(
         "repository.id",
         "repositoryId",
-        doc! {"id": "$_id", "decision": "$proofDecision"},
+        doc! {"decision": "$proofDecision"},
         selected_decision("$catalog.decision"),
     ));
-    stages.push(doc! {"$project": {"_id": "$catalog.id", "settled": {"$literal": true}}});
+    stages.push(doc! {"$project": {"_id": "$catalog.problemId", "settled": {"$literal": true}}});
     stages
 }
 
