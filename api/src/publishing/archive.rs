@@ -10,6 +10,7 @@ pub(super) struct ArchiveRequest {
     revision: i64,
     repository_id: String,
     archived: bool,
+    template_failure: Option<provisioning::github::TemplateFailure>,
 }
 
 // verus-boundary d625a4e1238936b6a5d74eb8990fea35d31b0b1ef6eaaa977268be8e6b7d0fe0 Maps provider failures to the HTTP archive diagnostics.
@@ -29,7 +30,7 @@ fn provider(error: Failure) -> ApiError {
 }
 
 // verus-boundary 95fb4b4d375d73e1e02c361a468c3a6eff18c487bb3751e74988f428e6678f4e Checks durable MongoDB proof citations, verification attempts and pending pull work by repository ID.
-async fn submissions(a: &App, repository: &str) -> Result<bool> {
+async fn submissions(a: &App, repository: &str, blocked: bool) -> Result<bool> {
     let records = a.store.proof_records().await?.clone_with_type::<Document>();
     // store_attempt also persists unrelated successful workflow notifications.
     // Ignore only the bare intake shape. Unknown fields still block retirement.
@@ -43,6 +44,17 @@ async fn submissions(a: &App, repository: &str) -> Result<bool> {
         },
         "additionalProperties":false,
     };
+    let mut attempts = doc! {"repositoryId":repository,"$nor":[{"$jsonSchema":bare}]};
+    if blocked {
+        attempts.insert(
+            "$or",
+            bson::bson!([
+                {"receiptStatus":{"$ne":"unverified"}},
+                {"receiptDueAt":{"$exists":true}},
+                {"verifiedReceipt":{"$exists":true}}
+            ]),
+        );
+    }
     Ok(records
         .find_one(doc! {"repositoryId":repository})
         .projection(doc! {"_id":1})
@@ -51,7 +63,7 @@ async fn submissions(a: &App, repository: &str) -> Result<bool> {
         || a.store
             .proof_attempts()
             .await?
-            .find_one(doc! {"repositoryId":repository,"$nor":[{"$jsonSchema":bare}]})
+            .find_one(attempts)
             .projection(doc! {"_id":1})
             .await?
             .is_some()
@@ -93,6 +105,20 @@ pub(super) async fn submit(
     let closing = request.archived;
     let resuming = stage == "archiving";
     let archived = row.contains_key("archivedAt");
+    if !closing && request.template_failure.is_some() {
+        return Err(CONFLICT);
+    }
+    let evidence = request
+        .template_failure
+        .as_ref()
+        .map(bson::serialize_to_document)
+        .transpose()
+        .map_err(|_| CONFLICT)?;
+    let saved_failure = row.get_document("archiveTemplateFailure").ok();
+    if closing && (resuming || archived) && evidence.as_ref() != saved_failure {
+        return Err(CONFLICT);
+    }
+    let blocked = evidence.is_some() || saved_failure.is_some();
     if !resuming
         && archived == closing
         && matches!(stage, "archived" | "ready" | "provisioning" | "failed")
@@ -111,6 +137,17 @@ pub(super) async fn submit(
     };
     let status = row.get_document("provisioning").map_err(|_| CONFLICT)?;
     let ready = prior == "ready";
+    let failed_review = blocked
+        && prior == "failed"
+        && status.get_str("step").ok() == Some("awaiting_target")
+        && status
+            .get_document("error")
+            .ok()
+            .and_then(|e| e.get_str("code").ok())
+            == Some("target_admission_conflict")
+        && row.contains_key("sourceReview")
+        && !row.contains_key("sourceReviewMergeAuthorized")
+        && !row.contains_key("target");
     let awaiting_input = matches!(prior, "failed" | "provisioning")
         && !repo.contains_key("publicationCommitSha")
         && !row.contains_key("target")
@@ -121,7 +158,7 @@ pub(super) async fn submit(
         revision == request.revision,
         same_repository,
         ready,
-        awaiting_input,
+        (awaiting_input && !blocked) || failed_review,
     ) {
         return Err(CONFLICT);
     }
@@ -136,6 +173,11 @@ pub(super) async fn submit(
                 .filter(|n| *n > 0)
                 .ok_or(CONFLICT)?,
         )
+    } else if failed_review {
+        guard.extend(doc! {"target":{"$exists":false},
+        "sourceReview":row.get_document("sourceReview").map_err(|_|CONFLICT)?,
+        "sourceReviewMergeAuthorized":{"$exists":false}});
+        None
     } else {
         guard.extend(
             doc! {"target":{"$exists":false},"sourceReview":{"$exists":false},
@@ -152,7 +194,7 @@ pub(super) async fn submit(
         }
         guard.insert(field, doc! {"$exists":false});
     }
-    if closing && !resuming && submissions(&a, old).await? {
+    if closing && !resuming && submissions(&a, old, blocked).await? {
         return Err(SUBMISSION);
     }
     let access = a
@@ -160,7 +202,13 @@ pub(super) async fn submit(
         .archive_access(&row, admission, resuming || archived)
         .await
         .map_err(provider)?;
-    if closing && !resuming && !access.only_admission().await.map_err(provider)? {
+    if closing
+        && !resuming
+        && !access
+            .can_retire(request.template_failure.as_ref())
+            .await
+            .map_err(provider)?
+    {
         return Err(SUBMISSION);
     }
 
@@ -168,8 +216,12 @@ pub(super) async fn submit(
     let claim = ObjectId::new();
     let now = DateTime::now();
     guard.insert("archiveUntil", doc! {"$not":{"$gt":now}});
-    let reserve = doc! {"$set":{"stage":"archiving","archiveFrom":prior,"archiveClaim":claim,
-    "archiveUntil":DateTime::from_millis(now.timestamp_millis()+120_000)}};
+    let mut reservation = doc! {"stage":"archiving","archiveFrom":prior,"archiveClaim":claim,
+    "archiveUntil":DateTime::from_millis(now.timestamp_millis()+120_000)};
+    if let Some(failure) = evidence {
+        reservation.insert("archiveTemplateFailure", failure);
+    }
+    let reserve = doc! {"$set": reservation};
     if problems
         .update_one(guard.clone(), reserve)
         .await?
@@ -191,7 +243,12 @@ pub(super) async fn submit(
         }
         if !row.contains_key("archiveRestore") {
             access.set_archived(true).await.map_err(provider)?;
-            if access.only_admission().await.map_err(provider)? && !submissions(&a, old).await? {
+            if access
+                .can_retire(request.template_failure.as_ref())
+                .await
+                .map_err(provider)?
+                && !submissions(&a, old, blocked).await?
+            {
                 return Ok(true);
             }
             if problems
@@ -214,7 +271,7 @@ pub(super) async fn submit(
     .await;
     let mut unset = doc! {"archiveUntil":"","archiveClaim":""};
     if outcome.is_ok() && (!closing || matches!(outcome, Ok(false))) {
-        unset.extend(doc! {"archiveFrom":"","archiveRestore":""});
+        unset.extend(doc! {"archiveFrom":"","archiveRestore":"","archiveTemplateFailure":""});
     }
     if outcome.is_ok() && !closing {
         unset.extend(doc! {"archivedBy":"","archivedAt":""});

@@ -500,7 +500,17 @@ pub(crate) struct Archive<'a> {
     installation: String,
     name: String,
     admission: Option<u64>,
+    review_branch: Option<String>,
     archived: bool,
+}
+
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct TemplateFailure {
+    pub(crate) pull_request: u64,
+    pub(crate) head_sha: String,
+    pub(crate) run_id: String,
+    pub(crate) run_attempt: u32,
 }
 
 impl super::ProblemProvisioner {
@@ -567,12 +577,115 @@ impl super::ProblemProvisioner {
             installation: old.installation_id,
             name: saved.problem_id,
             admission,
+            review_branch: if admission.is_none() {
+                saved
+                    .source_review
+                    .as_ref()
+                    .map(super::target::source_review_branch)
+                    .transpose()?
+            } else {
+                None
+            },
             archived: state.archived,
         })
     }
 }
 
 impl Archive<'_> {
+    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Reads the latest GitHub attempt and all PR pages, and binds repository, workflow and head identities for template_blocked.
+    pub(crate) async fn can_retire(
+        &self,
+        failure: Option<&TemplateFailure>,
+    ) -> Result<bool, Failure> {
+        let Some(failure) = failure else {
+            return self.only_admission().await;
+        };
+        if !valid_id(&failure.run_id)
+            || !valid_sha(&failure.head_sha)
+            || failure.pull_request == 0
+            || failure.run_attempt == 0
+        {
+            return Ok(false);
+        }
+        let id = self.access.repository;
+        let error = FailureCode::RepositoryUnavailable;
+        let path = format!("repositories/{id}/actions/workflows/paper-proof.yml/runs?head_sha={}&event=pull_request_target&per_page=100",failure.head_sha);
+        let listing: Value = read(
+            self.access.request(Method::GET, &path),
+            StatusCode::OK,
+            error,
+        )
+        .await?;
+        let runs = listing["workflow_runs"].as_array().ok_or(error)?;
+        if listing["total_count"] != runs.len()
+            || runs
+                .iter()
+                .any(|r| r["status"] != "completed" || r["conclusion"] != "failure")
+        {
+            return Ok(false);
+        }
+        let Some(run) = runs.iter().max_by_key(|r| r["id"].as_u64()) else {
+            return Ok(false);
+        };
+        let current = run["id"].as_u64().map(|id| id.to_string()).as_ref() == Some(&failure.run_id)
+            && run["repository"]["id"] == id
+            && run["run_attempt"] == failure.run_attempt
+            && run["status"] == "completed"
+            && run["conclusion"] == "failure"
+            && run["path"] == super::target::PROOF_WORKFLOW
+            && run["event"] == "pull_request_target"
+            && run["head_sha"] == failure.head_sha
+            && run["pull_requests"].as_array().is_some_and(|pulls| {
+                pulls.is_empty()
+                    || matches!(pulls.as_slice(),[pull] if pull["number"] == failure.pull_request)
+            });
+        let mut base = self.review_branch.is_some();
+        let mut failed = false;
+        let mut competing = false;
+        let mut page = 1;
+        loop {
+            let path = format!("repositories/{id}/pulls?state=all&per_page=100&page={page}");
+            let response = send(self.access.request(Method::GET, &path), error).await?;
+            let more = has_next_page(response.headers()).ok_or(error)?;
+            let pulls: Vec<Value> = decode(response, StatusCode::OK, error).await?;
+            if pulls.is_empty() {
+                return Ok(false);
+            }
+            for pull in pulls {
+                let Some(number) = pull["number"].as_u64() else {
+                    return Ok(false);
+                };
+                let same = pull["base"]["repo"]["id"] == id && pull["base"]["ref"] == "main";
+                let unmerged = pull.get("merged_at").is_some_and(Value::is_null);
+                if Some(number) == self.admission {
+                    base = same && pull["state"] == "closed" && pull["merged_at"].is_string();
+                } else if number == failure.pull_request {
+                    let head = &pull["head"];
+                    failed = same
+                        && unmerged
+                        && matches!(pull["state"].as_str(), Some("open" | "closed"))
+                        && head["sha"] == failure.head_sha
+                        && head["repo"]["id"].is_u64()
+                        && head["repo"]["id"] == run["head_repository"]["id"]
+                        && head["ref"].is_string()
+                        && head["ref"] == run["head_branch"]
+                        && self.review_branch.as_ref().is_none_or(|branch| {
+                            head["repo"]["id"] == id && head["ref"] == *branch
+                        });
+                } else if !unmerged || pull["state"] != "closed" {
+                    competing = true;
+                }
+            }
+            if !more {
+                break;
+            }
+            page += 1;
+        }
+        Ok(crate::repository_policy::template_blocked(
+            base, failed, current, competing,
+        ))
+    }
+
     // verus-boundary 5dcd6e468993fd26b5bd1b189b523818f9f41dada020179ff38987a352cec642 Decodes the complete GitHub PR list and applies only_admission to the registered admission.
     pub(crate) async fn only_admission(&self) -> Result<bool, Failure> {
         let id = self.access.repository;

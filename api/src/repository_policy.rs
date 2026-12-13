@@ -37,6 +37,20 @@ pub(crate) fn may_archive(
     administrator && same_version && same_repository && (ready || awaiting_input)
 }
 
+/// An administrator diagnoses the cause. GitHub must confirm the current failed
+/// attempt on the exact submission and no other pending or landed change.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (
+    registered_base && failed_pull && current_run && !competing
+)))]
+pub(crate) fn template_blocked(
+    registered_base: bool,
+    failed_pull: bool,
+    current_run: bool,
+    competing: bool,
+) -> bool {
+    registered_base && failed_pull && current_run && !competing
+}
+
 /// Only the public statement, assumptions, Lean source and typed reference URL
 /// have non-prose grammars. Other fields, including new metadata, default to prose.
 #[derive(Clone, Copy)]
