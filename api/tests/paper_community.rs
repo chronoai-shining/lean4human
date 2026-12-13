@@ -228,6 +228,155 @@ async fn tree_votes_are_account_bound_and_children_cannot_approve_an_incomplete_
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn tree_appendix_omission_is_confirmed_then_repaired_on_a_new_revision() {
+    let config = mongo_settings();
+    let (app, _server) = fixture_on(config.clone()).await;
+    let base = "/api/v1/account/paper-trees";
+    let owner = browser(&app, "appendix-owner", None);
+    let uuid = || uuid::Uuid::new_v4().to_string();
+    let mut draft = json!({"requestId":uuid(),"expectedRevision":0,"freeze":true,
+        "nodes":[{"key":"root","title":"Book","children":["appendix"]},
+            {"key":"appendix","title":"Appendix A"}],
+        "edit":{"node":"appendix","text":"Lemma A.1. Adding zero preserves a natural number."},
+        "contentLicense":"CC-BY-4.0"});
+    let created = expect(&app, M::POST, base, &owner, draft.clone(), 200).await;
+    let tree = created["treeId"].as_str().unwrap();
+    let url = format!("{base}/{tree}/reviews");
+    let task_url = format!("{CLAIM}?trees=true");
+    let submit = |revision| json!({"revision":revision,"node":"appendix"});
+    let first = expect(&app, M::POST, &url, &owner, submit(1), 200).await;
+    let detail = format!("{PAPERS}/{}", first["id"].as_str().unwrap());
+    let claim = async |app: &App, who: &str| {
+        expect(app, M::POST, &task_url, &agent(who), Value::Null, 200).await
+    };
+    let report = |task: &Value| {
+        let mut vote = ballot(task);
+        vote["reviewDigest"] = task["paper"]["treeScope"]["reviewDigest"].clone();
+        vote
+    };
+    let initial = claim(&app, "finder").await;
+    assert_eq!(initial["paper"]["id"], first["id"]);
+    let mut objection = report(&initial);
+    objection["complete"] = json!(false);
+    objection["findings"] = json!([{"locator":"Appendix A, Lemma A.1","claim":"The inventory omits the identity.",
+        "evidence":"The first sentence states the right identity for natural number addition."}]);
+    expect(
+        &app,
+        M::POST,
+        CAST,
+        &agent("finder"),
+        objection.clone(),
+        200,
+    )
+    .await;
+    let (other, _second) = fixture_on(config).await;
+    expect(&other, M::POST, CAST, &agent("finder"), objection, 200).await;
+    let witness = claim(&app, "witness").await;
+    assert_eq!(witness["paper"]["treeScope"], initial["paper"]["treeScope"]);
+    assert_eq!(
+        witness["pendingFindings"][0]["locator"],
+        "Appendix A, Lemma A.1"
+    );
+    let mut confirmation = report(&witness);
+    confirmation["complete"] = json!(false);
+    confirmation["responses"] = json!([{"id":witness["pendingFindings"][0]["id"],"verdict":"confirmed",
+        "evidence":"I checked the pinned appendix and the list is empty."}]);
+    expect(
+        &other,
+        M::POST,
+        CAST,
+        &agent("witness"),
+        confirmation.clone(),
+        200,
+    )
+    .await;
+    expect(&app, M::POST, CAST, &agent("witness"), confirmation, 200).await;
+    let returned = expect(&app, M::GET, &detail, &owner, Value::Null, 200).await;
+    assert_eq!(returned["status"], "changes-requested");
+    assert_eq!(
+        returned["findingResults"][0]["locator"],
+        "Appendix A, Lemma A.1"
+    );
+    assert_eq!(returned["findingResults"][0]["status"], "confirmed");
+    assert!(returned["findingResults"][0].get("raisedBy").is_none());
+    expect(
+        &app,
+        M::GET,
+        &detail,
+        &agent("unassigned"),
+        Value::Null,
+        404,
+    )
+    .await;
+    expect(
+        &app,
+        M::POST,
+        &url,
+        &owner,
+        json!({"revision":1,"node":"root"}),
+        409,
+    )
+    .await;
+    let sample: Value =
+        serde_json::from_str(include_str!("../../spec/paper-tree-cases.json")).unwrap();
+    let mut added = sample["point"].clone();
+    added["key"] = json!("lemmaA");
+    added["locator"] = json!("Appendix A, Lemma A.1");
+    added["statement"] =
+        json!({"en":"Adding zero preserves a natural number.","zh":"自然数加零保持不变。"});
+    added["disposition"] = json!("external");
+    added["evidence"] = json!({"target":"https://github.com/example/library/blob/900ec6ff98a3e6cd0511f378495b8fc8023bd06c/Example.lean#L10",
+        "leanDeclaration":"Example.add_zero","searchEvidence":"Compared the theorem and domain with the pinned declaration."});
+    let batch = json!({"node":"appendix","points":[added],"requestId":uuid(),"expectedRevision":1,"contentLicense":"CC-BY-4.0"});
+    let saved = expect(
+        &app,
+        M::POST,
+        &format!("{base}/{tree}/points"),
+        &owner,
+        batch,
+        200,
+    )
+    .await;
+    assert_eq!(saved["results"][0]["status"], "saved", "{saved}");
+    draft["treeId"] = json!(tree);
+    draft["expectedRevision"] = json!(2);
+    draft["requestId"] = json!(uuid());
+    expect(&app, M::POST, base, &owner, draft, 200).await;
+    let next = expect(&app, M::POST, &url, &owner, submit(3), 200).await;
+    assert_ne!(next["id"], first["id"]);
+    assert_ne!(
+        next["treeScope"]["reviewDigest"],
+        first["treeScope"]["reviewDigest"]
+    );
+    for who in ["west", "north", "east"] {
+        let task = claim(&app, who).await;
+        assert_eq!(task["paper"]["id"], next["id"]);
+        assert_eq!(
+            task["paper"]["points"][0]["locator"],
+            "Appendix A, Lemma A.1"
+        );
+        expect(&other, M::POST, CAST, &agent(who), report(&task), 200).await;
+    }
+    assert_eq!(
+        expect(&app, M::POST, &url, &owner, submit(3), 200).await["status"],
+        "verified"
+    );
+    let old = expect(&app, M::GET, &detail, &owner, Value::Null, 200).await;
+    assert_eq!(old["findingResults"], returned["findingResults"]);
+    let rows = crate::papers::collection(&app).await.unwrap();
+    let original = rows
+        .find_one(doc! {"_id":ObjectId::parse_str(first["id"].as_str().unwrap()).unwrap()})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(original.get_array("votes").unwrap().len(), 2);
+    assert_eq!(original.get_array("credits").unwrap().len(), 2);
+    assert_eq!(original.get_array("findings").unwrap().len(), 1);
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn private_tree_two_thousand_points_in_order_and_recoverable_batches() {
     let cases: Value =
         serde_json::from_str(include_str!("../../spec/paper-tree-cases.json")).unwrap();
