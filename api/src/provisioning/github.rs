@@ -1803,6 +1803,7 @@ impl<'a> ReadSession<'a> {
             return Ok(true);
         }
         let cell = self.comparison_cell(repo.id, from, to);
+        let grant = delegate::fingerprint();
         let mut fetched = false;
         let result = cell
             .get_or_try_init(|| async {
@@ -1825,7 +1826,13 @@ impl<'a> ReadSession<'a> {
                     .github
                     .request(Method::GET, &path)
                     .bearer_auth(&self.token);
-                let response: Value = read(request, StatusCode::OK, code).await?;
+                let response = send(request, code).await?;
+                let actual = response.extensions().get::<delegate::UserFingerprint>().map(|f| &f.0);
+                if actual != grant.as_ref() {
+                    cached = None;
+                    self.github.comparisons.lock().unwrap().retain(|entry| !Arc::ptr_eq(&entry.result, &cell));
+                }
+                let response: Value = decode(response, StatusCode::OK, code).await?;
                 let merge_base = response["merge_base_commit"]["sha"].as_str();
                 let value = crate::repository_policy::ancestor_result(
                     response["base_commit"]["sha"] == from,
@@ -2023,8 +2030,8 @@ impl<'a> ReadSession<'a> {
         } else {
             None
         };
-        let (commit, etag) = self.read_branch(repo_path, branch, error, prior).await?;
-        if let (Some(entry), Some(tag), true) = (cached, etag, grant == delegate::fingerprint()) {
+        let (commit, etag) = self.read_branch(repo_path, branch, error, prior, grant).await?;
+        if let (Some(entry), Some(tag)) = (cached, etag) {
             if let Ok(bytes) = serde_json::to_vec(&(tag, &commit)) {
                 entry.store(&bytes, true).await;
             }
@@ -2039,19 +2046,21 @@ impl<'a> ReadSession<'a> {
         branch: &str,
         error: FailureCode,
         prior: Option<(reqwest::header::HeaderValue, Commit)>,
+        grant: Option<String>,
     ) -> Result<(Commit, Option<String>), Failure> {
         let mut request = self.branch_commit_request(repo_path, branch);
-        let grant = delegate::fingerprint();
         if let Some((validator, _)) = &prior {
             let mut headers = HeaderMap::new();
             headers.insert(reqwest::header::IF_NONE_MATCH, validator.clone());
             request = request.headers(headers);
         }
         let response = send(request, error).await?;
+        let actual = response.extensions().get::<delegate::UserFingerprint>().map(|f| &f.0);
+        let same_grant = grant.as_ref() == actual;
         if crate::repository_policy::branch_revalidated(
             response.status().as_u16(),
             prior.is_some(),
-            grant == delegate::fingerprint(),
+            same_grant,
         ) {
             tracing::info!(event = "github_branch_revalidated", installation_id = %self.github.installation_id);
             return Ok((prior.ok_or(error)?.1, None));
@@ -2059,6 +2068,7 @@ impl<'a> ReadSession<'a> {
         let tag = response
             .headers()
             .get(reqwest::header::ETAG)
+            .filter(|_| same_grant)
             .and_then(|tag| tag.to_str().ok())
             .map(str::to_owned);
         Ok((decode_commit(response, error).await?, tag))
@@ -3956,8 +3966,8 @@ mod proof_merge_rules_tests {
                     assert_eq!(headers["if-none-match"], "W/\"a\"");
                 }
                 match n {
-                    0 | 4 => StatusCode::NOT_MODIFIED.into_response(),
-                    1 => ([( "etag", "\"b\"" )], Json(json!({
+                    0 | 4 | 5 => StatusCode::NOT_MODIFIED.into_response(),
+                    1 | 6 => ([("etag", "\"b\"")], Json(json!({
                         "sha":"b".repeat(40),"commit":{"tree":{"sha":"c".repeat(40)}},"parents":[]
                     }))).into_response(),
                     2 => StatusCode::FORBIDDEN.into_response(),
@@ -3977,23 +3987,28 @@ mod proof_merge_rules_tests {
             assert!(branch_validator(&saved(bad, &sha)).is_none());
         }
         assert!(branch_validator(&saved("\"a\"", "bad")).is_none());
-        let read = |cached: bool| {
+        let read = |cached: bool, grant: Option<String>| {
             let prior = cached.then(|| branch_validator(&saved("W/\"a\"", &sha)).unwrap());
             reader.read_branch(
                 "repositories/42",
                 "main",
                 FailureCode::InitialTreeUnavailable,
                 prior,
+                grant,
             )
         };
-        assert_eq!(read(true).await.unwrap().0.sha, sha);
-        let changed = read(true).await.unwrap();
+        assert_eq!(read(true, None).await.unwrap().0.sha, sha);
+        let changed = read(true, None).await.unwrap();
         assert_eq!(changed.0.sha, "b".repeat(40));
         assert_eq!(changed.1.as_deref(), Some("\"b\""));
-        assert!(read(true).await.is_err());
-        assert!(read(true).await.is_err());
-        assert!(read(false).await.is_err());
-        assert_eq!(counter.load(Ordering::SeqCst), 5);
+        assert!(read(true, None).await.is_err());
+        assert!(read(true, None).await.is_err());
+        assert!(read(false, None).await.is_err());
+        assert!(read(true, Some("old-grant".into())).await.is_err());
+        let fallback = read(true, Some("old-grant".into())).await.unwrap();
+        assert_eq!(fallback.0.sha, "b".repeat(40));
+        assert!(fallback.1.is_none());
+        assert_eq!(counter.load(Ordering::SeqCst), 7);
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
     }
