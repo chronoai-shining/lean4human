@@ -857,17 +857,17 @@ impl ProofAccess<'_> {
         expect_status(response, StatusCode::CREATED, code).await
     }
 
-    // verus-boundary 3244737e9e397ffa9c927ef3e86d828d3a8659ecf736ebf4a56ea5636650defe Rechecks the live rulesets before constructing the merge request pinned to its expected proof head.
+    // verus-boundary 9c9071593105236b15b4328ac2d8fa0fc7a3af68beb37ed39a112732e040c25e Rechecks the live rulesets before constructing the merge request pinned to its expected proof head.
     pub(crate) async fn prepare_guarded_merge(
         &self,
         installation: &str,
-        repository: u64,
-        slug: &str,
+        topic: (u64, &str),
         number: u64,
         revisions: (&str, &str),
         status_url: &str,
         official_upgrade: bool,
     ) -> Result<RequestBuilder, Failure> {
+        let (repository, slug) = topic;
         let (base, head) = revisions;
         let conflict = FailureCode::ProofRulesetConflict;
         let unavailable = FailureCode::ProofRulesetUnavailable;

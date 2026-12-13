@@ -1106,7 +1106,7 @@ impl Attempt<'_> {
         Ok(Some(landed.to_owned()))
     }
 
-    // verus-boundary dfa20daa163d6d89ca11b8acad9b6c61f87aa02fbecaf4b84920d078ce6d830c Prepares GitHub's guarded merge request with the installation, repository, pull and expected commit IDs.
+    // verus-boundary 99b1d233332cd036213fdb7373dc0f690a501f398af54a7b9702f92c5afe7705 Prepares GitHub's guarded merge request with the installation, repository, pull and expected commit IDs.
     pub(super) async fn prepare_merge(
         &self,
         access: &ProofAccess<'_>,
@@ -1120,8 +1120,7 @@ impl Attempt<'_> {
         access
             .prepare_guarded_merge(
                 &self.registration.installation_id,
-                self.repository,
-                self.slug,
+                (self.repository, self.slug),
                 evidence.number,
                 (&evidence.base, &evidence.head),
                 &url,
