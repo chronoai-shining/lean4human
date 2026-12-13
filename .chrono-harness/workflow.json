@@ -39,6 +39,18 @@
   "retirements": [
     {
       "kind": "test",
+      "id": "transparency-source-tests",
+      "replacement": null,
+      "reason": "Public receipt collection and its tests move together to the-omega-institute/lean4human-transparency#4. This host no longer builds or runs the collector."
+    },
+    {
+      "kind": "test",
+      "id": "transparency-tests",
+      "replacement": null,
+      "reason": "The standalone ledger, Merkle proofs, signing and HTTP tests move with the service to the-omega-institute/lean4human-transparency#4."
+    },
+    {
+      "kind": "test",
       "id": "setup-proof",
       "replacement": null,
       "reason": "The chrono-harness template owns installation acceptance."
