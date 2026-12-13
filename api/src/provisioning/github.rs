@@ -506,7 +506,7 @@ pub(crate) struct Retirement<'a> {
 }
 
 impl super::ProblemProvisioner {
-    // verus-boundary a5af9996ab05dc58cffdf8502789a404c04a399fa684bda7d2b6697afe347b9b Checks the saved installation and GitHub repository against own_repository, then reads both pinned template trees.
+    // verus-boundary 391c5a4ddf7fbdb2c8fbf51d5a66dab78c1b7594e4a6fa98c7a7fb0708684087 Checks the saved installation and GitHub repository against own_repository, then reads both pinned template trees.
     pub(crate) async fn retirement(
         &self,
         row: &mongodb::bson::Document,
@@ -570,12 +570,10 @@ impl super::ProblemProvisioner {
             return Err(conflict.into());
         }
         if !state.archived && !row.contains_key("restoreRepository") {
-            let tree =
-                super::target::git_tree(&session.reader, &repo, &old.initial_tree_sha).await?;
-            if super::target::problem_input::supports_input(&tree)? {
+            let next = session.reader.replacement_template().await?;
+            if old.initial_tree_sha == next.tree_sha {
                 return Err(conflict.into());
             }
-            session.reader.replacement_template().await?;
         }
         Ok(Retirement {
             access,

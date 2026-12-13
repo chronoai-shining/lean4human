@@ -2115,7 +2115,16 @@ async fn admin_publication(scenario: PublicationPath) {
             mock.legacy = Some(legacy.clone());
             mock.submitted = true;
         }
-        assert_eq!(replace(409).await["error"], "repository_has_submissions");
+        for (pin, reason) in [
+            ("c".repeat(40), "repository_replacement_conflict"),
+            (tree, "repository_has_submissions"),
+        ] {
+            problems.update_one(key.clone(),doc!{"$set":{
+                "repository.initialTreeSha": &pin, "provisioning.intent.template.treeSha": &pin,
+                "problemGeneration":{"manuscript":BOUND}
+            }}).await.unwrap();
+            assert_eq!(replace(409).await["error"], reason);
+        }
         {
             let mut mock = github_state.lock().await;
             assert_eq!(mock.archive_calls, 0);
@@ -2147,6 +2156,7 @@ async fn admin_publication(scenario: PublicationPath) {
         assert_eq!(replace(200).await, replaced);
         let row = problems.find_one(key).await.unwrap().unwrap();
         assert_eq!(row.get_document("frozen").unwrap(), &frozen);
+        assert!(!row.contains_key("problemGeneration"));
         assert!(!row.contains_key("target"));
         assert_eq!(
             row.get_document("retiredRepository")

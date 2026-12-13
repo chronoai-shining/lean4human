@@ -51,7 +51,7 @@ async fn submissions(a: &App, repository: &str) -> Result<bool> {
             .is_some())
 }
 
-// verus-boundary a1a19e5008098d8e0d49dbd4ce9afeb681b95cc7c5124f6e59a6052e3e05c98d Applies may_replace_repository to the authorized request, reserves the MongoDB revision and coordinates GitHub retirement, restoration and provisioning.
+// verus-boundary b5488e65473828b3fb855bb9c43b1533702a045adc02d950c1cd8c6d27db43ec Applies may_replace_repository to the authorized request, reserves the MongoDB revision and coordinates GitHub retirement, restoration and provisioning.
 pub(super) async fn submit(
     State(a): State<App>,
     headers: HeaderMap,
@@ -222,6 +222,7 @@ pub(super) async fn submit(
         "sourceReview",
         "sourceReviewMergeAuthorized",
         "sourceCorrection",
+        "problemGeneration",
         "pendingPublisherRuns",
         "publicEvidence",
         "publicEvidenceFence",

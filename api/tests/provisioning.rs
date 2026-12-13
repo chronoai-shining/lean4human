@@ -269,9 +269,6 @@ pub(crate) async fn mock_github(
                 }
                 return Json(mock.legacy.clone().unwrap()).into_response();
             }
-            ("GET", p) if p == format!("/repos/lean4human/{name}/git/trees/{OTHER_TREE}") => {
-                return Json(json!({"sha":OTHER_TREE,"truncated":false,"tree":[]})).into_response();
-            }
             ("GET", p) if p == format!("{SOURCE}/git/trees/{PINNED_TREE}") => {
                 mock.target.input_workflow = true;
                 mock.target.input_declaration = Some("2345c254469db3a5cd6b957988b83a80a0df1bb0");
