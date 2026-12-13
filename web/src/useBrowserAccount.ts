@@ -101,7 +101,7 @@ export function useBrowserAccount(checkPermissions: boolean) {
 
   const canManagePermissions = accessSession !== null && adminSession === accessSession
   const notice = error === 'sessionError' && displayIdentity ? 'lastSessionError' : error
-  return { session, displayIdentity, error: notice, checkingSession, canManagePermissions, refresh, logout, leaving }
+  return { session, confirmedSubject: observedSubject, displayIdentity, error: notice, checkingSession, canManagePermissions, refresh, logout, leaving }
 }
 
 export type BrowserAccount = ReturnType<typeof useBrowserAccount>

@@ -159,7 +159,7 @@ function Application() {
       : page === 'papers' ? <Suspense fallback={<main className="shell" aria-busy="true"><h1>{t.papers}</h1></main>}><PapersPage key={JSON.stringify([subject,locale])} locale={locale} account={account} route={route.paper} hash={location.hash} /></Suspense>
       : page === 'account/agent-activity' ? <Suspense fallback={<main className="shell" aria-busy="true"><h1>{title}</h1></main>}>
         <AgentActivityPage locale={locale} account={account} /></Suspense>
-      : page === 'leaderboard' ? <LeaderboardPage locale={locale} />
+      : page === 'leaderboard' ? <LeaderboardPage locale={locale} subject={account.confirmedSubject} />
       : page === 'contributor' ? <ContributorPage key={JSON.stringify([contributorId, locale])} locale={locale} contributorId={contributorId} />
       : page === 'story' ? <StoryPage locale={locale} />
       : shell.content}
