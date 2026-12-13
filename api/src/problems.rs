@@ -1602,49 +1602,29 @@ struct ChartedWorkRef {
     confirmed: bool,
 }
 
-// verus-boundary 821e5fbf57c4d25a35dcd4a28d45936ec70a5148fd44332b03c37d2578595b6a Builds the shared MongoDB locale, English and original bibliography fallback for work summaries and problem links.
-pub(crate) fn work_reference_text(
-    locale: &str,
-    reference: &str,
-    field: &str,
-    fallback: impl IntoIterator<Item = Bson>,
-) -> Document {
-    let candidates = [
-        format!("{reference}.translations.{locale}.{field}"),
-        format!("{reference}.translations.en.{field}"),
-        format!("{reference}.{field}"),
-    ]
-    .into_iter()
-    .map(Bson::from)
-    .chain(fallback)
-    .collect::<Vec<_>>();
-    doc! {"$ifNull":candidates}
-}
-
-// verus-boundary bef39c4ad55dd497747392b5ddb4929adcf64855052810aa6c8fd57c2811316c Decodes stored source and reference positions and retains the first occurrence of each verified work key.
-fn charted_works(row: &DetailRow) -> Vec<ChartedWorkRef> {
+// verus-boundary 9edb74140b353c8879ef4ee63faaacac20b2150e4516e636ff710af14f945951 Joins stored source positions to the public references already localized by Reference::localized and retains the first charted_work_id.
+fn charted_works(
+    problem_id: &str,
+    sources: &[Document],
+    references: &[Reference],
+) -> Vec<ChartedWorkRef> {
     let mut seen = HashSet::new();
-    row.work_sources
+    sources
         .iter()
         .filter_map(|source| {
+            let position = usize::try_from(source.get_i32("ref").ok()?).ok()?;
+            let reference = references.get(position)?;
             let id = source.get_str("id").ok()?;
             let confirmed = source.get_bool("confirmed").ok()?;
-            let work_id = policy::charted_work_id(
-                confirmed,
-                id.to_owned(),
-                format!("{id}.{}", row.problem_id),
-            );
+            let work_id =
+                policy::charted_work_id(confirmed, id.to_owned(), format!("{id}.{problem_id}"));
             if !seen.insert(work_id.clone()) {
                 return None;
             }
             Some(ChartedWorkRef {
                 work_id,
-                title: source.get_str("title").ok()?.to_owned(),
-                locator: source
-                    .get_str("locator")
-                    .ok()
-                    .filter(|text| !text.is_empty())
-                    .map(str::to_owned),
+                title: reference.citation.clone(),
+                locator: reference.locator.clone(),
                 source_url: source
                     .get_str("url")
                     .ok()
@@ -1816,7 +1796,7 @@ async fn evidence_page(
     ),
     responses((status = 200, description = "Published problem details for the requested identifier", body = ProblemDetail), (status = 400, description = "Invalid detail query"), (status = 404, description = "No published problem for that identifier"), (status = 503, description = "Catalog unavailable"))
 )]
-// verus-boundary 9e514283af9dfc75509c5a2af53744298dd8f90bc3f2fea248d48f3ea1a126e1 Read a single ready problem, its evidence and reconciled work sources, then construct the localized HTTP response.
+// verus-boundary e2a35fcd337c3b362f6f47f4a355d9b4e821890c61bd2675205b9db0dadd1c25 Read a single ready problem, its evidence and reconciled work sources, then construct the localized HTTP response.
 async fn detail(
     State(app): State<App>,
     Path(value): Path<String>,
@@ -1835,13 +1815,7 @@ async fn detail(
         "assumptions": translated(locale, "assumptions", doc! {"$ifNull": ["$frozen.assumptions", "$assumptions"]}),
         "leanStatement": {"$ifNull": ["$frozen.leanStatement", "$leanStatement"]},
         "repository.id": 1, "repository.installationId": 1, "target": 1, "titleErratum": 1,
-        "workSources":{"$map":{"input":{"$ifNull":["$workSources",[]]},"as":"source",
-            "in":{"$let":{"vars":{"ref":{"$arrayElemAt":["$references","$$source.ref"]}},
-                "in":{"id":"$$source.id","confirmed":"$$source.confirmed","url":"$$source.url",
-                    "title":work_reference_text(locale,"$$ref","citation",["$$source.citationKey".into(),"$problemId".into()]),
-                    "locator":work_reference_text(locale,"$$ref","locator",[Bson::Null])}
-            }}
-        }},
+        "workSources.id":1, "workSources.ref":1, "workSources.confirmed":1, "workSources.url":1,
         "acceptedSolution": {"$cond": [
             {"$eq":[{"$type":"$publicEvidence.acceptedProof"},"object"]},
             {"githubId": "$publicEvidence.acceptedProof.author.githubId",
@@ -1918,10 +1892,9 @@ async fn detail(
         (EvidencePage::default(), EvidencePage::default())
     };
     let status = row.status;
-    let charted_works = charted_works(&row);
     let literature = row.literature.public(locale);
     literature.append_tags(&mut row.tags, status);
-    let references = row
+    let references: Vec<_> = row
         .literature
         .references
         .into_iter()
@@ -1935,6 +1908,7 @@ async fn detail(
             reference
         })
         .collect();
+    let charted_works = charted_works(&row.problem_id, &row.work_sources, &references);
     let problem_id = public_problem_id(row.problem_id)?;
     Ok(Json(ProblemDetail {
         title: plain_label(&row.title, &problem_id),
