@@ -137,6 +137,7 @@ function Editor({ locale, subject, copy, route }: Props) {
   const [texts, setTexts] = useState(new Map<string, string>())
   const [rows, setRows] = useState<Point[]>([])
   const [edits, setEdits] = useState(new Map<string, Point>())
+  const [previewKey, setPreviewKey] = useState('')
   const [rejected, setRejected] = useState(new Map<string, string>())
   const [licensed, setLicensed] = useState(false)
   const [busy, setBusy] = useState(Boolean(id))
@@ -179,6 +180,7 @@ function Editor({ locale, subject, copy, route }: Props) {
   const hasPoints = rows.length > 0 || edits.size > 0
   const items = new Map(rows.map(row => [row.key, row]))
   for (const [key, point] of edits) items.set(key, point)
+  const preview = items.get(previewKey) ?? items.values().next().value
   const saved = head?.revision ?? 0
   const missing = !text.trim() && !outline.source && !hasPoints && isLeaf
   const parts = Array.from(texts, ([node, value]) => ({ node, text: value || undefined })).reverse()
@@ -238,6 +240,7 @@ function Editor({ locale, subject, copy, route }: Props) {
     setOutline({ ...outline, nodes: moveSection(nodes, active, to, at) })
   }
   function changePoint(p: Point) {
+    setPreviewKey(p.key)
     setEdits(new Map(edits).set(p.key, p))
     setRejected(prev => { const next = new Map(prev); next.delete(p.key); return next })
   }
@@ -387,6 +390,18 @@ function Editor({ locale, subject, copy, route }: Props) {
           <h2>{copy.draftPreview}</h2>
           {text && <MathText text={text} confidential />}
           {outline.source && <p>{outline.source.sourceUrl} · {outline.source.sourceSha256}</p>}
+          {isLeaf && preview && <>
+            {items.size > 1 ? <label>{copy.draftPoints}
+              <select value={preview.key} onChange={e => setPreviewKey(e.target.value)}>
+                {Array.from(items.values(), (point, i) => <option key={point.key} value={point.key}>
+                  {i + 1}. {point.locator || copy.draftLocator}
+                </option>)}
+              </select>
+            </label> : <p>{preview.locator || copy.draftLocator}</p>}
+            {preview.assumptions && <MathText text={preview.assumptions} confidential />}
+            <MathText text={locale === 'zh' ? preview.statement.zh || preview.statement.en
+              : preview.statement.en || preview.statement.zh} confidential />
+          </>}
           {!isLeaf && <ol>{node.children.map(key => <li key={key}><button onClick={() => select(key)}>
             {nodes.find(n => n.key === key)?.title || copy.draftUntitled}</button></li>)}</ol>}
           {missing && <p>{copy.draftNoMaterial}</p>}
