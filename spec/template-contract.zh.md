@@ -4,6 +4,8 @@
 
 本文是两仓的共同约定。[验收样本](../api/tests/fixtures/mathesis/template-contract.json)固定当前输入与网站必须识别的能力，供网站的 `new_topic_accepts_the_current_template_registry` 读取。运行时仍由[网站准入实现](../api/src/provisioning/target.rs)中的 `PAPER_POLICIES` 逐版本判定。样本来自[模板 035c28e](https://github.com/the-omega-institute/lean4human-prover-template/tree/035c28e70d311fd212290db1dc59797ef7c96935)和[网站 91c4f5f](https://github.com/the-omega-institute/lean4human/tree/91c4f5f832a3ff78b9ac29e2e14aa83bce18c3f0)。这两个提交标识制定 v1 时的依据。新仓仍按本次创建固定实际提交和树。
 
+两仓的数学验证只接受一个冻结的闭合 Lean 命题 `wishpool_target_prop : Prop`。投稿提交 `wishpool_solution : wishpool_target_prop` 或 `wishpool_disproof : ¬ wishpool_target_prop`，产生对应的证明或否证回执。来源评审负责核对命题是否完整表达原问和验收条件。具名答案模式停止接入。 [既有决定](https://github.com/the-omega-institute/lean4human/issues/1038#issuecomment-7651870824)
+
 ## 参与者和结果
 
 ```text
@@ -54,10 +56,10 @@
 
 [检查器](../.github/template-contract.cjs)列出两仓受保护路径。网站保护本文、验收样本、检查器及其测试和工作流。模板保护初始登记、两份应答、证明和发布工作流、输入声明、生成脚本、生成工作流和授权入口。文件改名、删除和模式变化同样受控。业务代码的行为由网站测试和题仓正式验收验证，未列入清单的代码仍须遵守本文。
 
-网站从同仓 `hotfix/` 分支向 `main` 单发时，在默认分支按该 PR 号手动运行检查。该 PR 的授权坐标独立于 dev。普通模板升级仍由模板仓逐个 PR 验权。
+网站的 `dev` 和模板的 `main` 要求 `Template contract authorization`。网站的 `main` 要求 `Template contract authorization (main)`，覆盖同仓 `hotfix/` 单发和 `release/current` 整批发布。生产 PR 由默认分支按实际 PR 和提交检查，必要时可按 PR 号手动补跑。
 
 1. 变更前取得用户对具体差异的显式授权，在相应 Issue 记录范围、依据、存量影响、迁移和回退。没有授权就保持原版，不自行写授权值。授权不能跨仓复用。
 2. 由有权维护目标仓 Actions secrets 的管理员按用户授权将仓库级 `L4H_TEMPLATE_CONTRACT_AUTHORIZATION` 设为单行 `OWNER/REPO#PR号@完整baseSHA..完整headSHA`。默认留空。用同一 PR 的当前坐标重新触发检查。变更任一坐标须重新核对。验完及时移除，撤销时重新触发检查并阻止旧候选合入。
-3. 默认分支的 `Template contract` 工作流收到 PR 运行通知后，回查当前 PR。网站取默认分支的固定提交，模板引用固定网站提交。检查器对比分叉点和 head 的 Git 树，向实际 head 提交 `Template contract authorization`。旧 PR 或撤销授权时可在默认分支按 PR 号触发该工作流。授权缺失或不符、证据不完整、检查缺失时禁止合入。普通题仓副本不运行此检查。保护清单按整文件判定，触及受保护文件的排版调整也要显式授权。
+3. 默认分支的 `Template contract` 工作流收到 PR 运行通知后，回查当前 PR。网站取默认分支的固定提交，模板引用固定网站提交。检查器对比分叉点和 head 的 Git 树，在实际 head 上为目标分支提交契约检查结果。旧 PR 或撤销授权时可在默认分支按 PR 号触发该工作流。授权缺失或不符、证据不完整、检查缺失时禁止合入。普通题仓副本不运行此检查。保护清单按整文件判定，触及受保护文件的排版调整也要显式授权。
 4. 授权后先升级网站，验证旧题和新输入，依次核对 dev、staging 和获准发布的生产版本。再按[兼容流程 #1092](https://github.com/the-omega-institute/lean4human/issues/1092)核对实际生产支持，最后启用模板。变更检查器时同步更新模板的固定引用。保留旧题创建时的验证器、工作流、目标、回执和维护历史。不得批量改写。
 5. 取消或回退仍须在授权范围内。先阻止新仓采用不兼容模板，再恢复已验证组合，保留对已建题仓的支持。建仓结果不明时核对原创建标识和树。待验或缺产物时保留原题号、PR 和运行坐标，冲突时停止写入，失败、取消或超时不能通过。修复负责仓后沿原题核对新提交和同次证据，重复投递不得覆盖已确认结论。
