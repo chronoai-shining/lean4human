@@ -1551,9 +1551,8 @@ pub(super) async fn read_ready(
         &head,
         id,
         &registry,
-        &lean,
         review,
-        (&admitted, paths),
+        (&admitted, paths, &lean),
     )
     .await?;
     let branch = provider_json(session.target_read(repository, "branches/main")).await?;
@@ -1709,9 +1708,12 @@ async fn read_owner_admission(
     head: &str,
     id: &str,
     registry: &Value,
-    lean: &[u8],
     review: Option<&crate::publishing::SourceReview>,
-    (admitted_batch, [target_path, proposal_path, audit_path]): (&FileBatch<'_>, [&str; 3]),
+    (admitted_batch, [target_path, proposal_path, audit_path], lean): (
+        &FileBatch<'_>,
+        [&str; 3],
+        &[u8],
+    ),
 ) -> Result<u64, Failure> {
     let entry = &registry["targets"][id];
     let mut scope = entry["review"].as_object().cloned().ok_or(ADMISSION)?;
