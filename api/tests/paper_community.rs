@@ -196,6 +196,54 @@ async fn create(app: &App, owner: &str, digit: char) -> Value {
 }
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn inventory_errors_locate_the_repair_before_a_single_submission() {
+    let (app, _server) = fixture().await;
+    let draft = inventory('a');
+    for (path, value, reason) in [
+        ("/paperIdentity", json!("http://paper.example"), "HTTPS"),
+        (
+            "/sourceUrl",
+            json!("https://name:private@paper.example"),
+            "HTTPS",
+        ),
+        ("/sourceSha256", json!("private"), "SHA-256"),
+        ("/points", json!([]), "512"),
+        ("/points/1/locator", json!("prop. 1"), "unique"),
+        ("/points/0/quote", json!("界".repeat(2731)), "8192"),
+        ("/points/1/disposition/searchEvidence", json!(""), "4096"),
+        ("/points/0/disposition/leanDeclaration", Value::Null, "Lean"),
+        (
+            "/points/0/disposition/target",
+            json!("private"),
+            "permalink",
+        ),
+        ("/points/1/disposition/target", json!("private"), "locator"),
+        ("/points/1/disposition/target", json!("Cor. 2"), "cycle"),
+        ("/points/1/disposition/publication", json!({}), "create"),
+    ] {
+        let mut invalid = draft.clone();
+        let (object, key) = path.rsplit_once('/').unwrap();
+        invalid.pointer_mut(object).unwrap()[key] = value;
+        let error = expect(&app, M::POST, PAPERS, &agent("author"), invalid, 400).await;
+        assert_eq!(error["error"], "invalid_paper_inventory");
+        assert_eq!(error["path"], path);
+        assert!(
+            error["diagnostic"].as_str().unwrap().contains(reason),
+            "{error}"
+        );
+        assert!(!error.to_string().contains("private"));
+    }
+    let rounds = app.store.durable_collection("papers");
+    assert_eq!(rounds.count_documents(doc! {}).await.unwrap(), 0);
+    let paper = expect(&app, M::POST, PAPERS, &agent("author"), draft.clone(), 200).await;
+    let replay = expect(&app, M::POST, PAPERS, &agent("author"), draft, 200).await;
+    assert_eq!(paper["id"], replay["id"]);
+    assert_eq!(rounds.count_documents(doc! {}).await.unwrap(), 1);
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn external_reuse_requires_pinned_lean_source_and_declaration() {
     let (app, _server) = fixture().await;
     let owner = browser(&app, "owner", None);

@@ -261,34 +261,60 @@ impl Disposition {
         Ok(())
     }
 
-    // verus-boundary 04d6274966bb53048a4512d858ea41257c9381703acfa3b6cfcdd29f6b3581b2 Decodes the chosen disposition, validates its target with the relevant parser and applies the disposition contract.
-    fn validate(&self) -> Result<()> {
+    // verus-boundary 5d24bf91508438618e780ef8902c5acd522e80e34663cd609fc1c563f3631586 Decodes the chosen disposition, validates its target with the relevant parser and applies the disposition contract.
+    fn validate(&self) -> std::result::Result<(), (&'static str, &'static str)> {
         let target = self.target.as_deref();
+        let external = if self.kind == DispositionKind::External {
+            target.map(|t| external_evidence(t, self.lean_declaration.as_deref()))
+        } else {
+            None
+        };
         let (required, valid_target) = match self.kind {
             DispositionKind::Local => (true, target.map(problem_ids::valid)),
             DispositionKind::External => (
                 true,
-                target.map(|t| {
-                    external_evidence(t, self.lean_declaration.as_deref())
-                        == workflow::ExternalEvidence::Lean
-                }),
+                external.map(|e| e == workflow::ExternalEvidence::Lean),
             ),
             DispositionKind::Derived => (true, target.map(|t| checked_text(t, 512))),
             DispositionKind::Create | DispositionKind::Uncertain => (false, target.map(|_| false)),
         };
-        let valid = workflow::disposition(
-            checked_text(&self.reason, 4096),
-            checked_text(&self.search_evidence, 4096),
-            required,
-            valid_target,
-        );
-        if valid && (self.kind == DispositionKind::External || self.lean_declaration.is_none()) {
-            Ok(())
-        } else {
-            Err(BAD)
+        let reason = checked_text(&self.reason, 4096);
+        let evidence = checked_text(&self.search_evidence, 4096);
+        if !workflow::disposition(reason, evidence, required, valid_target) {
+            if !reason || !evidence {
+                return Err((
+                    if !reason { "reason" } else { "searchEvidence" },
+                    "Provide nonblank text up to 4096 UTF-8 bytes without invalid controls.",
+                ));
+            }
+            return Err(match self.kind {
+                DispositionKind::External if external == Some(workflow::ExternalEvidence::LegacyLean) => ("leanDeclaration", "Provide the fully qualified Lean declaration name."),
+                DispositionKind::External => ("target", "Provide a GitHub .lean permalink at a full commit SHA with a valid line range."),
+                DispositionKind::Local => ("target", "Provide a Lean4Human problem ID."),
+                DispositionKind::Derived => ("target", "Provide the exact parent locator from this inventory."),
+                DispositionKind::Create | DispositionKind::Uncertain => ("target", "Omit target for create and uncertain points."),
+            });
         }
+        if self.kind != DispositionKind::External && self.lean_declaration.is_some() {
+            return Err((
+                "leanDeclaration",
+                "Only external points use a Lean declaration.",
+            ));
+        }
+        Ok(())
     }
 }
+
+// verus-boundary da37059630eaff73301f5cf3f6b67577e13e1f3c4cb54b7194ea6d73f1dd3039 Encodes the inventory rejection, JSON Pointer and repair hint as an HTTP JSON error without submitted values.
+fn inventory_error(path: &str, diagnostic: &str) -> JsonError {
+    (
+        BAD.0,
+        Json(json!({"error":BAD.1, "path":path, "diagnostic":diagnostic})),
+    )
+}
+
+const SOURCE_HINT: &str =
+    "Use an HTTPS URL without credentials or control characters, up to 2048 UTF-8 bytes.";
 
 impl Inventory {
     // verus-boundary f5c7ba9197d00ab3d30b485f85783930b1d0a047adb7ead7132f85cba95b411a Maps the decoded inventory and its located entries to the verified plain-text validator with JSON pointers.
@@ -319,22 +345,45 @@ impl Inventory {
         Ok(())
     }
 
-    // verus-boundary d99784a63d8499568e7df160c3f69f98e5cb6ecea415ff1dbe7ce77f67bb5e97 Reads inventory JSON fields, normalizes locator strings, applies inventory and creation_material, and checks the indexed dependency graph with paper_execution::resolves.
-    fn validate(&self) -> Result<()> {
-        source_url(&self.paper_identity)?;
-        source_url(&self.source_url)?;
+    // verus-boundary 4d4abcd6d5c4329de2522abac457fc325a3e428f051d91724dbfbc659b35de44 Reads inventory JSON fields, normalizes locator strings, applies inventory and creation_material, and checks the indexed dependency graph with paper_execution::resolves.
+    fn validate(&self) -> std::result::Result<(), JsonError> {
+        source_url(&self.paper_identity)
+            .map_err(|_| inventory_error("/paperIdentity", SOURCE_HINT))?;
+        source_url(&self.source_url).map_err(|_| inventory_error("/sourceUrl", SOURCE_HINT))?;
         let mut locators = HashSet::new();
-        if !workflow::inventory(
-            checked_text(&self.title, 512),
-            sha256(&self.source_sha256),
-            self.points.len(),
-        ) || !self.points.iter().all(|p| {
-            checked_text(&p.locator, 512)
-                && checked_text(&p.quote, 8192)
-                && checked_text(&p.statement, 8192)
-                && locators.insert(p.locator.trim().to_lowercase())
-        }) {
-            return Err(BAD);
+        let title = checked_text(&self.title, 512);
+        let hash = sha256(&self.source_sha256);
+        if !workflow::inventory(title, hash, self.points.len()) {
+            return Err(if !title {
+                inventory_error(
+                    "/title",
+                    "Provide a nonblank title up to 512 UTF-8 bytes without invalid controls.",
+                )
+            } else if !hash {
+                inventory_error(
+                    "/sourceSha256",
+                    "Use the SHA-256 of the source file as 64 lowercase hexadecimal digits.",
+                )
+            } else {
+                inventory_error("/points", "Include 1 to 512 points.")
+            });
+        }
+        for (index, point) in self.points.iter().enumerate() {
+            for (name, value, limit) in [
+                ("locator", &point.locator, 512),
+                ("quote", &point.quote, 8192),
+                ("statement", &point.statement, 8192),
+            ] {
+                if !checked_text(value, limit) {
+                    return Err(inventory_error(&format!("/points/{index}/{name}"), &format!("Provide nonblank text up to {limit} UTF-8 bytes without invalid controls.")));
+                }
+            }
+            if !locators.insert(point.locator.trim().to_lowercase()) {
+                return Err(inventory_error(
+                    &format!("/points/{index}/locator"),
+                    "Use a unique locator after trimming whitespace and lowercasing.",
+                ));
+            }
         }
         let by_locator: HashMap<_, _> = self
             .points
@@ -343,26 +392,55 @@ impl Inventory {
             .map(|(index, point)| (point.locator.as_str(), index))
             .collect();
         let mut parents = Vec::new();
-        for point in &self.points {
-            point.disposition.validate()?;
+        for (index, point) in self.points.iter().enumerate() {
+            let error = |field: &str, hint: &str| {
+                inventory_error(&format!("/points/{index}/disposition/{field}"), hint)
+            };
+            point
+                .disposition
+                .validate()
+                .map_err(|(field, hint)| error(field, hint))?;
+            let create = point.disposition.kind == DispositionKind::Create;
+            let publication = point.disposition.publication.is_some();
             if !workflow::creation_material(
-                point.disposition.kind == DispositionKind::Create,
-                point.disposition.publication.is_some(),
+                create,
+                publication,
                 point.disposition.proposal.is_some(),
             ) {
-                return Err(BAD);
+                return Err(error(
+                    if create != publication {
+                        "publication"
+                    } else {
+                        "proposal"
+                    },
+                    "Include both publication and proposal for create points only.",
+                ));
             }
             parents.push(if point.disposition.kind == DispositionKind::Derived {
-                let target = point.disposition.target.as_deref().ok_or(BAD)?;
-                Some(*by_locator.get(target).ok_or(BAD)?)
+                Some(
+                    *point
+                        .disposition
+                        .target
+                        .as_deref()
+                        .and_then(|target| by_locator.get(target))
+                        .ok_or_else(|| {
+                            error(
+                                "target",
+                                "Use the exact parent locator from this inventory.",
+                            )
+                        })?,
+                )
             } else {
                 None
             });
         }
-        if !(0..parents.len())
-            .all(|index| publication_policy::paper_execution::resolves(&parents, index))
+        if let Some(index) = (0..parents.len())
+            .find(|&index| !publication_policy::paper_execution::resolves(&parents, index))
         {
-            return Err(BAD);
+            return Err(inventory_error(
+                &format!("/points/{index}/disposition/target"),
+                "The derivation chain reaches a cycle. Link it to a non-derived point.",
+            ));
         }
         Ok(())
     }
@@ -1026,8 +1104,8 @@ async fn submission_receipt(a: &App, row: &Document) -> Result<Json<Value>> {
     Ok(Json(view(row)?))
 }
 
-#[utoipa::path(post,path="/api/v1/papers",operation_id="submitPaperInventory",request_body=Inventory,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Frozen inventory and review state with the original contentLicense, null when no grant was recorded"),(status=400,description="Missing or invalid contentLicense confirmation, or an invalid inventory"),(status=409,description="Source version already submitted"),(status=429,description="Pending submission limit reached")))]
-// verus-boundary 360d5da81b3e13490647ef3b610a2a585c074fc9c031f248cfaf02d350724981 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
+#[utoipa::path(post,path="/api/v1/papers",operation_id="submitPaperInventory",request_body=Inventory,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Frozen inventory and review state with the original contentLicense, null when no grant was recorded"),(status=400,description="Missing or invalid contentLicense confirmation, or an invalid inventory. For inventory field errors, use path (JSON Pointer) and diagnostic to correct the submitted field."),(status=409,description="Source version already submitted"),(status=429,description="Pending submission limit reached")))]
+// verus-boundary f8dd4e8a422c0a5b0076ece5e87d3621a0df25311850c44fec57db68b9dd2513 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
 async fn submit(
     State(a): State<App>,
     h: HeaderMap,
@@ -1035,14 +1113,17 @@ async fn submit(
 ) -> Result<Response> {
     let (issuer, sub, attribution) = auth::paper_principal(&a, &h, &Method::POST, false).await?;
     let owner = account_key(&issuer, &sub);
-    input.paper_identity = source_url(&input.paper_identity)?.to_string();
+    let Ok(identity) = source_url(&input.paper_identity) else {
+        return Ok(inventory_error("/paperIdentity", SOURCE_HINT).into_response());
+    };
+    input.paper_identity = identity.to_string();
     if let Some(prior) = input.supersedes.as_mut() {
         *prior = parse_id(prior)?.to_hex();
     }
     if let Err(error) = input.validate() {
         return match input.check_display() {
             Err(display) => Ok(display.into_response()),
-            Ok(()) => Err(error),
+            Ok(()) => Ok(error.into_response()),
         };
     }
     // Preserve the content key across protocol versions. A replay reads the original grant.
@@ -1314,7 +1395,7 @@ impl PaperReport {
     }
 }
 
-// verus-boundary aa252e8acc7068e0de13bfe2c32fbe7fad984bd5405d94d19f9cfefc98c1042c Decodes a stored inventory and submitted review, checks review_source, disposition and point_support, and validates the attestation against its referenced source.
+// verus-boundary 327f952276c6292625c50423581bf59c9a40793c82d17605684362d1236d9468 Decodes a stored inventory and submitted review, checks review_source, disposition and point_support, and validates the attestation against its referenced source.
 fn approves(
     findings_v1: bool,
     report: &PaperReport,
@@ -1341,7 +1422,7 @@ fn approves(
     }
     let mut supports = report.complete;
     for (p, check) in points.iter().zip(&report.checks) {
-        check.disposition.validate()?;
+        check.disposition.validate().map_err(|_| BAD)?;
         if check.disposition.publication.is_some() || check.disposition.proposal.is_some() {
             return Err(BAD);
         }
