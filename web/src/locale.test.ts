@@ -1,12 +1,21 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
-import { contributorHref, formatEventTime, languageLocation, isPortalPath, pageHref, parseContributorId, portalPages, resolveRoute, validGitHubId } from './locale.ts'
+import { contributorHref, formatEventTime, languageLocation, isPortalPath, pageHref, parseContributorId, portalPages, resolveRoute, transparencyHref, validGitHubId } from './locale.ts'
 import { addTagFilter, allProblems, browseProblems, removeTagFilter, selectedTag, catalogCollections, catalogHref, contributionEvidence, contributionHeading, contributionHref, contributionPrompt, inscriptionDate, maxTagKeyBytes, originByline, problemFormula, problemHref, problemRoute, readProblem, readTags, shortSha, tagName, tagOptions, validInscription, validLiterature } from './problems.ts'
 import enProblems from './messages/en/problems.json' with { type: 'json' }
 import zhProblems from './messages/zh/problems.json' with { type: 'json' }
 import type { ProblemDetail, ProofInscription } from './problems.ts'
 import { dispositions, paperHref } from './paperRoutes.ts'
+
+test('the footer opens the public log for the current deployment', () => {
+  for (const host of ['lean4human.org', 'www.lean4human.org', 'lean4human-lean4human.apps.nyxid.ai']) {
+    assert.equal(transparencyHref(host), 'https://transparency.lean4human.org/explorer/')
+  }
+  for (const host of ['just-for-staging.lean4human.org', 'lean4human-lean4human-staging.apps.nyxid.ai', 'localhost']) {
+    assert.equal(transparencyHref(host), 'https://transparency-staging.lean4human.org/explorer/')
+  }
+})
 
 function catalog(locale: string, file: string): Record<string, string> {
   return JSON.parse(readFileSync(new URL('./messages/' + locale + '/' + file, import.meta.url), 'utf8'))
