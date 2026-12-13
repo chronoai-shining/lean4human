@@ -171,13 +171,15 @@ pub(crate) async fn upgrade(
 }
 
 impl Binding {
-    // verus-boundary 006dc62558641a7066db9cfae86fe208a66f6701e942e03e1d134fde28c57ded Compare the socket generation with the active account key returned by Redis.
-    pub(crate) async fn valid(&self) -> bool {
+    // verus-boundary a393823cab866cbad67ec0d74b1529f9877d299cbe45663b572b5615f2bcbb26 Read the active Redis generation, distinguishing missing evidence from a verified takeover.
+    pub(crate) async fn valid(&self) -> Option<bool> {
         let key = self.redis.dispatch_key("active", &self.account);
         self.redis
             .execute::<Option<String>>(redis::cmd("GET").arg(key))
             .await
-            .is_ok_and(|current| current.as_ref() == Some(&self.generation))
+            .ok()
+            .flatten()
+            .map(|current| current == self.generation)
     }
 
     // verus-boundary 749c819a02ca6a4aa83c0a138828cac67eb254f9e47817d3d8522c5b1a896d01 Execute the owner-conditional Redis deletion at socket shutdown.
@@ -240,16 +242,16 @@ mod tests {
         assert_ne!(left.is_ok(), right.is_ok());
         let old = left.or(right).unwrap();
         assert_eq!(old.account, alice);
-        assert!(old.valid().await);
+        assert_eq!(old.valid().await, Some(true));
         let different = redeem(&a, &issue(&b, &bob).await.unwrap()).await.unwrap();
         assert_eq!(different.account, bob);
         let next = issue(&b, &alice).await.unwrap();
-        assert!(old.valid().await);
+        assert_eq!(old.valid().await, Some(true));
         let active = redeem(&a, &next).await.unwrap();
-        assert!(!old.valid().await);
+        assert_eq!(old.valid().await, Some(false));
         old.release().await;
-        assert!(active.valid().await);
-        assert!(different.valid().await);
+        assert_eq!(active.valid().await, Some(true));
+        assert_eq!(different.valid().await, Some(true));
         let timed_out = issue(&b, &alice).await.unwrap();
         let key = a.dispatch_key("ticket", &auth::sha256(&timed_out));
         let ttl = a
@@ -262,8 +264,8 @@ mod tests {
             .unwrap();
         assert!(redeem(&a, &timed_out).await.is_err());
         active.release().await;
-        assert!(!active.valid().await);
-        assert!(different.valid().await);
+        assert_eq!(active.valid().await, None);
+        assert_eq!(different.valid().await, Some(true));
         different.release().await;
     }
 }

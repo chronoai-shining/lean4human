@@ -1327,7 +1327,7 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
         receiver: &MockServer,
         subject: &str,
         headers: HeaderMap,
-    ) -> (Client, Value) {
+    ) -> (Client, Value, String) {
         let (status, h, body) = call(
             issuer,
             M::GET,
@@ -1354,11 +1354,12 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
         let mut client = connect_async(request()).await.unwrap().0;
         assert!(matches!(connect_async(request()).await,
             Err(WsError::Http(reply)) if reply.status() == StatusCode::UNAUTHORIZED));
+        let session = uuid::Uuid::new_v4().to_string();
         send(
             &mut client,
             json!({
                 "type":"subscribe","version":1,"requestId":"s1","tasks":["discovery"],
-                "session":uuid::Uuid::new_v4().to_string(),"family":"undisclosed"
+                "session":session,"family":"undisclosed"
             }),
         )
         .await;
@@ -1372,13 +1373,13 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
         assert_eq!(offer["type"], "offer");
         assert_eq!(offer["delivery"]["candidate"]["task"], "discovery");
         assert!(!offer.to_string().contains(ticket));
-        (client, offer["delivery"].clone())
+        (client, offer["delivery"].clone(), session)
     }
 
     let first = MockServer::start(router(a.clone()).await.unwrap()).await;
     let second = MockServer::start(router(b.clone()).await.unwrap()).await;
-    let (mut old, alice) = open(a, &second, "alice", signed_user("alice")).await;
-    let (mut other, bob) = open(b, &first, "bob", signed_user("bob")).await;
+    let (mut old, alice, _) = open(a, &second, "alice", signed_user("alice")).await;
+    let (mut other, bob, _) = open(b, &first, "bob", signed_user("bob")).await;
     assert_ne!(alice["deliveryId"], bob["deliveryId"]);
     let received = json!({
         "type":"received","requestId":"r1","deliveryId":alice["deliveryId"]
@@ -1388,7 +1389,7 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
     send(&mut old, received.clone()).await;
     let receipt = frame(&mut old).await;
     assert_eq!(receipt["delivery"]["state"], "received");
-    let (mut active, resumed) = open(b, &first, "alice", signed_user("alice")).await;
+    let (mut active, resumed, session) = open(b, &first, "alice", signed_user("alice")).await;
     assert_eq!(resumed, receipt["delivery"]);
     send(
         &mut old,
@@ -1402,6 +1403,82 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
     assert_eq!(frame(&mut active).await["delivery"], resumed);
     send(&mut other, json!({"type":"status","requestId":"q1"})).await;
     assert_eq!(frame(&mut other).await["delivery"], bob);
+    let subscribe = |request: &str, task: &str| {
+        json!({
+            "type":"subscribe","requestId":request,"version":1,"session":session,
+            "family":"undisclosed","tasks":[task]
+        })
+    };
+    send(&mut active, subscribe("blocked", "review")).await;
+    assert_eq!(frame(&mut active).await["code"], "subscription_conflict");
+    let papers = crate::papers::collection(a).await.unwrap();
+    let round = ObjectId::new();
+    let expiry = mongodb::bson::DateTime::from_millis(
+        mongodb::bson::DateTime::now().timestamp_millis() + 60_000,
+    );
+    papers
+        .insert_one(doc! {"_id":round,"status":"pending","owner":"author",
+        "approvalThreshold":1,"tickets":[
+            {"account":"one","expiresAt":expiry,"claimed":true},
+            {"account":"two","expiresAt":expiry,"claimed":true}
+        ]})
+        .await
+        .unwrap();
+    let mut public = first.live("/api/v1/research/live").await;
+    let mut public_frame = frame(&mut public).await;
+    if public_frame["papers"] == json!([]) {
+        public_frame = frame(&mut public).await;
+    }
+    assert_eq!(
+        public_frame["papers"],
+        json!([{"id":round.to_hex(),"status":"pending"}])
+    );
+    send(
+        &mut active,
+        json!({"type":"skip","requestId":"skip1","deliveryId":alice["deliveryId"]}),
+    )
+    .await;
+    assert_eq!(frame(&mut active).await["delivery"]["state"], "skipped");
+    send(&mut active, subscribe("s2", "review")).await;
+    assert_eq!(frame(&mut active).await["requestId"], "s2");
+    assert_eq!(frame(&mut active).await, json!({"type":"idle"}));
+    // Only the deadline changes. No claim or settlement advances the revision.
+    papers
+        .update_one(
+            doc! {"_id":round},
+            doc! {"$set":{"tickets.0.expiresAt":
+            mongodb::bson::DateTime::now()}},
+        )
+        .await
+        .unwrap();
+    let wake = frame(&mut active).await;
+    assert_eq!(wake["type"], "offer");
+    assert_eq!(wake["delivery"]["candidate"]["id"], round.to_hex());
+    let ticket = papers.find_one(doc! {"_id":round}).await.unwrap().unwrap();
+    assert_eq!(ticket.get_array("tickets").unwrap().len(), 2);
+    assert!(tokio::time::timeout(
+        std::time::Duration::from_millis(150),
+        futures_util::StreamExt::next(&mut public)
+    )
+    .await
+    .is_err());
+    for (action, state) in [
+        ("received", "received"),
+        ("accept", "accepted"),
+        ("complete", "completed"),
+    ] {
+        send(
+            &mut active,
+            json!({"type":action,"requestId":action,"deliveryId":wake["delivery"]["deliveryId"]}),
+        )
+        .await;
+        assert_eq!(frame(&mut active).await["delivery"]["state"], state);
+    }
+    send(&mut active, subscribe("s3", "revision")).await;
+    assert_eq!(frame(&mut active).await["requestId"], "s3");
+    assert_eq!(frame(&mut active).await, json!({"type":"idle"}));
+    papers.delete_one(doc! {"_id":round}).await.unwrap();
+    public.close(None).await.unwrap();
     active.close(None).await.unwrap();
     other.close(None).await.unwrap();
 }
@@ -1525,7 +1602,10 @@ async fn proxy_contract(redis_url: Option<String>) {
         app
     };
     let a = replica().await;
-    let b = replica().await;
+    let mut b = replica().await;
+    // These in-process HTTP replicas have no libp2p transport. Exercise
+    // cross-process routing separately with the real peer fixture.
+    Arc::get_mut(&mut b).unwrap().research_coordinator = a.research_coordinator.clone();
     let c = replica().await;
     let mut claims = json!({"iss":"https://id.example","aud":"portal","sub":"alice","nyx_service_id":"service","iat":now(),"exp":now()+60,"jti":"single"});
     let make = |c: &Value| {
