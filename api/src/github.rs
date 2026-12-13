@@ -11,11 +11,16 @@ use axum::{
     extract::Query,
     http::{header::USER_AGENT, Method},
 };
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine as _};
 use mongodb::{
     bson::{doc, oid::ObjectId, DateTime},
     error::{ErrorKind, WriteFailure},
     options::IndexOptions,
     Collection, Database, IndexModel,
+};
+use ring::{
+    aead, hmac,
+    rand::{SecureRandom, SystemRandom},
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tokio::sync::OnceCell;
@@ -38,6 +43,116 @@ struct OAuth {
     callback: String,
 }
 
+// Never serialize the decrypted grant or include it in Debug output.
+pub(crate) struct Grant {
+    pub(crate) github_id: String,
+    pub(crate) token: String,
+    pub(crate) fingerprint: String,
+    pub(crate) expires_at: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GrantLink {
+    github_id: String,
+    read_grant: String,
+    recheck: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SealedGrant {
+    #[serde(rename = "_id")]
+    fingerprint: String,
+    expires_at: DateTime,
+    ciphertext: String,
+}
+
+impl OAuth {
+    // verus-boundary pending Derives a dedicated ChaCha20-Poly1305 key using HMAC-SHA256 with domain separation.
+    fn grant_key(&self) -> Option<aead::LessSafeKey> {
+        let key = hmac::Key::new(hmac::HMAC_SHA256, self.secret.as_bytes());
+        let material = hmac::sign(&key, b"lean4human:github:delegated-read:v1");
+        Some(aead::LessSafeKey::new(
+            aead::UnboundKey::new(&aead::CHACHA20_POLY1305, material.as_ref()).ok()?,
+        ))
+    }
+
+    // verus-boundary pending Authenticates the deployment, OAuth client, linked principal and provider expiration as one JSON tuple.
+    fn grant_aad(
+        &self,
+        issuer: &str,
+        subject: &str,
+        github_id: &str,
+        expires_at: DateTime,
+    ) -> aead::Aad<Vec<u8>> {
+        aead::Aad::from(
+            serde_json::to_vec(&(
+                &self.callback,
+                &self.client,
+                issuer,
+                subject,
+                github_id,
+                expires_at.timestamp_millis(),
+            ))
+            .expect("string and timestamp tuple"),
+        )
+    }
+
+    // verus-boundary pending Seals the bearer with ring using a fresh random nonce as the namespaced MongoDB grant ID.
+    fn seal_grant(
+        &self,
+        issuer: &str,
+        subject: &str,
+        github_id: &str,
+        token: String,
+        expires_at: DateTime,
+    ) -> Option<SealedGrant> {
+        let mut nonce = [0; aead::NONCE_LEN];
+        SystemRandom::new().fill(&mut nonce).ok()?;
+        let mut bytes = token.into_bytes();
+        self.grant_key()?
+            .seal_in_place_append_tag(
+                aead::Nonce::assume_unique_for_key(nonce),
+                self.grant_aad(issuer, subject, github_id, expires_at),
+                &mut bytes,
+            )
+            .ok()?;
+        Some(SealedGrant {
+            fingerprint: format!("read:{}", B64.encode(nonce)),
+            expires_at,
+            ciphertext: B64.encode(bytes),
+        })
+    }
+
+    // verus-boundary pending Opens the authenticated bearer for this exact binding and applies unexpired at the time of decryption.
+    fn open_grant(
+        &self,
+        issuer: &str,
+        subject: &str,
+        github_id: String,
+        sealed: SealedGrant,
+    ) -> Option<Grant> {
+        let nonce = B64.decode(sealed.fingerprint.strip_prefix("read:")?).ok()?;
+        let mut bytes = B64.decode(sealed.ciphertext).ok()?;
+        let token = self
+            .grant_key()?
+            .open_in_place(
+                aead::Nonce::try_assume_unique_for_key(&nonce).ok()?,
+                self.grant_aad(issuer, subject, &github_id, sealed.expires_at),
+                &mut bytes,
+            )
+            .ok()?;
+        let expires_at = u64::try_from(sealed.expires_at.timestamp_millis() / 1_000).ok()?;
+        crate::auth_policy::unexpired(expires_at, now()).then_some(Grant {
+            github_id,
+            token: String::from_utf8(token.to_vec()).ok()?,
+            fingerprint: sealed.fingerprint,
+            expires_at,
+        })
+    }
+}
+
 struct Provider {
     http: reqwest::Client,
     #[cfg(test)]
@@ -57,6 +172,27 @@ enum AuthorizationOperation {
 }
 
 impl Provider {
+    // verus-boundary pending Uses GitHub's app-authenticated token check after a revocation notification that may refer to an older grant.
+    async fn valid_token(&self, oauth: &OAuth, token: &str) -> Option<bool> {
+        let http = &self.http;
+        let origin = Url::parse("https://api.github.com/").ok()?;
+        #[cfg(test)]
+        let (http, origin) = match &self.mock_provider {
+            Some((http, origin)) => (http, origin.clone()),
+            None => (http, origin),
+        };
+        let mut url = origin;
+        url.path_segments_mut().ok()?.extend(["applications", &oauth.client, "token"]);
+        let response = http.post(url)
+            .basic_auth(&oauth.client, Some(&oauth.secret))
+            .header(USER_AGENT, "lean4human")
+            .header("accept", "application/vnd.github+json")
+            .header("x-github-api-version", "2022-11-28")
+            .json(&serde_json::json!({"access_token": token}))
+            .send().await.ok()?;
+        github_binding::token_check(response.status().as_u16())
+    }
+
     // verus-boundary 0925ab1bfa5e37ec473d11f36372d132e833ccf27220fc01c8414295aea01316 Executes the GitHub token or user request, records its endpoint in response extensions and decodes the provider response.
     async fn json<T: DeserializeOwned>(
         &self,
@@ -151,6 +287,8 @@ struct Flow {
     session: String,
     verifier: String,
     lang: Option<String>,
+    #[serde(default)]
+    delegate: bool,
     expires_at: DateTime,
 }
 
@@ -283,6 +421,75 @@ impl GitHub {
             .await?)
     }
 
+    // verus-boundary pending Reads the current link and its unexpired ciphertext with MongoDB, authenticating the link in open_grant.
+    pub(crate) async fn grant(&self, issuer: &str, subject: &str) -> Option<Grant> {
+        let oauth = self.oauth.as_ref()?;
+        let link = self
+            .db
+            .collection::<GrantLink>("githubIdentities")
+            .find_one(doc! {"issuer": issuer, "subject": subject, "readGrant": {"$type": "string"}})
+            .await
+            .ok()??;
+        let sealed = self
+            .db
+            .collection::<SealedGrant>("githubOAuthStates")
+            .find_one(doc! {"_id": &link.read_grant, "expiresAt": {"$gt": DateTime::now()}})
+            .await
+            .ok()??;
+        let grant = oauth.open_grant(issuer, subject, link.github_id, sealed)?;
+        if let Some(recheck) = link.recheck {
+            if !self.provider.as_ref()?.valid_token(oauth, &grant.token).await? {
+                self.invalidate(&grant).await;
+                return None;
+            }
+            // A new delivery, link change or new authorization supersedes this result.
+            let updated = self.identities().await.ok()?.update_one(
+                doc! {"issuer": issuer, "subject": subject, "readGrant": &grant.fingerprint, "recheck": recheck},
+                doc! {"$unset": {"recheck": ""}}
+            ).await.ok()?;
+            if updated.matched_count != 1 {
+                return None;
+            }
+        }
+        Some(grant)
+    }
+
+    // verus-boundary pending Verifies the sender via revocation and suspends the linked GitHub grant in MongoDB before acknowledging the callback.
+    pub(crate) async fn revoke(&self, app_signature: bool, body: &[u8]) -> Result<StatusCode> {
+        #[derive(Deserialize)]
+        struct Sender {
+            id: u64,
+        }
+        #[derive(Deserialize)]
+        struct Event {
+            action: String,
+            sender: Sender,
+        }
+        let bad = ApiError(StatusCode::BAD_REQUEST, "invalid_github_revocation");
+        let event: Event = serde_json::from_slice(body).map_err(|_| bad)?;
+        if !github_binding::revocation(app_signature, event.action == "revoked", event.sender.id) {
+            return Err(bad);
+        }
+        self.identities().await?.update_one(
+            doc! {"githubId": event.sender.id.to_string(), "readGrant": {"$type": "string"}},
+            doc! {"$set": {"recheck": secret()}}
+        ).await?;
+        Ok(StatusCode::NO_CONTENT)
+    }
+
+    // verus-boundary pending Deletes only the rejected ciphertext by its unique MongoDB ID, preserving later authorizations.
+    pub(crate) async fn invalidate(&self, grant: &Grant) {
+        if self
+            .db
+            .collection::<SealedGrant>("githubOAuthStates")
+            .delete_one(doc! {"_id": &grant.fingerprint})
+            .await
+            .is_err()
+        {
+            tracing::warn!(event = "github_grant_invalidation_failed");
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn mock_provider(&mut self, base: &Url) {
         let provider = self.provider.as_mut().unwrap();
@@ -291,11 +498,26 @@ impl GitHub {
     }
 
     // verus-boundary cfd3410e665afbec02f36dfe01c3deec1ed06d72bc08bd9df428f38c52cded44 Upserts the exact principal/account pair and resolves a MongoDB duplicate-key race by updating the same pair.
-    async fn bind(&self, session: &VerifiedBrowserSession, identity: Identity) -> Result<()> {
+    async fn bind(
+        &self,
+        session: &VerifiedBrowserSession,
+        identity: Identity,
+        grant: Option<SealedGrant>,
+    ) -> Result<()> {
         let collection = self.identities().await?;
         let mut exact = principal(session);
         exact.insert("githubId", identity.github_id);
-        let update = doc! {"$set": {"login": identity.login}};
+        // Only the link makes this ciphertext usable. Unreferenced rows expire
+        // under the existing OAuth TTL even if the binding write is interrupted.
+        let update = if let Some(grant) = grant {
+            self.db
+                .collection::<SealedGrant>("githubOAuthStates")
+                .insert_one(&grant)
+                .await?;
+            doc! {"$set": {"login": identity.login, "readGrant": grant.fingerprint}, "$unset": {"recheck": ""}}
+        } else {
+            doc! {"$set": {"login": identity.login}, "$unset": {"readGrant": "", "recheck": ""}}
+        };
         match collection
             .update_one(exact.clone(), update.clone())
             .upsert(true)
@@ -367,11 +589,14 @@ pub(crate) async fn unlink(State(app): State<App>, headers: HeaderMap) -> Result
 #[derive(Deserialize)]
 pub(crate) struct StartQuery {
     lang: Option<String>,
+    #[serde(default)]
+    delegate: bool,
 }
 
 /// Start GitHub App user authorization for the current browser session.
 #[utoipa::path(post, path = "/api/auth/github/start", security(("BrowserSession" = [])),
-    params(("lang" = Option<String>, Query, description = "Account page locale for the return redirect")),
+    params(("lang" = Option<String>, Query, description = "Account page locale for the return redirect"),
+        ("delegate" = Option<bool>, Query, description = "Authorize short-lived GitHub reads for this user")),
     responses((status = 200, description = "GitHub authorization URL for the current browser session", body = Authorization),
         (status = 401, description = "NyxID sign-in required"),
         (status = 403, description = "Origin does not match PUBLIC_BASE_URL"),
@@ -403,6 +628,7 @@ pub(crate) async fn start(
             state_hash: sha256(&state),
             session: session.fingerprint,
             verifier,
+            delegate: query.delegate,
             lang: crate::auth_policy::flow_language(query.lang.as_deref()).map(str::to_owned),
             expires_at: DateTime::from_millis((now() + FLOW_LIFETIME) as i64 * 1000),
         })
@@ -474,8 +700,26 @@ pub(crate) async fn callback(
         github_binding::Callback::Failed => return account(lang, "failed"),
     };
     let result = async {
-        let identity = fetch_identity(oauth, provider, code, &flow.verifier).await?;
-        app.github.bind(&session, identity).await
+        let issued = now();
+        let (identity, token) = fetch_identity(oauth, provider, code, &flow.verifier).await?;
+        let ttl = github_binding::grant_lifetime(flow.delegate, token.expires_in);
+        let grant = if ttl == 0 {
+            None
+        } else {
+            let expires_at = DateTime::from_millis(((issued + ttl) * 1000) as i64);
+            Some(
+                oauth
+                    .seal_grant(
+                        &session.issuer,
+                        &session.subject,
+                        &identity.github_id,
+                        token.access_token,
+                        expires_at,
+                    )
+                    .ok_or(UNAVAILABLE)?,
+            )
+        };
+        app.github.bind(&session, identity, grant).await
     }
     .await;
     let marker = github_binding::binding_result(result.err().map(|error| error.0.as_u16()));
@@ -486,6 +730,7 @@ pub(crate) async fn callback(
 struct Token {
     access_token: String,
     token_type: String,
+    expires_in: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -500,7 +745,7 @@ async fn fetch_identity(
     provider: &Provider,
     code: &str,
     verifier: &str,
-) -> Result<Identity> {
+) -> Result<(Identity, Token)> {
     let exchange = provider
         .http
         .post("https://github.com/login/oauth/access_token")
@@ -527,15 +772,18 @@ async fn fetch_identity(
         .header(USER_AGENT, "lean4human")
         .header("accept", "application/vnd.github+json")
         .header("x-github-api-version", "2022-11-28")
-        .bearer_auth(token.access_token);
+        .bearer_auth(&token.access_token);
     let user: GitHubUser = provider
         .json(user, AuthorizationOperation::ReadUser)
         .await?;
     if !github_binding::verified_identity(user.id, user.login.as_bytes()) {
         return Err(AUTHORIZATION_FAILED);
     }
-    Ok(Identity {
-        github_id: user.id.to_string(),
-        login: user.login,
-    })
+    Ok((
+        Identity {
+            github_id: user.id.to_string(),
+            login: user.login,
+        },
+        token,
+    ))
 }

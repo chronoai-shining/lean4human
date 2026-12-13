@@ -725,6 +725,21 @@ pub(crate) async fn publisher_with_role(
     ))?;
     let actor = publisher_actor(a, h, &method, action).await?;
     let (allowed, role) = publisher_permission(a, org, &actor, action).await?;
+    if crate::repository_policy::delegated_caller(
+        allowed, matches!(actor.kind, "browser" | "proxy"),
+        matches!(action.id, "problem.publish" | "problem.review" | "proof.review"),
+        actor.permission_claims.as_ref().is_some_and(|claims| claims["sa"] == true),
+    ) {
+        let issuer = match actor.kind {
+            "browser" => verified_browser_session(a, h).ok().map(|(_, session)| session.issuer),
+            "proxy" => actor.permission_claims.as_ref()
+                .and_then(|claims| claims["iss"].as_str()).map(str::to_owned),
+            _ => None,
+        };
+        if let Some(issuer) = issuer {
+            crate::provisioning::github::delegate::authorize(a, &issuer, &actor.user.subject, action.id).await;
+        }
+    }
     crate::publication_policy::admitted_publisher(allowed, (actor.user, role)).ok_or(DENIED)
 }
 

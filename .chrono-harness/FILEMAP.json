@@ -114,6 +114,7 @@
     {"path": "api/src/provisioning.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/src/provisioning/file_reads.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/src/provisioning/github.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
+    {"path": "api/src/provisioning/github/delegate.rs", "owner": "api", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/src/provisioning/source_review.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/src/provisioning/source_correction.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/src/provisioning/problem_input.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},

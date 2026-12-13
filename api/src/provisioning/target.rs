@@ -568,9 +568,12 @@ pub(super) async fn initialize(
     initial_tree: Option<GitTree>,
 ) -> Result<Workspace, Failure> {
     let reader = &session.reader;
-    let (rebound, answers) = workspace_base(reader, repository, verified).await?;
+    let template = FileBatch::new([REGISTRY, ANSWERS[0], ANSWERS[1], MANUSCRIPT]);
+    let (rebound, answers) =
+        workspace_inputs(reader, repository, verified, &template).await?;
     let parent = reader.initial_commit(repository).await?;
     let initial = &verified.initial_commit_sha;
+    let guide = || file_with_batch(reader, repository, MANUSCRIPT, initial, Some(&template));
     let readme = publication_readme(frozen);
 
     let preparation = [
@@ -600,7 +603,7 @@ pub(super) async fn initialize(
             recovered_source = commit_sha(&commit["sha"])?.to_owned();
             let ((source, target), template) = tokio::try_join!(
                 target_files(reader, repository, &recovered_source, MANUSCRIPT),
-                file(reader, repository, MANUSCRIPT, initial),
+                guide(),
             )?;
             require(
                 source == publication_manuscript(frozen, &template) && target == lean.as_bytes(),
@@ -650,7 +653,7 @@ pub(super) async fn initialize(
         workspace.registry
     };
     // Preserve the template guide following the frozen proposition in the repository front.
-    let original_guide = file(reader, repository, MANUSCRIPT, initial).await?;
+    let original_guide = guide().await?;
     let guide = publication_manuscript(frozen, &original_guide);
     let mut inputs = vec![
         preparation[0],
@@ -1141,6 +1144,17 @@ async fn workspace_base(
     repository: &Repository,
     verified: &VerifiedRepository,
 ) -> Result<(Value, Vec<(&'static str, Vec<u8>)>), Failure> {
+    let batch = FileBatch::new([REGISTRY, ANSWERS[0], ANSWERS[1]]);
+    workspace_inputs(session, repository, verified, &batch).await
+}
+
+// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Reads the pinned template registry and answer files through a single request-local GitHub batch and rebinds them to the verified repository.
+async fn workspace_inputs(
+    session: &ReadSession<'_>,
+    repository: &Repository,
+    verified: &VerifiedRepository,
+    batch: &FileBatch<'_>,
+) -> Result<(Value, Vec<(&'static str, Vec<u8>)>), Failure> {
     if repository.default_branch != verified.default_branch
         || repository.default_branch != "main"
         || !valid_sha(&verified.initial_commit_sha)
@@ -1148,8 +1162,7 @@ async fn workspace_base(
         return Err(WORKSPACE.into());
     }
     let initial = &verified.initial_commit_sha;
-    let batch = FileBatch::new([REGISTRY, ANSWERS[0], ANSWERS[1]]);
-    let input = |path| file_with_batch(session, repository, path, initial, Some(&batch));
+    let input = |path| file_with_batch(session, repository, path, initial, Some(batch));
     let initial_bytes = input(REGISTRY).await?;
     let mut rebound = workspace_registry(&initial_bytes, TEMPLATE, &repository.default_branch)?;
     let empty = rebound["targets"]
@@ -1509,7 +1522,11 @@ pub(super) async fn read_ready(
         return Ok(None);
     };
     let path = format!("lean/targets/{id}/Target.lean");
-    let lean = file(session, repository, &path, &head).await?;
+    let proposal = format!("lean/preparation/{id}/proposal.json");
+    let audit = format!("lean/preparation/{id}/audit.json");
+    let paths = [path.as_str(), proposal.as_str(), audit.as_str()];
+    let admitted = FileBatch::new(paths);
+    let lean = Box::pin(file_with_batch(session, repository, &path, &head, Some(&admitted))).await?;
     require(
         lean == frozen_lean.as_bytes(),
         FailureCode::TargetPropositionMismatch,
@@ -1522,8 +1539,10 @@ pub(super) async fn read_ready(
     else {
         return Ok(None);
     };
-    let pull =
-        read_owner_admission(session, repository, &head, id, &registry, &lean, review).await?;
+    let pull = read_owner_admission(
+        session, repository, &head, id, &registry, &lean, review, (&admitted, paths),
+    )
+    .await?;
     let branch = provider_json(session.target_read(repository, "branches/main")).await?;
     require(
         branch["protected"] == true && branch["commit"]["sha"] == head,
@@ -1679,6 +1698,7 @@ async fn read_owner_admission(
     registry: &Value,
     lean: &[u8],
     review: Option<&crate::publishing::SourceReview>,
+    (admitted_batch, [target_path, proposal_path, audit_path]): (&FileBatch<'_>, [&str; 3]),
 ) -> Result<u64, Failure> {
     let entry = &registry["targets"][id];
     let mut scope = entry["review"].as_object().cloned().ok_or(ADMISSION)?;
@@ -1725,10 +1745,7 @@ async fn read_owner_admission(
             ADMISSION,
         )?;
     }
-    let target_path = format!("lean/targets/{id}/Target.lean");
-    let proposal_path = format!("lean/preparation/{id}/proposal.json");
-    let audit_path = format!("lean/preparation/{id}/audit.json");
-    let pull_batch = FileBatch::new([&target_path, &proposal_path, &audit_path, REGISTRY]);
+    let pull_batch = FileBatch::new([target_path, proposal_path, audit_path, REGISTRY]);
     let pull_file = |path| file_with_batch(session, repo, path, pr_head, Some(&pull_batch));
     let original = workspace_registry(
         &pull_file(REGISTRY).await?,
@@ -1745,8 +1762,8 @@ async fn read_owner_admission(
 
     let files = repository_json(session, repo, &format!("{pr_path}/files?per_page=100")).await?;
     let files = files.as_array().ok_or(ADMISSION)?;
-    require(pull_file(&target_path).await? == lean, ADMISSION)?;
-    for path in [REGISTRY, &proposal_path, &audit_path] {
+    require(pull_file(target_path).await? == lean, ADMISSION)?;
+    for path in [REGISTRY, proposal_path, audit_path] {
         require(
             files.iter().any(|row| {
                 row["filename"] == path
@@ -1755,12 +1772,11 @@ async fn read_owner_admission(
             ADMISSION,
         )?;
     }
-    let admitted_batch = FileBatch::new([&proposal_path, &audit_path]);
-    let admitted_file = |path| file_with_batch(session, repo, path, head, Some(&admitted_batch));
+    let admitted_file = |path| file_with_batch(session, repo, path, head, Some(admitted_batch));
     let mut packets = Vec::new();
     for (path, key) in [
-        (&proposal_path, "proposal_sha256"),
-        (&audit_path, "audit_sha256"),
+        (proposal_path, "proposal_sha256"),
+        (audit_path, "audit_sha256"),
     ] {
         let bytes = pull_file(path).await?;
         require(

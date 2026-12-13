@@ -79,14 +79,14 @@ impl FileKey {
 const REDIS_LIFETIME_SECONDS: u64 = 3600;
 const CHECKSUM_BYTES: usize = 32;
 
-struct RedisFile<'a> {
+pub(super) struct RedisFile<'a> {
     redis: &'a crate::stats_redis::SiteRedis,
     key: String,
 }
 
 impl<'a> RedisFile<'a> {
     // verus-boundary 3975fd694a430e911a07eaf10b844f6d81aac3f37921bcdaeb4cdd667cb8cdec Serialize the complete scoped key and hash its versioned, deployment-local Redis identity.
-    fn new(redis: &'a crate::stats_redis::SiteRedis, file: &FileKey) -> Self {
+    pub(super) fn new(redis: &'a crate::stats_redis::SiteRedis, file: &impl Serialize) -> Self {
         let serialized = serde_json::to_vec(file).expect("serializable scoped GitHub file key");
         let id = URL_SAFE_NO_PAD.encode(digest::digest(&SHA256, &serialized));
         Self {
@@ -104,7 +104,7 @@ impl<'a> RedisFile<'a> {
     }
 
     // verus-boundary 817702c9268861163bd4de2d43dfd597f3a55b44a18a898df2c439aa7ab46b17 Read at most one byte past the envelope bound without modifying its Redis expiry and verify the key-bound digest.
-    async fn load(&self) -> redis::RedisResult<Option<Vec<u8>>> {
+    pub(super) async fn load(&self) -> redis::RedisResult<Option<Vec<u8>>> {
         let bytes: Vec<u8> = self
             .redis
             .execute(
@@ -126,20 +126,23 @@ impl<'a> RedisFile<'a> {
     }
 
     // verus-boundary 420997bac23524cbf61a20d5d234b2eb00e11cee1af752e73b5c9d298265e7ec Store only bounded validated bytes with a fixed Redis TTL and a conditional first writer.
-    async fn fill(&self, body: &[u8]) {
+    pub(super) async fn fill(&self, body: &[u8]) {
+        self.store(body, false).await;
+    }
+
+    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Write checked bytes with an expiry, replacing only mutable branch validators.
+    pub(super) async fn store(&self, body: &[u8], replace: bool) {
         if body_fits(0, body.len(), MAX_COMPLETED_FILE) {
             let checksum = self.checksum(body);
             let value = [checksum.as_ref(), body].concat();
+            let mut command = redis::cmd("SET");
+            command.arg(&self.key).arg(value);
+            if !replace {
+                command.arg("NX");
+            }
             let _: redis::RedisResult<Option<String>> = self
                 .redis
-                .execute(
-                    redis::cmd("SET")
-                        .arg(&self.key)
-                        .arg(value)
-                        .arg("NX")
-                        .arg("EX")
-                        .arg(REDIS_LIFETIME_SECONDS),
-                )
+                .execute(command.arg("EX").arg(REDIS_LIFETIME_SECONDS))
                 .await;
         }
     }

@@ -71,7 +71,9 @@ pub(super) async fn request(mut request: Request, next: Next) -> Response {
             request.headers().contains_key(DELEGATION_HEADER),
         )
     });
-    let mut response = http_request_id().scope(id, next.run(request)).await;
+    let mut response = http_request_id()
+        .scope(id, crate::provisioning::github::delegate::scope(next.run(request)))
+        .await;
     response.headers_mut().insert(
         "x-request-id",
         request_id.parse().expect("UUID is an ASCII header value"),

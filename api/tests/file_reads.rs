@@ -329,7 +329,13 @@ async fn workspace_inputs_share_one_query_and_retry_only_validated_bytes() {
                         answers = "repository: editor/paper\r\n".to_owned();
                     }
                     let mut commit = json!({"oid":if mode == 3 { json!("wrong") } else { vars["revision"].clone() }});
-                    for (key,text) in [("file0",&registry),("file1",&answers),("file2",&answers)] {
+                    let mut files = vec![("file0", &registry), ("file1", &answers), ("file2", &answers)];
+                    let guide = String::from("Guide\n");
+                    if vars.get("file3").is_some() {
+                        assert_eq!(vars["file3"], super::MANUSCRIPT);
+                        files.push(("file3", &guide));
+                    }
+                    for (key,text) in files {
                         let oid = digest(&SHA1_FOR_LEGACY_USE_ONLY,format!("blob {}\0{text}",text.len()).as_bytes());
                         commit[key] = json!({"path":vars[key],"mode":33188,"object":{
                             "oid":oid.as_ref().iter().map(|b|format!("{b:02x}")).collect::<String>(),
@@ -386,7 +392,18 @@ async fn workspace_inputs_share_one_query_and_retry_only_validated_bytes() {
         publication_commit_sha: None,
     };
     let reader = ReadSession::new(&github, "scoped".into(), ReadScope::Target(7));
-    let read = || super::workspace_base(&reader, &repo, &verified);
+    let read = || async {
+        let batch = super::FileBatch::new([
+            super::REGISTRY, super::ANSWERS[0], super::ANSWERS[1], super::MANUSCRIPT,
+        ]);
+        let inputs = super::workspace_inputs(&reader, &repo, &verified, &batch).await?;
+        let guide = super::file_with_batch(
+            &reader, &repo, super::MANUSCRIPT, &verified.initial_commit_sha, Some(&batch),
+        )
+        .await?;
+        assert_eq!(guide, b"Guide\n");
+        Ok::<_, crate::provisioning::Failure>(inputs)
+    };
     let (first, second) = tokio::try_join!(read(), read()).unwrap();
     assert_eq!(first, second);
     assert_eq!(first.0["repository"], "editor/paper");

@@ -75,6 +75,8 @@ pub(crate) struct TargetMock {
     changed_preparation_filemap: Option<bool>,
     bound_source_gets: usize,
     bound_source_batches: usize,
+    template_batches: usize,
+    template_guide_gets: usize,
     pub(crate) registration_file_gets: usize,
     pub(crate) registration_file_batches: usize,
     pub(crate) lose_correction_response: bool,
@@ -504,8 +506,13 @@ impl TargetMock {
                     Json(json!({"data":{"repository":{"fullDatabaseId":id.to_string(),"object":null}}})))
                     .into_response();
             }
+            let template_batch = paths == [REGISTRY, ANSWERS[0], ANSWERS[1], MANUSCRIPT];
+            if template_batch {
+                assert_eq!(revision, INITIAL_COMMIT);
+                self.template_batches += 1;
+            }
             let admission_batch =
-                paths == [TARGET, PROPOSAL, AUDIT, REGISTRY] || paths == [PROPOSAL, AUDIT];
+                paths == [TARGET, PROPOSAL, AUDIT, REGISTRY] || paths == [TARGET, PROPOSAL, AUDIT];
             let source_batch = paths == [MANUSCRIPT, TARGET];
             let registration_batch = paths == [REGISTRY, TARGET];
             if registration_batch && matches!(revision, BACKFILLED | ADVANCED) {
@@ -531,6 +538,7 @@ impl TargetMock {
             }
             assert!(
                 paths == [REGISTRY, ANSWERS[0], ANSWERS[1]]
+                    || template_batch
                     || paths == [PROPOSAL, AUDIT, TARGET, REGISTRY]
                     || admission_batch
                     || source_batch
@@ -1053,6 +1061,9 @@ impl TargetMock {
             if revision == BOUND && file == FILEMAP {
                 self.prepared_filemap_gets += 1;
             }
+            if revision == INITIAL_COMMIT && file == MANUSCRIPT {
+                self.template_guide_gets += 1;
+            }
             if revision == BOUND && matches!(file, MANUSCRIPT | TARGET) {
                 self.bound_source_gets += 1;
             }
@@ -1060,7 +1071,7 @@ impl TargetMock {
                 self.registration_file_gets += 1;
             }
             if (revision == ADMISSION_PR_HEAD && file == REGISTRY)
-                || (revision == ADMITTED && matches!(file, PROPOSAL | AUDIT))
+                || (revision == ADMITTED && matches!(file, TARGET | PROPOSAL | AUDIT))
             {
                 self.admission_contents_gets += 1;
             }
@@ -1508,6 +1519,8 @@ async fn registered_target_recovers_lost_receipt_and_rejects_changed_lean() {
     );
     {
         let mock = fixture.mock.lock().await;
+        assert_eq!(mock.target.template_batches, 1);
+        assert_eq!(mock.target.template_guide_gets, 0);
         assert_eq!(mock.target.bound_source_gets, 0);
         assert_eq!(mock.target.bound_source_batches, 1);
     }

@@ -92,12 +92,14 @@ export function GitHubAccount({ locale, subject, onIdentity }: {
             <dt>{copy.githubLogin}</dt><dd>@{status.identity.login}</dd>
             <dt>{copy.githubId}</dt><dd><code>{status.identity.githubId}</code></dd>
           </dl>
+          {status.enabled && <p>{copy.githubDelegation}</p>}
           <div className="account-links">
             <button className="secondary-button" disabled={working !== null} aria-busy={working === 'unlink'} onClick={() => void change('unlink')}><Unlink2 size={15} /> {copy.githubUnlink}</button>
             {status.enabled && <button className="secondary-button" disabled={working !== null} onClick={() => void change('start')}><RefreshCw size={15} /> {copy.githubRefreshLogin}</button>}
           </div>
         </> : status.enabled ? <>
           <p>{copy.githubDescription}</p>
+          <p>{copy.githubDelegation}</p>
           <button className="primary-button" disabled={working !== null} aria-busy={working === 'start'} onClick={() => void change('start')}><Link2 size={15} /> {copy.githubConnect}</button>
         </> : <p>{copy.githubUnavailable}</p>}
     </div>

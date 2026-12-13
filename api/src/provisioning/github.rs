@@ -1,3 +1,5 @@
+pub(crate) mod delegate;
+
 use super::file_reads::{FileKey, ReadScope};
 use super::quota::{Bucket, Gate, Pause, Quota};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
@@ -72,6 +74,7 @@ const ANCESTOR_LIFETIME: Duration = Duration::from_secs(300);
 struct Comparison {
     repository: u64,
     scope: ReadScope,
+    grant: Option<String>,
     from: String,
     to: String,
     expires: Instant,
@@ -428,24 +431,24 @@ pub struct TemplateRepository {
     pub id: u64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Commit {
     pub sha: String,
     pub commit: CommitPayload,
     pub parents: Vec<Parent>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct CommitPayload {
     pub tree: Tree,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Tree {
     pub sha: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Parent {
     #[serde(rename = "sha")]
     _sha: String,
@@ -1720,9 +1723,36 @@ impl GitHub {
     }
 }
 
+// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Decode one HTTP entity tag and its compact commit and check the validator using branch_validator_usable.
+fn branch_validator(bytes: &[u8]) -> Option<(reqwest::header::HeaderValue, Commit)> {
+    let (tag, prior): (String, Commit) = serde_json::from_slice(bytes).ok()?;
+    let opaque = tag.strip_prefix("W/").unwrap_or(&tag).strip_prefix('"')?.strip_suffix('"')?;
+    if !crate::repository_policy::branch_validator_usable(
+        opaque.bytes().all(|byte| byte == 0x21 || (0x23..=0x7e).contains(&byte)),
+        valid_sha(&prior.sha),
+        valid_sha(&prior.commit.tree.sha),
+    ) {
+        return None;
+    }
+    Some((reqwest::header::HeaderValue::from_str(&tag).ok()?, prior))
+}
+
 impl<'a> ReadSession<'a> {
+    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Bind serialized metadata coordinates to the current deployment, installation, read scope and user grant.
+    fn metadata(&self, coordinates: impl Serialize) -> Option<super::file_reads::RedisFile<'_>> {
+        let redis = self.github.file_routes.as_ref()?.cache.as_ref()?;
+        Some(super::file_reads::RedisFile::new(redis, &(
+            &self.github.app_id,
+            &self.github.installation_id,
+            self.scope,
+            delegate::fingerprint(),
+            coordinates,
+        )))
+    }
+
     // verus-boundary fab7c2939d721cecbbd04b120e650722fa6664d35f4c3d97b3a807092000f38e Selects an unexpired scoped comparison cell and applies body_fits to FIFO retention.
     fn comparison_cell(&self, repository: u64, from: &str, to: &str) -> Arc<OnceCell<bool>> {
+        let grant = delegate::fingerprint();
         let mut entries = self.github.comparisons.lock().unwrap();
         let now = Instant::now();
         while entries.front().is_some_and(|entry| entry.expires <= now) {
@@ -1730,7 +1760,7 @@ impl<'a> ReadSession<'a> {
         }
         if let Some(entry) = entries.iter().find(|entry| {
             crate::repository_policy::reusable_ancestry(
-                entry.scope == self.scope,
+                entry.scope == self.scope && entry.grant == grant,
                 entry.repository == repository,
                 entry.from == from,
                 entry.to == to,
@@ -1746,6 +1776,7 @@ impl<'a> ReadSession<'a> {
         entries.push_back(Comparison {
             repository,
             scope: self.scope,
+            grant,
             from: from.into(),
             to: to.into(),
             expires: now + ANCESTOR_LIFETIME,
@@ -1775,6 +1806,19 @@ impl<'a> ReadSession<'a> {
         let mut fetched = false;
         let result = cell
             .get_or_try_init(|| async {
+                let mut cached = self.metadata(("ancestor", repo.id, from, to));
+                if let Some(entry) = &cached {
+                    match entry.load().await {
+                        Ok(Some(bytes)) => {
+                            if let Ok(value) = serde_json::from_slice::<bool>(&bytes) {
+                                tracing::info!(event = "github_ancestry_redis_hit", repository_id = repo.id);
+                                return Ok::<bool, Failure>(value);
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(_) => cached = None,
+                    }
+                }
                 fetched = true;
                 let path = format!("repositories/{}/compare/{from}...{to}?per_page=1", repo.id);
                 let request = self
@@ -1783,12 +1827,16 @@ impl<'a> ReadSession<'a> {
                     .bearer_auth(&self.token);
                 let response: Value = read(request, StatusCode::OK, code).await?;
                 let merge_base = response["merge_base_commit"]["sha"].as_str();
-                crate::repository_policy::ancestor_result(
+                let value = crate::repository_policy::ancestor_result(
                     response["base_commit"]["sha"] == from,
                     merge_base.is_some_and(valid_sha),
                     merge_base == Some(from),
                 )
-                .ok_or_else(|| Failure::from(code))
+                .ok_or_else(|| Failure::from(code))?;
+                if let Some(entry) = cached {
+                    entry.fill(if value { b"true" } else { b"false" }).await;
+                }
+                Ok(value)
             })
             .await?;
         if !fetched {
@@ -1962,8 +2010,58 @@ impl<'a> ReadSession<'a> {
         if branch.is_empty() || matches!(branch, "." | "..") {
             return Err(error.into());
         }
-        let response = send(self.branch_commit_request(repo_path, branch), error).await?;
-        decode_commit(response, error).await
+        let grant = delegate::fingerprint();
+        let mut cached = self.metadata(("branch", repo_path, branch));
+        let prior = if let Some(entry) = &cached {
+            match entry.load().await {
+                Ok(bytes) => bytes.as_deref().and_then(branch_validator),
+                Err(_) => {
+                    cached = None;
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let (commit, etag) = self.read_branch(repo_path, branch, error, prior).await?;
+        if let (Some(entry), Some(tag), true) = (cached, etag, grant == delegate::fingerprint()) {
+            if let Ok(bytes) = serde_json::to_vec(&(tag, &commit)) {
+                entry.store(&bytes, true).await;
+            }
+        }
+        Ok(commit)
+    }
+
+    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Send the scoped GitHub GET with one If-None-Match and require branch_revalidated before using the matching cached commit.
+    async fn read_branch(
+        &self,
+        repo_path: &str,
+        branch: &str,
+        error: FailureCode,
+        prior: Option<(reqwest::header::HeaderValue, Commit)>,
+    ) -> Result<(Commit, Option<String>), Failure> {
+        let mut request = self.branch_commit_request(repo_path, branch);
+        let grant = delegate::fingerprint();
+        if let Some((validator, _)) = &prior {
+            let mut headers = HeaderMap::new();
+            headers.insert(reqwest::header::IF_NONE_MATCH, validator.clone());
+            request = request.headers(headers);
+        }
+        let response = send(request, error).await?;
+        if crate::repository_policy::branch_revalidated(
+            response.status().as_u16(),
+            prior.is_some(),
+            grant == delegate::fingerprint(),
+        ) {
+            tracing::info!(event = "github_branch_revalidated", installation_id = %self.github.installation_id);
+            return Ok((prior.ok_or(error)?.1, None));
+        }
+        let tag = response
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|tag| tag.to_str().ok())
+            .map(str::to_owned);
+        Ok((decode_commit(response, error).await?, tag))
     }
 
     // verus-boundary 736d1927013c5d75c196218756233114a012adbb4e0f48104922fa24d09d1e37 Builds the authenticated branch lookup using URL path segments to escape the revision.
@@ -2657,7 +2755,7 @@ async fn send_logged(
             Failure::from(code).with_transport_error(cause)
         }
     };
-    let request = request.inspect_err(|_| {
+    let mut request = request.inspect_err(|_| {
         tracing::warn!(event = "github_request_failed", error_code = ?code, failure = "build_request");
     }).map_err(transport)?;
     let method = request.method().clone();
@@ -2668,6 +2766,9 @@ async fn send_logged(
         _ if method == Method::GET || method == Method::HEAD => "github_rest_read_headers",
         _ => "github_rest_write_headers",
     };
+    if let Some(response) = Box::pin(delegate::send(&client, &mut request, code, gate.is_some() && tokens.is_some())).await.map_err(transport)? {
+        return Ok(response);
+    }
     if let Some(gate) = &gate {
         use crate::publication_policy::{quota_rejection, QuotaRejection};
         let admission_started = std::time::Instant::now();
@@ -2765,6 +2866,8 @@ async fn send_logged(
         event = "operation_timing",
         operation,
         outcome,
+        business = delegate::business(),
+        credential = "installation",
         duration_ms = started.elapsed().as_secs_f64() * 1000.0,
         %method,
         endpoint = path,
@@ -3723,6 +3826,176 @@ mod proof_merge_rules_tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_REDIS_URL and TEST_MONGODB_URI"]
+    async fn metadata_crosses_replicas_only_for_matching_scope_and_orders() {
+        use crate::{actor_network::ActorNetwork, stats_redis::SiteRedis};
+        use axum::{extract::Path, response::IntoResponse, routing::get, Json, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let db_name = format!("test_metadata_{}", mongodb::bson::oid::ObjectId::new());
+        let db = mongodb::Client::with_uri_str(std::env::var("TEST_MONGODB_URI").unwrap())
+            .await
+            .unwrap()
+            .database(&db_name);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}/", listener.local_addr().unwrap());
+        let replica = || {
+            let mut github = GitHub::new(&crate::provisioning::tests::settings())
+                .unwrap()
+                .unwrap();
+            github.origin = Url::parse(&origin).unwrap();
+            let redis = SiteRedis::new(
+                &std::env::var("TEST_REDIS_URL").unwrap(),
+                &db_name,
+                std::env::var("TEST_REDIS_CA_FILE").ok().as_deref(),
+            )
+            .unwrap();
+            github.configure_file_routes(
+                db.collection("owners"),
+                ActorNetwork::new(db.collection("swarm")),
+                Some(redis),
+            );
+            github
+        };
+        let first = replica();
+        let second = replica();
+        let a = ReadSession::new(&first, "a".into(), ReadScope::Target(42));
+        let b = ReadSession::new(&second, "b".into(), ReadScope::Target(42));
+        let different = ReadSession::new(&second, "general".into(), ReadScope::Generate);
+        let compare = Arc::new(AtomicUsize::new(0));
+        let count = compare.clone();
+        let validators = Arc::new(Mutex::new(Vec::new()));
+        let seen = validators.clone();
+        let app = Router::new()
+            .route("/repositories/42/compare/{range}", get(move |Path(range): Path<String>| {
+                count.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    let (from, to) = range.split_once("...").unwrap();
+                    Json(json!({"base_commit":{"sha":from}, "merge_base_commit":{"sha":from.min(to)}}))
+                }
+            }))
+            .route("/repositories/42/commits/main", get(move |headers: HeaderMap| {
+                let tag = headers.get("if-none-match").map(|h| h.to_str().unwrap().to_owned());
+                let mut log = seen.lock().unwrap();
+                log.push(tag);
+                let n = log.len();
+                async move {
+                    if n == 2 || n == 4 {
+                        return StatusCode::NOT_MODIFIED.into_response();
+                    }
+                    let sha = if n == 1 { "a" } else { "b" };
+                    ([("etag", format!("\"{sha}\""))], Json(json!({
+                        "sha":sha.repeat(40),"commit":{"tree":{"sha":"c".repeat(40)}},"parents":[]
+                    }))).into_response()
+                }
+            }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let repo = serde_json::from_value::<Repository>(json!({
+            "id":42,"owner":{"id":1,"login":"lean4human"},"private":false,
+            "full_name":"lean4human/example","default_branch":"main"
+        }))
+        .unwrap();
+        let from = "a".repeat(40);
+        let to = "b".repeat(40);
+        assert!(a.ancestor(&repo, &from, &to).await.unwrap());
+        assert!(b.ancestor(&repo, &from, &to).await.unwrap());
+        assert_eq!(compare.load(Ordering::SeqCst), 1);
+        assert!(!b.ancestor(&repo, &to, &from).await.unwrap());
+        assert!(!a.ancestor(&repo, &to, &from).await.unwrap());
+        assert!(different.ancestor(&repo, &from, &to).await.unwrap());
+        assert_eq!(compare.load(Ordering::SeqCst), 3);
+        for (reader, expected) in [
+            (&a, &from),
+            (&b, &from),
+            (&a, &to),
+            (&b, &to),
+            (&different, &to),
+        ] {
+            assert_eq!(&reader.initial_commit(&repo).await.unwrap().sha, expected);
+        }
+        assert_eq!(
+            *validators.lock().unwrap(),
+            vec![
+                None,
+                Some("\"a\"".into()),
+                Some("\"a\"".into()),
+                Some("\"b\"".into()),
+                None
+            ]
+        );
+        first.shutdown().await.unwrap();
+        second.shutdown().await.unwrap();
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+        db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn conditional_branch_reads_require_matching_data_and_live_github_confirmation() {
+        use axum::{response::IntoResponse, routing::get, Json, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mut github = GitHub::new(&crate::provisioning::tests::settings())
+            .unwrap()
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        github.origin = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let reader = ReadSession::new(&github, "fixture".into(), ReadScope::Target(42));
+        let counter = Arc::new(AtomicUsize::new(0));
+        let calls = counter.clone();
+        let app = Router::new().route("/repositories/42/commits/main", get(move |headers: HeaderMap| {
+            let n = calls.fetch_add(1, Ordering::SeqCst);
+            async move {
+                assert_eq!(headers["authorization"], "Bearer fixture");
+                if n == 4 {
+                    assert!(!headers.contains_key("if-none-match"));
+                } else {
+                    assert_eq!(headers["if-none-match"], "W/\"a\"");
+                }
+                match n {
+                    0 | 4 => StatusCode::NOT_MODIFIED.into_response(),
+                    1 => ([( "etag", "\"b\"" )], Json(json!({
+                        "sha":"b".repeat(40),"commit":{"tree":{"sha":"c".repeat(40)}},"parents":[]
+                    }))).into_response(),
+                    2 => StatusCode::FORBIDDEN.into_response(),
+                    _ => Json(json!({"sha":"bad","commit":{"tree":{"sha":"c".repeat(40)}},"parents":[]})).into_response(),
+                }
+            }
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let saved = |etag: &str, sha: &str| {
+            serde_json::to_vec(&json!([etag, {
+                "sha":sha,"commit":{"tree":{"sha":"b".repeat(40)}},"parents":[]
+            }]))
+            .unwrap()
+        };
+        let sha = "a".repeat(40);
+        for bad in ["*", "W/*", "\"a\",\"b\"", "no-quotes", "\"a\n\""] {
+            assert!(branch_validator(&saved(bad, &sha)).is_none());
+        }
+        assert!(branch_validator(&saved("\"a\"", "bad")).is_none());
+        let read = |cached: bool| {
+            let prior = cached.then(|| branch_validator(&saved("W/\"a\"", &sha)).unwrap());
+            reader.read_branch(
+                "repositories/42",
+                "main",
+                FailureCode::InitialTreeUnavailable,
+                prior,
+            )
+        };
+        assert_eq!(read(true).await.unwrap().0.sha, sha);
+        let changed = read(true).await.unwrap();
+        assert_eq!(changed.0.sha, "b".repeat(40));
+        assert_eq!(changed.1.as_deref(), Some("\"b\""));
+        assert!(read(true).await.is_err());
+        assert!(read(true).await.is_err());
+        assert!(read(false).await.is_err());
+        assert_eq!(counter.load(Ordering::SeqCst), 5);
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
     }
 
     #[tokio::test]

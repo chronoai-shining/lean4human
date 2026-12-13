@@ -89,6 +89,38 @@ pub(crate) fn non_prose_publication_field(
     )
 }
 
+/// Only explicit user requests may delegate read-only repository operations.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (authorized && person && supported && !service),
+))]
+pub(crate) fn delegated_caller(authorized: bool, person: bool, supported: bool, service: bool) -> bool {
+    authorized && person && supported && !service
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (scoped && get && public_resource && now < expires && !paused),
+))]
+pub(crate) fn delegate_read(scoped: bool, get: bool, public_resource: bool, now: u64, expires: u64, paused: bool) -> bool {
+    scoped && get && public_resource && now < expires && !paused
+}
+
+/// A secondary throttle or an unrelated upstream failure is never retried as the installation.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (!retry_after && (status == 401 || status == 404 ||
+        ((status == 403 || status == 429) && exhausted))),
+))]
+pub(crate) fn installation_fallback(status: u16, exhausted: bool, retry_after: bool) -> bool {
+    !retry_after && (status == 401 || status == 404 ||
+        ((status == 403 || status == 429) && exhausted))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (remaining_zero && now < reset && reset as int <= now as int + 7200),
+))]
+pub(crate) fn personal_pause(remaining_zero: bool, now: u64, reset: u64) -> bool {
+    remaining_zero && reset > now && reset - now <= 7200
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum IdentifierField {
     Decimal,
@@ -1381,6 +1413,17 @@ pub(crate) fn pinned_file(path: bool, regular: bool, base64: bool) -> bool {
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (same_key && before_expiration)))]
 pub(crate) fn reusable_pinned_file(same_key: bool, before_expiration: bool) -> bool {
     same_key && before_expiration
+}
+
+/// Only one explicit validator may stand for a cached, validated commit.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (single_tag && commit && tree)))]
+pub(crate) fn branch_validator_usable(single_tag: bool, commit: bool, tree: bool) -> bool {
+    single_tag && commit && tree
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (status == 304 && requested && same_grant)))]
+pub(crate) fn branch_revalidated(status: u16, requested: bool, same_grant: bool) -> bool {
+    status == 304 && requested && same_grant
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (scope && repository && from && to && live)))]
