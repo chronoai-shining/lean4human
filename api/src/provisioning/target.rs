@@ -558,7 +558,7 @@ pub(super) async fn read_review_workspace(
     .await
 }
 
-// verus-boundary 42393c0b7773e1da491a6f5e3b6edd7b75c7d913531e6441938f6aeccc253479 Reuses the initial Git tree and performs the original expected-head publication and recovery reads.
+// verus-boundary fb3fc1dedf35073e7a8ec0241de00e612b5908c9a67dcb44a5f51cf123082567 Reuses the initial Git tree and performs the original expected-head publication and recovery reads.
 pub(super) async fn initialize(
     session: &Session<'_>,
     repository: &Repository,
@@ -1138,7 +1138,7 @@ fn validate_registration(registry: &Value, expected: &Value) -> Result<(), Failu
     )
 }
 
-// verus-boundary 8a63ba54873d72bdd3575f1b1775323ed0deab341a7dce3f3cb93596e78cc7a2 Reads the initial registry and template answers through the authorized per-file cache and binds them to the target repository.
+// verus-boundary 5e0d236e31f1687e33f3a132be141e8c55de527d097d480496004c2e212bf58b Reads the initial registry and template answers through the authorized per-file cache and binds them to the target repository.
 async fn workspace_base(
     session: &ReadSession<'_>,
     repository: &Repository,
@@ -1148,7 +1148,7 @@ async fn workspace_base(
     workspace_inputs(session, repository, verified, &batch).await
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Reads the pinned template registry and answer files through a single request-local GitHub batch and rebinds them to the verified repository.
+// verus-boundary 23b2c55a740c9456681f259c2085d5d0a064d1624e8d431853b6aede35a9bc8a Reads the pinned template registry and answer files through a single request-local GitHub batch and rebinds them to the verified repository.
 async fn workspace_inputs(
     session: &ReadSession<'_>,
     repository: &Repository,
@@ -1508,7 +1508,7 @@ fn register_paths(contents: &[u8], generated: &[&str]) -> Result<Option<String>,
     Ok(Some(result))
 }
 
-// verus-boundary cd550530d3714e12b417830abb74eeb8693e16098a3f32ff743203c49687f1ed Builds the public target from the verified registry, owner admission, elaboration evidence and GitHub paths.
+// verus-boundary 18e459d093fbbc27cfd31985e439bc8f42c9971d25c359c516d668348495504e Builds the public target from the verified registry, owner admission, elaboration evidence and GitHub paths.
 pub(super) async fn read_ready(
     session: &ReadSession<'_>,
     repository: &Repository,
@@ -1689,7 +1689,7 @@ pub(in crate::provisioning) use source_review::{
     deliver_source_review, source_review_branch, ReviewDelivery,
 };
 
-// verus-boundary e51847843f46b02b7e1386dc233d8d061fdbb50029cbe7addabcfe7e1d58364a Checks PR and actor authority, then batches pinned files separately for the pull and admitted heads and applies owner_admission and supports_source.
+// verus-boundary 4d50d6546e207d3f9701ca36eab3c8e26dcd8f3589baf2bdfac02b15e1e2aab1 Checks PR and actor authority, then batches pinned files separately for the pull and admitted heads and applies owner_admission and supports_source.
 async fn read_owner_admission(
     session: &ReadSession<'_>,
     repo: &Repository,

@@ -23,16 +23,20 @@ struct Context {
     personal: OnceLock<Arc<Personal>>,
 }
 
-tokio::task_local! { static CONTEXT: Context; }
+// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Declares the Tokio task-local key for the current GitHub read context.
+fn context() -> &'static tokio::task::LocalKey<Context> {
+    tokio::task_local! { static CONTEXT: Context; }
+    &CONTEXT
+}
 
 // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Runs the Axum request in its own Tokio task-local context.
 pub(crate) async fn scope<T>(future: impl std::future::Future<Output = T>) -> T {
-    CONTEXT.scope(Context::default(), future).await
+    context().scope(Context::default(), future).await
 }
 
 // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Loads the verified principal's current grant and checks the deployment-scoped Redis pause.
 pub(crate) async fn authorize(app: &App, issuer: &str, subject: &str, business: &'static str) {
-    if CONTEXT
+    if context()
         .try_with(|ctx| ctx.business.set(business).is_ok())
         .ok()
         != Some(true)
@@ -54,7 +58,7 @@ pub(crate) async fn authorize(app: &App, issuer: &str, subject: &str, business: 
         grant,
         blocked: AtomicBool::new(false),
     });
-    let _ = CONTEXT.try_with(|ctx| ctx.personal.set(personal));
+    let _ = context().try_with(|ctx| ctx.personal.set(personal));
 }
 
 // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Encodes the Redis core quota key using a digest of the verified GitHub numeric ID.
@@ -68,7 +72,7 @@ fn key(cache: &SiteRedis, grant: &Grant) -> String {
 
 // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Reads the admitted action name for GitHub operation telemetry.
 pub(super) fn business() -> &'static str {
-    CONTEXT
+    context()
         .try_with(|ctx| ctx.business.get().copied())
         .ok()
         .flatten()
@@ -77,7 +81,7 @@ pub(super) fn business() -> &'static str {
 
 // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Retrieves the active grant from the current request without propagating it to spawned tasks.
 fn current() -> Option<Arc<Personal>> {
-    CONTEXT
+    context()
         .try_with(|ctx| ctx.personal.get().cloned())
         .ok()
         .flatten()

@@ -712,7 +712,7 @@ pub async fn publisher(
     Ok(publisher_with_role(a, h, method, action).await?.0)
 }
 
-// verus-boundary 12ed417f9107f85aeda8db8e0bf79f43dfb1e6e3155cd1f7ac15f681f27e99a6 Reads live organization membership or the service account grant and returns the admitted identity with its membership role.
+// verus-boundary 8372732cd5d7a67660892f1916504e2909bafbd79a2e1066b9b81fcc9c4ea0f8 Reads live organization membership or the service account grant and returns the admitted identity with its membership role.
 pub(crate) async fn publisher_with_role(
     a: &App,
     h: &HeaderMap,

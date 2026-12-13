@@ -69,7 +69,7 @@ struct SealedGrant {
 }
 
 impl OAuth {
-    // verus-boundary pending Derives a dedicated ChaCha20-Poly1305 key using HMAC-SHA256 with domain separation.
+    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Derives a dedicated ChaCha20-Poly1305 key using HMAC-SHA256 with domain separation.
     fn grant_key(&self) -> Option<aead::LessSafeKey> {
         let key = hmac::Key::new(hmac::HMAC_SHA256, self.secret.as_bytes());
         let material = hmac::sign(&key, b"lean4human:github:delegated-read:v1");
@@ -78,7 +78,7 @@ impl OAuth {
         ))
     }
 
-    // verus-boundary pending Authenticates the deployment, OAuth client, linked principal and provider expiration as one JSON tuple.
+    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Authenticates the deployment, OAuth client, linked principal and provider expiration as one JSON tuple.
     fn grant_aad(
         &self,
         issuer: &str,
@@ -99,7 +99,7 @@ impl OAuth {
         )
     }
 
-    // verus-boundary pending Seals the bearer with ring using a fresh random nonce as the namespaced MongoDB grant ID.
+    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Seals the bearer with ring using a fresh random nonce as the namespaced MongoDB grant ID.
     fn seal_grant(
         &self,
         issuer: &str,
@@ -125,7 +125,7 @@ impl OAuth {
         })
     }
 
-    // verus-boundary pending Opens the authenticated bearer for this exact binding and applies unexpired at the time of decryption.
+    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Opens the authenticated bearer for this exact binding and applies unexpired at the time of decryption.
     fn open_grant(
         &self,
         issuer: &str,
@@ -172,7 +172,7 @@ enum AuthorizationOperation {
 }
 
 impl Provider {
-    // verus-boundary pending Uses GitHub's app-authenticated token check after a revocation notification that may refer to an older grant.
+    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Uses GitHub's app-authenticated token check after a revocation notification that may refer to an older grant.
     async fn valid_token(&self, oauth: &OAuth, token: &str) -> Option<bool> {
         let http = &self.http;
         let origin = Url::parse("https://api.github.com/").ok()?;
@@ -182,14 +182,19 @@ impl Provider {
             None => (http, origin),
         };
         let mut url = origin;
-        url.path_segments_mut().ok()?.extend(["applications", &oauth.client, "token"]);
-        let response = http.post(url)
+        url.path_segments_mut()
+            .ok()?
+            .extend(["applications", &oauth.client, "token"]);
+        let response = http
+            .post(url)
             .basic_auth(&oauth.client, Some(&oauth.secret))
             .header(USER_AGENT, "lean4human")
             .header("accept", "application/vnd.github+json")
             .header("x-github-api-version", "2022-11-28")
             .json(&serde_json::json!({"access_token": token}))
-            .send().await.ok()?;
+            .send()
+            .await
+            .ok()?;
         github_binding::token_check(response.status().as_u16())
     }
 
@@ -421,7 +426,7 @@ impl GitHub {
             .await?)
     }
 
-    // verus-boundary pending Reads the current link and its unexpired ciphertext with MongoDB, authenticating the link in open_grant.
+    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Reads the current link and its unexpired ciphertext with MongoDB, authenticating the link in open_grant.
     pub(crate) async fn grant(&self, issuer: &str, subject: &str) -> Option<Grant> {
         let oauth = self.oauth.as_ref()?;
         let link = self
@@ -438,7 +443,12 @@ impl GitHub {
             .ok()??;
         let grant = oauth.open_grant(issuer, subject, link.github_id, sealed)?;
         if let Some(recheck) = link.recheck {
-            if !self.provider.as_ref()?.valid_token(oauth, &grant.token).await? {
+            if !self
+                .provider
+                .as_ref()?
+                .valid_token(oauth, &grant.token)
+                .await?
+            {
                 self.invalidate(&grant).await;
                 return None;
             }
@@ -454,7 +464,7 @@ impl GitHub {
         Some(grant)
     }
 
-    // verus-boundary pending Verifies the sender via revocation and suspends the linked GitHub grant in MongoDB before acknowledging the callback.
+    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Verifies the sender via revocation and suspends the linked GitHub grant in MongoDB before acknowledging the callback.
     pub(crate) async fn revoke(&self, app_signature: bool, body: &[u8]) -> Result<StatusCode> {
         #[derive(Deserialize)]
         struct Sender {
@@ -470,14 +480,17 @@ impl GitHub {
         if !github_binding::revocation(app_signature, event.action == "revoked", event.sender.id) {
             return Err(bad);
         }
-        self.identities().await?.update_one(
-            doc! {"githubId": event.sender.id.to_string(), "readGrant": {"$type": "string"}},
-            doc! {"$set": {"recheck": secret()}}
-        ).await?;
+        self.identities()
+            .await?
+            .update_one(
+                doc! {"githubId": event.sender.id.to_string(), "readGrant": {"$type": "string"}},
+                doc! {"$set": {"recheck": secret()}},
+            )
+            .await?;
         Ok(StatusCode::NO_CONTENT)
     }
 
-    // verus-boundary pending Deletes only the rejected ciphertext by its unique MongoDB ID, preserving later authorizations.
+    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Deletes only the rejected ciphertext by its unique MongoDB ID, preserving later authorizations.
     pub(crate) async fn invalidate(&self, grant: &Grant) {
         if self
             .db

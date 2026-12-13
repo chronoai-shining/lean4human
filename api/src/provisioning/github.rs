@@ -1723,7 +1723,7 @@ impl GitHub {
     }
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Decode one HTTP entity tag and its compact commit and check the validator using branch_validator_usable.
+// verus-boundary 3fa66d517611ba17cd90515579961f720d37f203ac019ea3fe101926338ecd16 Decode one HTTP entity tag and its compact commit and check the validator using branch_validator_usable.
 fn branch_validator(bytes: &[u8]) -> Option<(reqwest::header::HeaderValue, Commit)> {
     let (tag, prior): (String, Commit) = serde_json::from_slice(bytes).ok()?;
     let opaque = tag.strip_prefix("W/").unwrap_or(&tag).strip_prefix('"')?.strip_suffix('"')?;
@@ -1738,7 +1738,7 @@ fn branch_validator(bytes: &[u8]) -> Option<(reqwest::header::HeaderValue, Commi
 }
 
 impl<'a> ReadSession<'a> {
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Bind serialized metadata coordinates to the current deployment, installation, read scope and user grant.
+    // verus-boundary d11c7da939eef56395dcc7f2c69d85567718aecabe7982f084698e1fb8773048 Bind serialized metadata coordinates to the current deployment, installation, read scope and user grant.
     fn metadata(&self, coordinates: impl Serialize) -> Option<super::file_reads::RedisFile<'_>> {
         let redis = self.github.file_routes.as_ref()?.cache.as_ref()?;
         Some(super::file_reads::RedisFile::new(redis, &(
@@ -1750,7 +1750,7 @@ impl<'a> ReadSession<'a> {
         )))
     }
 
-    // verus-boundary fab7c2939d721cecbbd04b120e650722fa6664d35f4c3d97b3a807092000f38e Selects an unexpired scoped comparison cell and applies body_fits to FIFO retention.
+    // verus-boundary b2fd58c7f7ae49e9c68891da0c8e3803f49283232e5bca4e2250ea3964ab4ea0 Selects an unexpired scoped comparison cell and applies body_fits to FIFO retention.
     fn comparison_cell(&self, repository: u64, from: &str, to: &str) -> Arc<OnceCell<bool>> {
         let grant = delegate::fingerprint();
         let mut entries = self.github.comparisons.lock().unwrap();
@@ -1785,7 +1785,7 @@ impl<'a> ReadSession<'a> {
         result
     }
 
-    // verus-boundary e2171f721cb3dcee55dec32d189e2439c1edd9ebfc8106ced796f5a644b00f9b Authenticates the scoped repository read, checks fixed revisions and projects the verified compare response through ancestor_result.
+    // verus-boundary ba1a7c923c47db5581d22b4c2ba577514a2f87cadac91f6948ee4d8cb6ca710a Authenticates the scoped repository read, checks fixed revisions and projects the verified compare response through ancestor_result.
     pub(super) async fn ancestor(
         &self,
         repo: &Repository,
@@ -2007,7 +2007,7 @@ impl<'a> ReadSession<'a> {
         })
     }
 
-    // verus-boundary 0ffebe23e0a6070acc68cfbcb91f82eab64d9a716e342ad5ef16d15cd294f82d Sends the scoped branch lookup and decodes the provider's commit response.
+    // verus-boundary 55132c3c56fa9e661c249932072000aa85690a5f005c9a447367ebeef2f6abe4 Sends the scoped branch lookup and decodes the provider's commit response.
     async fn branch_commit(
         &self,
         repo_path: &str,
@@ -2039,7 +2039,7 @@ impl<'a> ReadSession<'a> {
         Ok(commit)
     }
 
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Send the scoped GitHub GET with one If-None-Match and require branch_revalidated before using the matching cached commit.
+    // verus-boundary bc8e7bdc7caa8cba6db9bfe02be5f44d92daafd490d932f8b3b688065b109e49 Send the scoped GitHub GET with one If-None-Match and require branch_revalidated before using the matching cached commit.
     async fn read_branch(
         &self,
         repo_path: &str,
@@ -2745,7 +2745,7 @@ fn github_api_path(path: &str) -> &str {
     }
 }
 
-// verus-boundary 2b1e9d364e098a9c7c086777059e7c6f73c02f53d78ac329143be149c2e1e830 Logs quota_rejection outcomes before external I/O and records the reqwest request and response outcomes.
+// verus-boundary 56abbc0bba125a539bed0c30cea833b026e60fb0fc8a856edea931194d618348 Logs quota_rejection outcomes before external I/O and records the reqwest request and response outcomes.
 async fn send_logged(
     request: RequestBuilder,
     code: FailureCode,

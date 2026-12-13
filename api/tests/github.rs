@@ -153,6 +153,7 @@ struct ProviderCalls {
     challenges: Mutex<HashMap<String, String>>,
     exchanged: std::sync::atomic::AtomicUsize,
     redirected: std::sync::atomic::AtomicUsize,
+    checks: std::sync::atomic::AtomicUsize,
 }
 
 async fn github_app() -> (App, MockServer, Arc<ProviderCalls>) {
@@ -181,6 +182,22 @@ async fn github_app() -> (App, MockServer, Arc<ProviderCalls>) {
                         return (StatusCode::TEMPORARY_REDIRECT, [("location", "/redirected")], token).into_response();
                     }
                     token.into_response()
+                }
+            }
+        }))
+        .route("/applications/github-app-client/token", post({
+            let calls = calls.clone();
+            move |headers: HeaderMap, axum::Json(body): axum::Json<Value>| {
+                let calls = calls.clone();
+                async move {
+                    assert!(headers["authorization"].to_str().unwrap().starts_with("Basic "));
+                    calls.checks.fetch_add(1, SeqCst);
+                    match body["access_token"].as_str().unwrap() {
+                        "fixture-revoked" => StatusCode::NOT_FOUND,
+                        "fixture-check-failed" => StatusCode::SERVICE_UNAVAILABLE,
+                        "fixture-rename" => StatusCode::OK,
+                        _ => panic!("unexpected token check"),
+                    }
                 }
             }
         }))
@@ -217,6 +234,11 @@ async fn github_app() -> (App, MockServer, Arc<ProviderCalls>) {
     let mut env = settings();
     env.extend([
         ("GITHUB_APP_CLIENT_ID".into(), "github-app-client".into()),
+        ("GITHUB_WEBHOOK_SECRET".into(), "app-key".into()),
+        (
+            "GITHUB_REPOSITORY_WEBHOOK_SECRET".into(),
+            "repository-key".into(),
+        ),
         (
             "GITHUB_APP_CLIENT_SECRET".into(),
             "github-app-test-secret".into(),
@@ -279,6 +301,7 @@ fn github_delegation_requires_consent_and_expires_within_eight_hours() {
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn github_read_grants_are_private_bound_rotatable_and_revocable() {
+    use std::sync::atomic::Ordering::SeqCst;
     let (app, _provider, calls) = github_app().await;
     let signed_in = browser(&app, "one", None);
     let issuer = "https://issuer.test";
@@ -324,10 +347,38 @@ async fn github_read_grants_are_private_bound_rotatable_and_revocable() {
     let replacement = authorize("rename").await;
     assert_ne!(first.fingerprint, replacement.fingerprint);
     app.github.invalidate(&first).await;
+    let notify = |key: &'static str, status| {
+        let app = &app;
+        async move {
+            use ring::hmac;
+            use std::fmt::Write;
+            let body = json!({"action":"revoked", "sender":{"id":9007199254740993_u64}});
+            let key = hmac::Key::new(hmac::HMAC_SHA256, key.as_bytes());
+            let signature = hmac::sign(&key, body.to_string().as_bytes());
+            let mut value = String::from("sha256=");
+            for byte in signature.as_ref() {
+                write!(value, "{byte:02x}").unwrap();
+            }
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                "x-github-event",
+                "github_app_authorization".parse().unwrap(),
+            );
+            headers.insert("x-hub-signature-256", value.parse().unwrap());
+            expect(app, M::POST, "/api/github/webhook", &headers, body, status).await;
+        }
+    };
+    notify("repository-key", 400).await;
+    assert!(app.github.grant(issuer, "one").await.is_some());
+    assert_eq!(calls.checks.load(SeqCst), 0);
+    notify("app-key", 204).await;
+    notify("app-key", 204).await;
     assert_eq!(
         app.github.grant(issuer, "one").await.unwrap().token,
         "fixture-rename"
     );
+    assert!(app.github.grant(issuer, "one").await.is_some());
+    assert_eq!(calls.checks.load(SeqCst), 1);
     grants
         .update_one(
             doc! {"_id": &replacement.fingerprint},
@@ -342,6 +393,22 @@ async fn github_read_grants_are_private_bound_rotatable_and_revocable() {
     assert!(
         !expect(&app, M::GET, IDENTITY, &signed_in, Value::Null, 200).await["identity"].is_null()
     );
+    let interrupted = authorize("check-failed").await;
+    notify("app-key", 204).await;
+    assert!(app.github.grant(issuer, "one").await.is_none());
+    assert!(grants
+        .find_one(doc! {"_id": &interrupted.fingerprint})
+        .await
+        .unwrap()
+        .is_some());
+    let revoked = authorize("revoked").await;
+    notify("app-key", 204).await;
+    assert!(app.github.grant(issuer, "one").await.is_none());
+    assert!(grants
+        .find_one(doc! {"_id": &revoked.fingerprint})
+        .await
+        .unwrap()
+        .is_none());
     authorize("final").await;
     expect(&app, M::DELETE, IDENTITY, &signed_in, Value::Null, 204).await;
     assert!(app.github.grant(issuer, "one").await.is_none());
