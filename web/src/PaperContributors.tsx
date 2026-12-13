@@ -102,7 +102,7 @@ export function PaperRankings({ locale, copy }: { locale: Locale; copy: Copy }) 
             .replace('{to}', number.format(offset + state.data.entries.length))
             .replace('{total}', number.format(state.data.totalContributors))}</p>
           <table aria-label={copy.paperRankings + ' · ' + metric}>
-            <thead><tr><th scope="col">{copy.rank}</th><th scope="col">{copy.paperAliasWork}</th><th scope="col">{metric}</th></tr></thead>
+            <thead><tr><th scope="col">{copy.rank}</th><th scope="col">{copy.paperAliasWork}</th><th scope="col" aria-label={metric}>{copy.ledgerTotal}</th></tr></thead>
             <tbody>{state.data.entries.map(row => <tr key={row.contributor}>
               <td>{number.format(row.rank)}</td>
               <th scope="row">
