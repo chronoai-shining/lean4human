@@ -10,6 +10,115 @@ use std::{
 
 pub(super) static HANDLED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn hints_ignore_uncollected_expiries_without_touching_the_ticket_or_charge() {
+    use crate::papers::assignment_io::review_hints;
+    let (env, db) = crate::auth::tests::mongo_fixture().await;
+    let app = Application::new(crate::auth::tests::defaults(), &env)
+        .await
+        .unwrap();
+    let rounds = app.store.db.collection::<Document>("papers");
+    let id = ObjectId::new();
+    let expired = DateTime::now();
+    let row = doc! {"_id":id,"status":"pending","approvalThreshold":1,"owner":"writer",
+    "reviewAuthors":["coauthor"],"votes":[{"account":"voter"}],
+    "tickets":[
+        {"account":"returning","id":"r","claimed":true,"expiresAt":expired,"timeoutPenalty":1},
+        {"account":"other","id":"o","claimed":true,"expiresAt":expired,"timeoutPenalty":1}
+    ]};
+    rounds.insert_one(row.clone()).await.unwrap();
+    for reviewer in ["new", "returning"] {
+        assert_eq!(
+            review_hints(&app, reviewer).await.unwrap(),
+            vec![(id.to_hex(), "pending".to_owned())]
+        );
+    }
+    for reviewer in ["writer", "coauthor", "voter"] {
+        assert!(review_hints(&app, reviewer).await.unwrap().is_empty());
+    }
+    assert_eq!(
+        rounds.find_one(doc! {"_id":id}).await.unwrap().unwrap(),
+        row
+    );
+    let future = DateTime::from_millis(expired.timestamp_millis() + 60_000);
+    rounds
+        .update_one(
+            doc! {"_id":id},
+            doc! {"$set":{"tickets.0.expiresAt":future}},
+        )
+        .await
+        .unwrap();
+    assert!(review_hints(&app, "returning").await.unwrap().is_empty());
+    assert_eq!(review_hints(&app, "new").await.unwrap().len(), 1);
+    rounds
+        .update_one(
+            doc! {"_id":id},
+            doc! {"$set":{"tickets.1.expiresAt":future}},
+        )
+        .await
+        .unwrap();
+    assert!(review_hints(&app, "new").await.unwrap().is_empty());
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn accepted_review_is_preferred_after_existing_tickets_and_can_fall_back() {
+    use crate::live::ledger;
+    let (env, db) = crate::auth::tests::mongo_fixture().await;
+    let app = Application::new(crate::auth::tests::defaults(), &env)
+        .await
+        .unwrap();
+    let rounds = app.store.db.collection::<Document>("papers");
+    let target = ObjectId::new();
+    let alternate = ObjectId::new();
+    for (id, owner) in [(target, "writer1"), (alternate, "writer2")] {
+        rounds.insert_one(doc!{"_id":id,"title":"Test round","owner":owner,
+            "pointCount":0,"points":[],"sourceUrl":"https://example.org/paper","sourceSha256":"a".repeat(64),
+            "status":"pending","decisionSlot":"test","approvalThreshold":1,"reviewAuthors":[owner]}).await.unwrap();
+    }
+    for account in ["first", "second", "overflow", "writer1"] {
+        let choices = [ledger::Candidate {
+            task: "review".into(),
+            id: target.to_hex(),
+            event_id: format!("review:{}:pending", target.to_hex()),
+        }];
+        let event = ledger::offer(&app, account, &choices)
+            .await
+            .unwrap()
+            .unwrap();
+        for action in ["received", "accept"] {
+            ledger::apply(&app, account, action, &event.delivery_id, action)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    }
+    for account in ["first", "second"] {
+        let result = claim(&app, account).await.unwrap();
+        assert_eq!(result["paper"]["id"], target.to_hex());
+        assert_eq!(claim(&app, account).await.unwrap(), result);
+    }
+    let fallback = claim(&app, "overflow").await.unwrap();
+    assert_eq!(fallback["paper"]["id"], alternate.to_hex());
+    // Releasing a preferred seat must not displace an existing formal ticket.
+    rounds
+        .update_one(
+            doc! {"_id":target},
+            doc! {"$set":{"tickets":[]}, "$inc":{"reviewRevision":1_i64}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(claim(&app, "overflow").await.unwrap(), fallback);
+    assert_eq!(
+        claim(&app, "writer1").await.unwrap()["paper"]["id"],
+        alternate.to_hex()
+    );
+    app.paper_dispatch.shutdown(&app).await.unwrap();
+    db.drop().await.unwrap();
+}
+
 /// Kameo owns one swarm per OS process. Use a child copy of this Rust test
 /// executable for each API instance, with a separate test database for each run.
 fn peer_process(database: String) {
