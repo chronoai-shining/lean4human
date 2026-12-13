@@ -305,6 +305,7 @@ pub struct Status {
 )]
 enum Checkpoint {
     Preparing,
+    PreparingReplacement,
     CreatingRepository {
         intent: Intent,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1665,7 +1666,7 @@ impl From<FailureCode> for AttemptError {
 }
 
 impl Attempt<'_> {
-    // verus-boundary 627f054e968f0fc7c4290b24b19f320cb1d73253523dcb1429a8690a4e5b42ba Executes the persisted checkpoint through GitHub, verifies initial_commit and records progress in MongoDB.
+    // verus-boundary 8231f1dc1b5a95119e1ddc39dce398d9deeb7e56d900e3a739dbc16ff0539ef8 Executes the persisted checkpoint through GitHub, verifies initial_commit and records progress in MongoDB.
     async fn run(
         &mut self,
         saved_repository: Option<VerifiedRepository>,
@@ -1692,11 +1693,17 @@ impl Attempt<'_> {
             .ok_or(FailureCode::WorkflowHookNotConfigured)?;
         let session = github.installation().await?;
         let (intent, repository, expected_id) = match self.status.checkpoint.clone() {
-            Checkpoint::Preparing => {
-                if session.reader.repository(&self.name).await?.is_some() {
-                    return Err(FailureCode::RepositoryConflict.into());
-                }
-                let template = session.reader.template_pin().await?;
+            preparing @ (Checkpoint::Preparing | Checkpoint::PreparingReplacement) => {
+                let template = if matches!(preparing, Checkpoint::PreparingReplacement) {
+                    // A GET by the former name can redirect to the archive. Generate
+                    // is create-only and still rejects a newly occupied name.
+                    session.reader.replacement_template().await?
+                } else {
+                    if session.reader.repository(&self.name).await?.is_some() {
+                        return Err(FailureCode::RepositoryConflict.into());
+                    }
+                    session.reader.template_pin().await?
+                };
                 let mut random = [0_u8; 16];
                 SystemRandom::new()
                     .fill(&mut random)
@@ -1723,11 +1730,7 @@ impl Attempt<'_> {
                     Ok(repository) => repository,
                     Err(error) if error.definitely_rejected() => {
                         return self
-                            .persist(
-                                self.transition(Checkpoint::Preparing, Some(error))?,
-                                None,
-                                None,
-                            )
+                            .persist(self.transition(preparing, Some(error))?, None, None)
                             .await
                             .map_err(Into::into);
                     }

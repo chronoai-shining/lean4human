@@ -14,6 +14,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
 pub(crate) mod paper_review;
+mod replacement;
 
 #[path = "source_correction.rs"]
 mod source_correction;
@@ -30,7 +31,7 @@ const REVISION_CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "problem_revi
 const NOT_PUBLISHED: ApiError = ApiError(StatusCode::CONFLICT, "problem_not_published");
 pub(crate) const MAX_SUBJECT_BYTES: usize = 192;
 
-// verus-boundary 4eb6a3e3a1f3aa49946102bd39f2e3ac7c609ee4ee6011ea902b37dcca856125 Registers the Axum publication, review and metadata endpoints and their body-size limit.
+// verus-boundary be5e1dc70b3431f4bb5ccaa4d24f8a0902556f570735d573d0d2931f0156cf9c Registers the Axum publication, review and metadata endpoints and their body-size limit.
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/problems/publications", post(publish_content))
@@ -41,6 +42,10 @@ pub fn routes() -> Router<App> {
         )
         .route("/api/v1/admin/problems/{id}/publish", post(publish))
         .route("/api/v1/admin/problems/{id}/recover", post(recover))
+        .route(
+            "/api/v1/admin/problems/{id}/replace-repository",
+            post(replacement::submit),
+        )
         .route(
             "/api/v1/admin/problems/{id}/source-correction",
             post(source_correction::submit),
@@ -1585,7 +1590,7 @@ fn include_paper_origin(value: &mut Value, row: &Document) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary f2d4f61e693d70a2ba5d06e7334f1e00781b7a08fe109c57274840ecf4d818fd Renders localized MongoDB fields, canonical tags, preview names and revision-bound repository links.
+// verus-boundary 18050e48f3e93a0d6352e535b36380df65145755a40eeb56112b41cce740cf51 Renders localized MongoDB fields, canonical tags, preview names and revision-bound repository links.
 fn localized_view(row: Document, locale: &str) -> Result<Json<Value>> {
     let mut value = summary(&row)?;
     include_paper_origin(&mut value, &row)?;
@@ -1647,6 +1652,12 @@ fn localized_view(row: Document, locale: &str) -> Result<Json<Value>> {
     value["content"] = content;
     value["publishedRevision"] = json!(row.get_i64("publishedRevision").ok());
     value["publishedBy"] = json!(row.get_str("publishedBy").ok());
+    if let Ok(old) = row.get_document("retiredRepository") {
+        value["retiredRepository"] = json!({
+            "id": old.get_str("id").map_err(|_| BAD_DATA)?,
+            "url": old.get_str("url").map_err(|_| BAD_DATA)?,
+        });
+    }
     value["provisioning"] = row
         .get_document("provisioning")
         .ok()
