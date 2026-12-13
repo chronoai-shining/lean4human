@@ -21,7 +21,7 @@ struct Command {
     delivery_id: Option<String>,
 }
 
-// verus-boundary 23154797c16fbaf0699bf8343cf81be2344dc298fac86684bd782ef6c8e4be2a Decode the bounded v1 JSON command, UUID and request fields.
+// verus-boundary ed6a1845c24f057a44f62123004e4273c8dbd46b2f332234f7dbb2c78609b6fd Decode the bounded v1 JSON command, UUID and request fields.
 fn parse(text: &str) -> Result<Command, &'static str> {
     let cmd: Command = serde_json::from_str(text).map_err(|_| "invalid_request")?;
     if cmd.request_id.is_empty()
@@ -62,10 +62,7 @@ fn parse(text: &str) -> Result<Command, &'static str> {
             ("status" | "next", None) => (),
             ("accept" | "skip" | "complete" | "received", Some(id))
                 if Uuid::parse_str(id)
-                    .is_ok_and(|u| u.get_version_num() == 4 && u.to_string() == id) =>
-            {
-                ()
-            }
+                    .is_ok_and(|u| u.get_version_num() == 4 && u.to_string() == id) => {}
             _ => return Err("invalid_request"),
         }
     }
@@ -257,9 +254,9 @@ impl Session<'_> {
         active.then_some(())
     }
 
-    // verus-boundary 2bbc777fa872e43c51608eedf6770455889cb915e9519a1635a46357d365508a Send a pending MongoDB delivery or an idle indication on the authenticated socket.
+    // verus-boundary 2d416449ddd10c0f7b9a34890db3e03d89f434afb6d64b988b4cbcaf0cd9245f Send a pending MongoDB delivery or an idle indication on the authenticated socket.
     async fn push(&mut self, socket: &mut WebSocket, force: bool) -> Option<()> {
-        if self.tasks.is_empty() || self.snapshot.is_none() {
+        if self.tasks.is_empty() || (self.snapshot.is_none() && self.pending.is_none()) {
             return Some(());
         }
         if self.pending.is_none() {
@@ -291,7 +288,7 @@ impl Session<'_> {
     }
 }
 
-// verus-boundary 022372545f3841bcfe389372c56b26fc657d38e9c1fea6460e7586c2749d5246 Drive WebSocket heartbeat, watch changes and ledger operations in the Tokio connection loop.
+// verus-boundary 4ac753c4c0cbae68edabf2cc6a9479b93f86a65fd9246e94f78e0fdf96fc3afc Drive WebSocket heartbeat, watch changes and ledger operations in the Tokio connection loop.
 pub(super) async fn serve(
     mut socket: WebSocket,
     mut updates: watch::Receiver<Publication>,
@@ -316,7 +313,8 @@ pub(super) async fn serve(
         tokio::select! {
             update=updates.changed()=>{
                 update.ok()?;
-                let frame=updates.borrow_and_update().snapshot.clone()?;
+                // The first reader may subscribe before the shared producer has published.
+                let Some(frame)=updates.borrow_and_update().snapshot.clone() else { continue; };
                 s.snapshot=serde_json::from_str(frame.as_str()).ok();
                 if s.pending.is_none() {s.push(&mut socket,false).await?;}
             }
