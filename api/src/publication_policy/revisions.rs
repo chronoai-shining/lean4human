@@ -18,6 +18,55 @@ pub(crate) enum Phase {
     Other,
 }
 
+/// Only the post-election public phases can supply a named inventory.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (attributed && (phase is Verified || phase is Materializing || phase is Completed || phase is Blocked)),
+))]
+pub(crate) fn contributor_round(phase: Phase, attributed: bool) -> bool {
+    attributed
+        && matches!(
+            phase,
+            Phase::Verified | Phase::Materializing | Phase::Completed | Phase::Blocked
+        )
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (public_parent && linked && first_use),
+))]
+pub(crate) fn contributor_correction(public_parent: bool, linked: bool, first_use: bool) -> bool {
+    public_parent && linked && first_use
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(rank => ensures
+    rank == if tied { previous } else { position },
+))]
+pub(crate) fn contributor_rank(position: usize, previous: usize, tied: bool) -> usize {
+    if tied {
+        previous
+    } else {
+        position
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(score => ensures
+    score == if edges { relations } else if corrections { adopted } else { accepted },
+))]
+pub(crate) fn contributor_score(
+    edges: bool,
+    corrections: bool,
+    accepted: u64,
+    relations: u64,
+    adopted: u64,
+) -> u64 {
+    if edges {
+        relations
+    } else if corrections {
+        adopted
+    } else {
+        accepted
+    }
+}
+
 /// Public list filters accept these phases. MongoDB also checks a decision slot for changes requested.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (phase is Pending || phase is Adjudicating || phase is ChangesRequested ||

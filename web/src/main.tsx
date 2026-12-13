@@ -9,6 +9,7 @@ import '@fontsource-variable/inter-tight/wght.css'
 import { ProblemsPage } from './ProblemsPage'
 import { catalogHref, problemRoute } from './problems'
 import { LeaderboardPage } from './LeaderboardPage'
+import { PaperContributorPage } from './PaperContributors'
 import { ContributorPage } from './ContributorPage'
 import { HomePage } from './HomePage'
 import { StoryPage } from './StoryPage'
@@ -53,9 +54,11 @@ function Application() {
   const { account, serviceChat, subject } = shell
   const title = shell.title ?? (page === 'story' ? messages(locale, 'story').title
     : page === 'contributor' ? messages(locale, 'leaderboard').contributorTitle
+    : page === 'paper-contributor' ? messages(locale, 'leaderboard').paperProfile
     : page === 'account/agent-activity' ? messages(locale, 'account').activityTitle : t[page])
   // Each contributor profile is its own destination for heading focus.
-  const destination = page === 'contributor' ? page + ':' + (contributorId ?? '') : page
+  const profile = page === 'contributor' || page === 'paper-contributor'
+  const destination = profile ? page + ':' + (contributorId ?? '') : page
   const previousDestination = useRef(destination)
 
   useEffect(() => {
@@ -82,11 +85,11 @@ function Application() {
   }, [title, base?.name])
 
   useEffect(() => {
-    if (previousDestination.current !== destination && (page === 'leaderboard' || page === 'story' || page === 'contributor') && !location.hash) {
+    if (previousDestination.current !== destination && (page === 'leaderboard' || page === 'story' || profile) && !location.hash) {
       document.getElementById(page + '-heading')?.focus({ preventScroll: true })
     }
     previousDestination.current = destination
-  }, [page, destination])
+  }, [page, destination, profile])
 
   useEffect(() => {
     const request = new AbortController()
@@ -160,6 +163,7 @@ function Application() {
       : page === 'account/agent-activity' ? <Suspense fallback={<main className="shell" aria-busy="true"><h1>{title}</h1></main>}>
         <AgentActivityPage locale={locale} account={account} /></Suspense>
       : page === 'leaderboard' ? <LeaderboardPage locale={locale} subject={account.confirmedSubject} />
+      : page === 'paper-contributor' ? <PaperContributorPage key={contributorId} locale={locale} alias={contributorId ?? ''} />
       : page === 'contributor' ? <ContributorPage key={JSON.stringify([contributorId, locale])} locale={locale} contributorId={contributorId} />
       : page === 'story' ? <StoryPage locale={locale} />
       : shell.content}

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
-import { contributorHref, formatEventTime, languageLocation, isPortalPath, pageHref, parseContributorId, portalPages, resolveRoute, transparencyHref, validGitHubId } from './locale.ts'
+import { contributorHref, formatEventTime, languageLocation, isPortalPath, pageHref, paperContributorHref, parseContributorId, portalPages, resolveRoute, transparencyHref, validGitHubId } from './locale.ts'
 import { addTagFilter, allProblems, browseProblems, removeTagFilter, selectedTag, catalogCollections, catalogHref, contributionEvidence, contributionHeading, contributionHref, contributionPrompt, inscriptionDate, maxTagKeyBytes, originByline, problemFormula, problemHref, problemRoute, readProblem, readTags, shortSha, tagName, tagOptions, validInscription, validLiterature } from './problems.ts'
 import enProblems from './messages/en/problems.json' with { type: 'json' }
 import zhProblems from './messages/zh/problems.json' with { type: 'json' }
@@ -194,6 +194,17 @@ test('contributor routes preserve the original segment and leave the assistant p
   assert.deepEqual(portalPages, [
     'home', 'problems', 'papers', 'leaderboard', 'story', 'account', 'account/agent-activity', 'admin', 'permission-guide',
   ])
+})
+
+test('paper contributor profiles preserve their alias across locales and stay separate from proof profiles', () => {
+  const alias = '_-' + 'd'.repeat(41)
+  const url = new URL(paperContributorHref('zh', alias), 'https://app.test')
+  assert.equal(isPortalPath(url.pathname), true)
+  assert.deepEqual(resolveRoute(url, null), {
+    page: 'paper-contributor', locale: 'zh', suffix: '/paper-contributors/' + alias, contributorId: alias,
+  })
+  assert.equal(languageLocation(url, 'en'), '/en/paper-contributors/' + alias)
+  assert.equal(isPortalPath(url.pathname + '/extra'), false)
 })
 
 test('GitHub contributor IDs are canonical positive u64 strings', () => {
