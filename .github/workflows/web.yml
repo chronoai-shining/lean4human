@@ -41,14 +41,18 @@ jobs:
         run: |
           docker run -d --name web -p 127.0.0.1:8080:8080 -e PORT=8080 "$IMAGE"
           curl --fail --silent --show-error --retry 4 --retry-all-errors http://127.0.0.1:8080/healthz
-          curl --fail --silent http://127.0.0.1:8080/ | grep -Fq 'id="root"'
           account_url='/zh/account?lang=zh'
+          for page in / /index.html "$account_url"; do
+            cache=$(curl --fail --silent --show-error --header 'Host: lean4human.org' \
+              --output "$RUNNER_TEMP/page.html" --write-out '%header{cache-control}' "http://127.0.0.1:8080$page")
+            grep -Fq 'id="root"' "$RUNNER_TEMP/page.html"
+            test "$cache" = "no-cache"
+          done
           for alias in www.lean4human.org lean4human-lean4human.apps.nyxid.ai; do
             destination=$(curl --silent --show-error --output /dev/null --write-out '%{http_code} %{redirect_url}' \
               --header "Host: $alias" "http://127.0.0.1:8080$account_url")
             test "$destination" = "302 https://lean4human.org$account_url"
           done
-          curl --fail --silent --header 'Host: lean4human.org' "http://127.0.0.1:8080$account_url" | grep -Fq 'id="root"'
       - if: failure() && steps.container.outcome == 'failure'
         run: docker logs web
       - id: archive
