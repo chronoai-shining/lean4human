@@ -145,8 +145,8 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
           </>}
           {prompt && <details className="cli-prompt">
             <summary>{copy.cliTitle}</summary>
-            <SkillInvocation locale={locale} prompt={prompt} label={copy.cliTitle}
-              skillLink={{ href: 'https://github.com/the-omega-institute/lean4human/blob/dev/.agents/skills/chrono-app-participate/SKILL.md', label: copy.cliSkill }} />
+            <SkillInvocation locale={locale} prompt={{ skill: 'chrono-app-participate', goal: prompt }}
+              label={copy.cliTitle} skillLabel={copy.cliSkill} />
           </details>}
         </div>
       </section>}

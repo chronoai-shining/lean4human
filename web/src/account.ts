@@ -12,7 +12,7 @@ export function cliServicePrompt(copy: Record<string, string>, origin: string, s
   if (service?.catalogSlug) goal = copy.cliCatalog
   else if (service) goal = personalPapers ? copy.cliPapers : copy.cliShared
   const values: Record<string, string> = { origin, id: service?.id ?? '', slug: service?.catalogSlug ?? '' }
-  return '$chrono-app-participate ' + goal.replace(/\{(origin|id|slug)\}/g, (_, key: string) => values[key])
+  return goal.replace(/\{(origin|id|slug)\}/g, (_, key: string) => values[key])
 }
 
 export type BrowserSession = {

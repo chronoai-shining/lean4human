@@ -1,5 +1,5 @@
 import { watchPublicSnapshot, type OpenSocket, type SnapshotState } from './liveSnapshots.ts'
-import { buildAgentParticipationPrompt } from './agentPrompt.ts'
+import type { ResearchTask } from './agentPrompt.ts'
 import { formulaMatches, claimHeading, showClaimEvidence } from './browserPolicy.ts'
 import { pageHref, type Locale } from './locale.ts'
 
@@ -482,7 +482,7 @@ export function contributionHref(locale: Locale, identifier: string) {
   return problemHref(locale, identifier) + contributionSuffix
 }
 
-export function contributionPrompt(problem: ProblemDetail, copy: Record<string, string>) {
+export function contributionPrompt(problem: ProblemDetail, copy: Record<string, string>): ResearchTask {
   const { problemId, repository, target } = problem
   const values: Record<string, string> = {
     problemId, repository: repository.url, targetId: target.id, baselineSha: target.baselineSha,
@@ -490,9 +490,12 @@ export function contributionPrompt(problem: ProblemDetail, copy: Record<string, 
   }
   const fields = copy.promptFields.replace(/\{(\w+)\}/g, (placeholder, key: string) => values[key] ?? placeholder)
   const accepted = problem.acceptedSolution
-  const invocation = buildAgentParticipationPrompt(accepted ? 'update' : 'auto')
   const update = accepted && copy.updatePrompt.replace('{author}', '@' + accepted.login).replace('{mergeUrl}', accepted.mergeUrl)
-  return [invocation, fields, update].filter(Boolean).join('\n\n')
+  return {
+    skill: 'lean4human-prove', goal: accepted ? 'update' : 'target',
+    argument: accepted ? 'mode=update' : 'mode=auto',
+    details: [fields, update].filter(Boolean).join('\n\n'),
+  }
 }
 
 export class CatalogError extends Error {

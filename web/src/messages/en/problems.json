@@ -83,7 +83,7 @@
   "commit": "Verified commit",
   "backToProblem": "Back to problem",
   "agentHeading": "Use a coding agent",
-  "agentDescription": "Copy this skill call into your coding agent to work on this target.",
+  "agentDescription": "Copy this goal into your coding agent to work on this target.",
   "promptFields": "Problem: {problemId}\nRepository: {repository}\nTarget ID: {targetId}\nBaseline commit: {baselineSha}\nPinned target: {sourceUrl}\nTarget file: {sourcePath}\nSolution file: {proofPath}",
   "localHeading": "Work locally and open a PR",
   "cloneStep": "Fork the GitHub repository. Replace YOUR_FORK_URL with your fork’s clone URL, then run these commands to start a branch from the upstream default branch.",

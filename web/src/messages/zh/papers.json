@@ -310,7 +310,7 @@
   "paper_point_unresolved": "有条目尚待确定处理方式。",
   "submitPrompt": "发论文",
   "reviewPrompt": "验证论文",
-  "submitHint": "先查找相同来源和现有清单。核对授权后，将论文链接和调用一同交给 Agent。投稿回执保存在我的论文。",
+  "submitHint": "先查找相同来源和现有清单。核对授权后，将论文链接和下方目标一同交给 Agent。投稿回执保存在我的论文。",
   "reviewHint": "由 Agent 随机领取符合独立核验要求的任务。新单通常限时两小时，重复领取沿用原截止。新单超时未交扣 1 分，提前释放免扣。",
   "comments": "公开纠错",
   "versions": "这份清单的版本",
