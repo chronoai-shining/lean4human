@@ -29,7 +29,7 @@ fn provider(error: Failure) -> ApiError {
     }
 }
 
-// verus-boundary 95fb4b4d375d73e1e02c361a468c3a6eff18c487bb3751e74988f428e6678f4e Checks durable MongoDB proof citations, verification attempts and pending pull work by repository ID.
+// verus-boundary 75d9b6bdd2335201023a1b793c546951ce604854c17aa5f5eab620e108dfa68f Checks durable MongoDB proof citations, verification attempts and pending pull work by repository ID.
 async fn submissions(a: &App, repository: &str, blocked: bool) -> Result<bool> {
     let records = a.store.proof_records().await?.clone_with_type::<Document>();
     // store_attempt also persists unrelated successful workflow notifications.
@@ -75,7 +75,7 @@ async fn submissions(a: &App, repository: &str, blocked: bool) -> Result<bool> {
             .is_some())
 }
 
-// verus-boundary 5ba59f1d026453b6f3201757d59c0911b5472a459554cec7413fa8fadc7e31ba Applies may_archive to the authorized request, reserves the MongoDB revision and coordinates GitHub archive and restoration.
+// verus-boundary 02165a68172e4c3be2c6e6b4a2c014de1ec98a2622c0bd9f7622e9a23f2c9fa8 Applies may_archive to the authorized request, reserves the MongoDB revision and coordinates GitHub archive and restoration.
 pub(super) async fn submit(
     State(a): State<App>,
     headers: HeaderMap,

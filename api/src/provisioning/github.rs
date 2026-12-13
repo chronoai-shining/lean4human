@@ -514,7 +514,7 @@ pub(crate) struct TemplateFailure {
 }
 
 impl super::ProblemProvisioner {
-    // verus-boundary 2d60fe0985056d04be6208c389dcfb503e7895db0c3737b2b60542b314652714 Checks the saved installation and GitHub repository against own_repository, including the original name and numeric ID.
+    // verus-boundary 3521948c95929b9dbec9585f6a82114696e6cd5c0d2b16f148eea57f8b60c32d Checks the saved installation and GitHub repository against own_repository, including the original name and numeric ID.
     pub(crate) async fn archive_access(
         &self,
         row: &mongodb::bson::Document,
@@ -592,7 +592,7 @@ impl super::ProblemProvisioner {
 }
 
 impl Archive<'_> {
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Reads the latest GitHub attempt and all PR pages, and binds repository, workflow and head identities for template_blocked.
+    // verus-boundary 9270481e54c434c011e23e2644576f52dc27efea088083500ecc49736f9be845 Reads the latest GitHub attempt and all PR pages, and binds repository, workflow and head identities for template_blocked.
     pub(crate) async fn can_retire(
         &self,
         failure: Option<&TemplateFailure>,
