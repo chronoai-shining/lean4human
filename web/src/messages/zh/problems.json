@@ -83,7 +83,7 @@
   "commit": "已验证的提交",
   "backToProblem": "返回题目",
   "agentHeading": "使用编程 Agent",
-  "agentDescription": "将以下技能调用复制给编程 Agent，处理当前题目。",
+  "agentDescription": "将下方目标复制给编程 Agent，处理当前题目。",
   "promptFields": "题号：{problemId}\n仓库：{repository}\n目标标识：{targetId}\n基线提交：{baselineSha}\n固定目标：{sourceUrl}\n目标文件：{sourcePath}\n解答文件：{proofPath}",
   "localHeading": "在本地完成并提交 PR",
   "cloneStep": "在 GitHub 上 fork 题仓。将 YOUR_FORK_URL 替换为你的 fork 克隆地址，再运行下面的命令，从上游默认分支创建工作分支。",

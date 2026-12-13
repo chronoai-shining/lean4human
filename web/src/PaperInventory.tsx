@@ -1,4 +1,4 @@
-import { paperCommentPrompt } from './agentPrompt'
+import { paperCommentPrompt, type ResearchTask } from './agentPrompt'
 import { SkillInvocation } from './SkillInvocation'
 import { useLayoutEffect } from 'react'
 import { ChevronDown } from 'lucide-react'
@@ -11,7 +11,7 @@ import './paperInventory.css'
 
 type Copy = Record<string, string>
 
-export function PaperSubmission({ label, prompt, locale, copy }: { label: string; prompt: string; locale: Locale; copy: Copy }) {
+export function PaperSubmission({ label, prompt, locale, copy }: { label: string; prompt: ResearchTask; locale: Locale; copy: Copy }) {
   return <>
     <p>{copy.submissionConsent}{' '}<a href={contributionTermsHref(locale)}>{copy.contributionTerms}</a></p>
     <SkillInvocation locale={locale} label={label} prompt={prompt} />

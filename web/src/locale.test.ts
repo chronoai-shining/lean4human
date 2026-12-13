@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { buildGoalPrompt } from './agentPrompt.ts'
 import { readdirSync, readFileSync } from 'node:fs'
 import { contributorHref, formatEventTime, languageLocation, isPortalPath, pageHref, paperContributorHref, parseContributorId, portalPages, resolveRoute, transparencyHref, validGitHubId } from './locale.ts'
 import { addTagFilter, allProblems, browseProblems, removeTagFilter, selectedTag, catalogCollections, catalogHref, contributionEvidence, contributionHeading, contributionHref, contributionPrompt, inscriptionDate, maxTagKeyBytes, originByline, problemFormula, problemHref, problemRoute, readProblem, readTags, shortSha, tagName, tagOptions, validInscription, validLiterature } from './problems.ts'
@@ -454,8 +455,10 @@ test('the copied prompt uses the selected language for every field and preserves
     [enProblems, ['Problem: ', 'Repository: ', 'Target ID: ', 'Baseline commit: ', 'Pinned target: ', 'Target file: ', 'Solution file: ']],
     [zhProblems, ['题号：', '仓库：', '目标标识：', '基线提交：', '固定目标：', '目标文件：', '解答文件：']],
   ] as const) {
-    const prompt = contributionPrompt(problem, copy)
-    assert.deepEqual(prompt.split('\n\n'), ['$lean4human-prove mode=auto', labels.map((label, index) => label + values[index]).join('\n')])
+    const home = catalog(copy === zhProblems ? 'zh' : 'en', 'home.json')
+    const { text } = buildGoalPrompt(contributionPrompt(problem, copy), home)
+    assert.match(text, /^\/goal .*lean4human-prove.*mode=auto.*(指定命题|proposition below)/)
+    assert.deepEqual(text.split('\n').slice(1, 8), labels.map((label, index) => label + values[index]))
   }
 })
 
@@ -476,9 +479,10 @@ test('verified history alone cannot credit an author or turn the contribution pr
   const merged = await read(accepted)
   assert.deepEqual(merged.acceptedSolution, accepted)
   for (const copy of [enProblems, zhProblems]) {
-    assert.equal(contributionPrompt(pending, copy).split('\n')[0], '$lean4human-prove mode=auto')
-    const prompt = contributionPrompt(merged, copy)
-    assert.equal(prompt.split('\n')[0], '$lean4human-prove mode=update')
+    const home = catalog(copy === zhProblems ? 'zh' : 'en', 'home.json')
+    assert.equal(contributionPrompt(pending, copy).argument, 'mode=auto')
+    const { text: prompt } = buildGoalPrompt(contributionPrompt(merged, copy), home)
+    assert.match(prompt, /^\/goal .*lean4human-prove.*mode=update.*(已接纳|accepted solution)/)
     assert.ok(prompt.includes(accepted.mergeUrl))
     assert.ok(prompt.includes('@ada'))
   }

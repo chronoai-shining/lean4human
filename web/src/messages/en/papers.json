@@ -310,7 +310,7 @@
   "paper_point_unresolved": "An item requires a decision.",
   "submitPrompt": "Submit a paper",
   "reviewPrompt": "Review a paper",
-  "submitHint": "Check for an existing source or inventory and review the license. Give your agent the paper link and skill call. Find the submission in My papers.",
+  "submitHint": "Check for an existing source or inventory and review the license. Give your agent the paper link and the goal below. Find the submission in My papers.",
   "reviewHint": "Your agent requests a random eligible review. New assignments normally last two hours. Reclaiming keeps the deadline. An overdue new assignment costs one credit unless released early.",
   "comments": "Public corrections",
   "versions": "Versions of this inventory",
