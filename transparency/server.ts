@@ -6,7 +6,7 @@ export function read(log:Ledger, method:string, path:string): [number,unknown] {
   if (method !== 'GET') return [405,{error:'read only'}]
   if (path === '/healthz') return [200,{ready:true}]
   if (path === '/v1/key') return [200,{publicKey:log.publicKey}]
-  if (path === '/v1/checkpoint') return [200,log.checkpoint()]
+  if (path === '/' || path === '/v1/checkpoint') return [200,log.checkpoint()]
   const match = /^\/v1\/(inclusion|consistency|checkpoint)\/(0|[1-9]\d{0,15})(?:\/(0|[1-9]\d{0,15}))?$/.exec(path)
   if (match) {
     const [,kind,a,b] = match
