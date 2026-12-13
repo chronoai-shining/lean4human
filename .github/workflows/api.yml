@@ -59,7 +59,10 @@ jobs:
           # Measure the shared 60-second assertion window before starting concurrent database fixtures.
           claims=replicas_claim_live_assertions_and_reject_every_replay
           cargo test --locked "$claims" -- --ignored --test-threads=1 --show-output
-          cargo test --locked -- --ignored --skip "$scale" --skip "$catalog" --skip "$claims"
+          # Measure mailbox latency and takeover without competing database fixtures.
+          dispatch=live::coordinator::tests::two_replicas_share_a_mailbox_and_recover_after_owner_exit
+          cargo test --locked "$dispatch" -- --ignored --exact --show-output
+          cargo test --locked -- --ignored --skip "$scale" --skip "$catalog" --skip "$claims" --skip "$dispatch"
   check-image:
     outputs:
       artifact: ${{ steps.archive.outputs.artifact-id }}

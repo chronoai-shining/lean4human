@@ -71,7 +71,7 @@ fn parse(text: &str) -> Result<Command, &'static str> {
 
 type Outcome<T> = Result<T, &'static str>;
 
-// verus-boundary b4658dbd078a3efa7e6d0750cd4938c7f205d142221a115429ba56b3eae609e6 Map the MongoDB review hints and shared JSON rows to per-account event identifiers for the ledger.
+// verus-boundary 6c5dca02f70dfe61e533782f7e12ad694442ab05a4779dd4aa1c42d7d60d9f3e Map the MongoDB review hints and shared JSON rows to per-account event identifiers for the ledger.
 async fn choices(
     app: &App,
     account: &str,
@@ -125,8 +125,6 @@ async fn choices(
             _ => (),
         }
     }
-    // Stable user-specific order distributes work without making a proof exclusive.
-    items.sort_by_cached_key(|c| crate::auth::account_key(account, &c.event_id));
     Ok(items)
 }
 
@@ -141,7 +139,7 @@ struct Session<'a> {
 }
 
 impl Session<'_> {
-    // verus-boundary e116ac97727f50f2c60a250a8959d283e639ee507e49ea815f85fcc67a371640 Pass the verified Redis binding and current candidates to the durable offer operation.
+    // verus-boundary f1d6e61f89b7b785a5ff5515718b379c332726d404757136d12a587f2d69a3cc Pass the verified Redis binding and current candidates to the durable offer operation.
     async fn next(&self) -> Outcome<Option<Delivery>> {
         let account = &self.identity.account;
         let items = if let Some(frame) = &self.snapshot {
@@ -149,10 +147,10 @@ impl Session<'_> {
         } else {
             return Err("unavailable");
         };
-        if !self.identity.valid().await {
+        if !self.identity.valid().await.ok_or("unavailable")? {
             return Err("superseded");
         }
-        ledger::offer(self.app, account, &items)
+        coordinator::offer(self.app, account, items)
             .await
             .map_err(|_| "unavailable")
     }
@@ -232,9 +230,9 @@ impl Session<'_> {
         ))
     }
 
-    // verus-boundary be74fc853cfad72ca07a19d02515284331e3fcffa7cab57a9804c0b24cb9b818 Check the Redis connection generation before sending a bounded JSON reply over Axum.
+    // verus-boundary 205a3529283400fb475781e28eff0290e0ffc162dd1e34bb512f9e7a17685107 Check the Redis connection generation before sending a bounded JSON reply over Axum.
     async fn send(&self, socket: &mut WebSocket, msg: Value) -> Option<()> {
-        let active = self.identity.valid().await;
+        let active = self.identity.valid().await?;
         let reply = if active {
             msg
         } else {
@@ -254,7 +252,7 @@ impl Session<'_> {
         active.then_some(())
     }
 
-    // verus-boundary 2d416449ddd10c0f7b9a34890db3e03d89f434afb6d64b988b4cbcaf0cd9245f Send a pending MongoDB delivery or an idle indication on the authenticated socket.
+    // verus-boundary a4f75002966ed78a76333f5bc2ce2ce96b7533aaa5e47330451bb82e9227c2d3 Send a pending MongoDB delivery or an idle indication on the authenticated socket.
     async fn push(&mut self, socket: &mut WebSocket, force: bool) -> Option<()> {
         if self.tasks.is_empty() || (self.snapshot.is_none() && self.pending.is_none()) {
             return Some(());
@@ -263,9 +261,11 @@ impl Session<'_> {
             match self.next().await {
                 Ok(delivery) => self.pending = delivery,
                 Err(code) => {
-                    return self
-                        .send(socket, json!({"type":"error","requestId":null,"code":code}))
-                        .await
+                    self.send(socket, json!({"type":"error","requestId":null,"code":code}))
+                        .await?;
+                    // With no new snapshot the next wakeup could be hours away.
+                    // Reconnect and recover the ledger after a failed offer.
+                    return None;
                 }
             }
         }
@@ -288,10 +288,11 @@ impl Session<'_> {
     }
 }
 
-// verus-boundary 4ac753c4c0cbae68edabf2cc6a9479b93f86a65fd9246e94f78e0fdf96fc3afc Drive WebSocket heartbeat, watch changes and ledger operations in the Tokio connection loop.
+// verus-boundary 5e11beaeed42ed752f40f7a89e0eefac9848efc03055be6a0804f476d3ff1754 Drive WebSocket heartbeat, watch changes and ledger operations in the Tokio connection loop.
 pub(super) async fn serve(
     mut socket: WebSocket,
     mut updates: watch::Receiver<Publication>,
+    mut seats: watch::Receiver<Vec<(i64, i32)>>,
     observer: &mut Observer,
     app: &App,
     identity: &Binding,
@@ -309,14 +310,25 @@ pub(super) async fn serve(
     let mut timer = time::interval_at(time::Instant::now() + period, period);
     timer.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
     let mut awaiting = false;
+    let refill = time::sleep(Duration::ZERO);
+    tokio::pin!(refill);
+    let mut deferred = false;
     loop {
         tokio::select! {
+            _ = &mut refill, if deferred => {
+                deferred = false;
+                if s.pending.is_none() { s.push(&mut socket, true).await?; }
+            }
+            changed = seats.changed(), if !deferred && s.pending.is_none() && s.tasks.iter().any(|task| task == "review") => {
+                changed.ok()?;
+                s.push(&mut socket, false).await?;
+            }
             update=updates.changed()=>{
                 update.ok()?;
                 // The first reader may subscribe before the shared producer has published.
                 let Some(frame)=updates.borrow_and_update().snapshot.clone() else { continue; };
                 s.snapshot=serde_json::from_str(frame.as_str()).ok();
-                if s.pending.is_none() {s.push(&mut socket,false).await?;}
+                if !deferred && s.pending.is_none() {s.push(&mut socket,false).await?;}
             }
             msg=socket.recv()=>match msg?.ok()? {
                 Message::Pong(_)=>{
@@ -328,7 +340,7 @@ pub(super) async fn serve(
                 Message::Ping(_)=>(),
                 Message::Text(text)=>{
                     let request=serde_json::from_str::<Value>(&text).ok().and_then(|v|v["requestId"].as_str().filter(|s|s.len()<=64).map(str::to_owned));
-                    let result=if !identity.valid().await{
+                    let result=if !identity.valid().await?{
                         Err("superseded")
                     }else{
                         match parse(&text){
@@ -338,8 +350,17 @@ pub(super) async fn serve(
                     };
                     match result{
                         Ok((reply,advance))=>{
+                            let subscribe = reply["type"] == "ready";
+                            let next = reply["action"] == "next";
                             s.send(&mut socket,reply).await?;
-                            if advance {s.push(&mut socket,true).await?;}
+                            if subscribe || next {
+                                deferred = false;
+                                if subscribe { s.push(&mut socket,true).await?; }
+                            } else if advance && !deferred {
+                                // Allow a new subscription after the terminal receipt.
+                                refill.as_mut().reset(time::Instant::now() + Duration::from_secs(3));
+                                deferred = true;
+                            }
                         }
                         Err(code)=>{
                             s.send(&mut socket,json!({"type":"error","requestId":request,"code":code})).await?;
@@ -351,7 +372,7 @@ pub(super) async fn serve(
             },
             _=timer.tick()=>{
                 if awaiting || s.tasks.is_empty(){return None;}
-                if !identity.valid().await{
+                if !identity.valid().await?{
                     s.send(&mut socket,json!({"type":"error","requestId":null,"code":"superseded"})).await?;
                     return None;
                 }
