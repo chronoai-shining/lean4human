@@ -2,7 +2,7 @@
 use crate::{auth, permissions, ApiError, App, Result};
 use axum::{
     extract::State,
-    http::{HeaderMap, Method, StatusCode},
+    http::{HeaderMap, StatusCode},
     Json,
 };
 use mongodb::bson::DateTime;
@@ -62,12 +62,11 @@ pub(crate) async fn renew(State(app): State<App>, headers: HeaderMap) -> Result<
 }
 
 #[utoipa::path(get, path="/api/v1/admin/presence", operation_id="readAdminPresence",
-    security(("BrowserSession"=[])), responses((status=200,body=Sample,description="Distinct accounts observed during the last 90 seconds and the store sampling time."),
+    security(("BrowserSession"=[]),("NyxIDProxy"=[],"NyxIDDelegation"=[])), responses((status=200,body=Sample,description="Distinct accounts observed during the last 90 seconds and the store sampling time."),
     (status=401,description="Sign in."),(status=403,description="A current organization administrator is required."),(status=503,description="Activity observation is unavailable.")))]
-// verus-boundary da19266e34a9792c2b8770b8547510210bf452a066ae0126e5329435bc21ac91 Checks the live administrator role and pinned browser subject before reading only the distinct count and Redis observation time.
+// verus-boundary 090012d26e0de090fa8102d2e34b56e670d62b478a74734d70062d23cde43f11 Checks the live administrator role and pinned browser subject before reading only the distinct count and Redis observation time.
 pub(crate) async fn read(State(app): State<App>, headers: HeaderMap) -> Result<Json<Sample>> {
-    let (_, actor) = permissions::administrator(&app, &headers, &Method::GET).await?;
-    auth::expected_subject(&headers, Some(&actor.user.subject), false, true)?;
+    permissions::read_administrator(&app, &headers).await?;
     let (active_accounts, observed_ms) = app
         .public_stats
         .redis()

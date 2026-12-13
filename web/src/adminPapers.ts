@@ -56,6 +56,10 @@ export const researchSchema = z.object({
   review: z.object({ activeAgents: count, activeTasks: count, observedAt: time }).nullable(),
   history: z.object({
     observedAt: time, since: time.nullable(), complete: z.boolean(), windowSeconds: z.literal(86400),
+    lastReviewAt: z.object({
+      requests: time.nullable(), empty: time.nullable(), issued: time.nullable(),
+      resumed: time.nullable(), reports: time.nullable(),
+    }).optional(),
     tasks: z.array(z.object({
       task, offered: totals, received: totals, accepted: totals, completed: totals, skipped: totals, expired: totals,
       acceptedOffers: count, acceptanceRate: z.number().min(0).max(1).nullable(),
