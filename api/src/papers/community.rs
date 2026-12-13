@@ -291,7 +291,7 @@ fn review_findings(
 }
 
 #[utoipa::path(post,path="/api/v1/papers/reviews",operation_id="reviewPaperInventory",request_body=PaperReport,security(("NyxIDProxy"=[])),responses((status=200,description="Assigned report recorded. Answer every assigned pending finding by ID on findings-v1 rounds. Earlier rounds use objectionResponse."),(status=409,description="Expired, changed or unassigned round")))]
-// verus-boundary 6d34618074cadcc79d2ff90fab69dc0696f85ab9aaa635291509a2320024ff22 Authenticates a signed review, applies the verified ballot history, eligibility, budget and decision rules and atomically writes the result to MongoDB.
+// verus-boundary b773643826539bf82acc53f5d46bcf3c1e6578cd87a84ab766dfc5c04469a447 Authenticates a signed review, applies the verified ballot history, eligibility, budget and decision rules and atomically writes the result to MongoDB.
 async fn review(
     State(a): State<App>,
     h: HeaderMap,
@@ -541,6 +541,13 @@ async fn review(
         };
         let saved_status = set.get_str("status").unwrap_or(state).to_owned();
         let mut receipts = doc! {"votes":&vote};
+        receipts.insert(
+            "dispatchEvents",
+            crate::live::history::push(doc! {
+                "kind":"reports","id":&report.assignment_id,"account":&key,"at":now,
+                "close":electing || set.contains_key("status")
+            }),
+        );
         if saved_status != state {
             receipts.insert("milestones", milestone(&saved_status));
         }

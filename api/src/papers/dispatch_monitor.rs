@@ -18,6 +18,28 @@ struct Count {
     n: i64,
 }
 
+#[utoipa::path(get,path="/api/v1/admin/research/dispatch",operation_id="readAdminResearchDispatch",
+    params(("page"=Option<u32>,Query,description="One-based page of 20 authenticated observations, sorted by temporary alias"),
+        ("task"=Option<String>,Query,description="Subscription filter: review, revision, discovery, proof"),
+        ("state"=Option<String>,Query,description="Session filter: waiting, offered, received, accepted, lost, unknown")),
+    security(("BrowserSession"=[])),
+    responses((status=200,body=crate::live::monitor::Sample,description="Administrator-only sample. Unavailable sources are null. Filters apply only to session rows and total."),
+    (status=400,description="Invalid page, filter or query"),(status=401,description="Login required"),
+    (status=403,description="Deployment administrator required"),(status=409,description="Browser account changed"),
+    (status=503,description="All observations unavailable")))]
+// verus-boundary 61701fd2fcbdedbfff2deba355fa811cf755c14b012d609b33c299adfd376a29 Authenticate the pinned deployment administrator before reading the independent research samples.
+pub(super) async fn research(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Query(filters): Query<crate::live::monitor::Filters>,
+) -> Result<Json<crate::live::monitor::Sample>> {
+    let subject = settings::administrator(&app, &headers, &Method::GET).await?;
+    crate::live::monitor::sample(&app, subject, filters, async {
+        let row = workload(&app).await?;
+        Ok(json!({"activeAgents":row.agents, "activeTasks":row.tasks, "observedAt":row.observed_at}))
+    }).await.map(Json)
+}
+
 #[derive(Deserialize)]
 struct Active {
     agents: i64,

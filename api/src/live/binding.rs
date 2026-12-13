@@ -26,8 +26,8 @@ pub(crate) struct ResearchAccess {
 
 pub(crate) struct Binding {
     pub(crate) account: String,
-    redis: SiteRedis,
-    generation: String,
+    pub(super) redis: SiteRedis,
+    pub(super) generation: String,
 }
 
 // Keep only the digest. A later issue supersedes any unspent ticket without
@@ -41,6 +41,12 @@ const REDEEM: &str = r#"
 if redis.call('GET', KEYS[1]) ~= ARGV[1] or redis.call('GET', KEYS[2]) ~= ARGV[2] then return 0 end
 redis.call('DEL', KEYS[1], KEYS[2])
 redis.call('SET', KEYS[3], ARGV[3], 'EX', ARGV[4])
+-- Invalidate the old observation before the new socket can subscribe.
+-- A broken monitoring key must not invalidate the credential exchange.
+local account = ARGV[1]
+redis.pcall('HDEL', KEYS[4], account)
+redis.pcall('ZREM', KEYS[5], account)
+redis.pcall('ZREM', KEYS[6], account)
 return 1
 "#;
 const RELEASE: &str = r#"
@@ -117,7 +123,7 @@ fn bearer(headers: &HeaderMap) -> Result<&str> {
     Ok(token)
 }
 
-// verus-boundary 2ea709e4c0273e6ab1db0448a436ae7bafe21f73909c17425f7b456714940e8c Resolve the namespaced Redis keys, then redeem the digest and install one account generation in a single Lua operation.
+// verus-boundary e7f9c28e37624a68f947e7ae40b93d041a0dab80ae6e046b45a8661314539c48 Redeem a ticket using generation-fenced Lua and clear the replaced socket's observation.
 async fn redeem(redis: &SiteRedis, ticket: &str) -> Result<Binding> {
     let digest = auth::sha256(ticket);
     let key = redis.dispatch_key("ticket", &digest);
@@ -133,10 +139,11 @@ async fn redeem(redis: &SiteRedis, ticket: &str) -> Result<Binding> {
         .execute::<bool>(
             redis::cmd("EVAL")
                 .arg(REDEEM)
-                .arg(3)
+                .arg(6)
                 .arg(key)
                 .arg(redis.dispatch_key("pending", &account))
                 .arg(redis.dispatch_key("active", &account))
+                .arg(&super::observation::keys(redis)[..])
                 .arg(&account)
                 .arg(digest)
                 .arg(&generation)
@@ -201,6 +208,211 @@ impl Binding {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    #[ignore = "requires TEST_REDIS_URL and TEST_MONGODB_URI"]
+    async fn monitor_pages_preserve_active_totals_and_survive_observation_failure() {
+        use super::super::{history, ledger, monitor, observation};
+        use crate::auth::tests::{defaults, mongo_fixture};
+        use futures_util::TryStreamExt;
+        use mongodb::bson::{doc, DateTime};
+        use serde_json::json;
+        use std::time::Instant;
+        let (mut env, db) = mongo_fixture().await;
+        crate::test_http::public_stats::enable_redis(&mut env);
+        let app = crate::Application::new(defaults(), &env).await.unwrap();
+        let redis = app.public_stats.redis().unwrap();
+        history::prepare(&app).await.unwrap();
+        ledger::prepare(&app).await.unwrap();
+        crate::papers::collection(&app).await.unwrap();
+        app.public_problems
+            .evidence_collection(&app.store)
+            .await
+            .unwrap();
+        let tasks = vec![String::from("proof")];
+        let start = Instant::now();
+        for i in 0..100 {
+            let account = auth::account_key("issuer", &format!("user-{i}"));
+            let binding = redeem(&redis, &issue(&redis, &account).await.unwrap())
+                .await
+                .unwrap();
+            let choice = ledger::Candidate {
+                task: "proof".into(),
+                id: format!("p{i}"),
+                event_id: format!("proof:p{i}"),
+            };
+            let delivery = ledger::offer(&app, &account, &[choice])
+                .await
+                .unwrap()
+                .unwrap();
+            observation::Tracker::new()
+                .write(&binding, &tasks, Some(&delivery), "decision")
+                .await;
+        }
+        println!(
+            "100 sequential bindings, offers and observations: {:?}",
+            start.elapsed()
+        );
+        let sample = |page| {
+            monitor::sample(
+                &app,
+                "admin".into(),
+                serde_json::from_value(json!({"page":page})).unwrap(),
+                async { Ok(json!({})) },
+            )
+        };
+        let mut aliases = std::collections::HashSet::new();
+        for page in [1, 5] {
+            let start = Instant::now();
+            let data = serde_json::to_value(sample(page).await.unwrap()).unwrap();
+            println!(
+                "monitor page {page}: {:?}, {} bytes",
+                start.elapsed(),
+                data.to_string().len()
+            );
+            assert_eq!(data["subscriptions"]["total"], 100);
+            assert_eq!(data["deliveries"]["proof"]["offered"], 100);
+            assert_eq!(
+                data["history"]["tasks"][3]["offered"],
+                json!({"events":100,"accounts":100})
+            );
+            let rows = data["subscriptions"]["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), 20);
+            for row in rows {
+                assert!(aliases.insert(row["alias"].as_str().unwrap().to_owned()));
+            }
+        }
+        let rows = app.store.durable_collection(ledger::COLLECTION);
+        let bytes = rows.aggregate([doc!{"$group":{"_id":null,"extra":{"$sum":{"$subtract":[
+            {"$bsonSize":"$$ROOT"},{"$bsonSize":{"$unsetField":{"field":"dispatchEvents","input":"$$ROOT"}}}
+        ]}}}}]).await.unwrap().try_next().await.unwrap().unwrap();
+        println!("100 offers, incremental BSON bytes: {bytes}");
+        for filter in [
+            doc! {"dispatchEvents.at":{"$gte":DateTime::from_millis(DateTime::now().timestamp_millis() - 93_600_000)}},
+            doc! {"delivery.state":{"$in":["offered","received","accepted"]},
+            "delivery.candidate.task":{"$in":super::super::dispatch::TASKS.to_vec()},
+            "$expr":{"$gt":["$delivery.expiresAt",{"$divide":[{"$toLong":"$$NOW"},1000]}]}},
+        ] {
+            let plan = db.run_command(doc!{"explain":{"find":ledger::COLLECTION,"filter":filter},"verbosity":"executionStats"}).await.unwrap();
+            let stats = plan.get_document("executionStats").unwrap();
+            println!(
+                "monitor index scan {}, documents {}, keys {}",
+                stats.to_string().contains("IXSCAN"),
+                stats.get_i32("totalDocsExamined").unwrap(),
+                stats.get_i32("totalKeysExamined").unwrap()
+            );
+        }
+        let first = auth::account_key("issuer", "user-0");
+        let before = ledger::current(&app, &first).await.unwrap().unwrap();
+        let key = &observation::keys(&redis)[0];
+        redis
+            .execute::<String>(redis::cmd("SET").arg(key).arg("invalid").arg("EX").arg(60))
+            .await
+            .unwrap();
+        let partial = serde_json::to_value(sample(1).await.unwrap()).unwrap();
+        assert!(partial["subscriptions"].is_null());
+        assert_eq!(partial["deliveries"]["proof"]["offered"], 100);
+        assert_eq!(
+            ledger::offer(&app, &first, &[]).await.unwrap(),
+            Some(before)
+        );
+        db.drop().await.unwrap();
+    }
+
+    async fn age_heartbeat(redis: &SiteRedis, account: &str) {
+        const LOST: &str = r#"
+            local row = cjson.decode(redis.call('HGET',KEYS[1],ARGV[1]))
+            row[4] = row[4] - 120000
+            redis.call('HSET',KEYS[1],ARGV[1],cjson.encode(row))
+            redis.call('ZADD',KEYS[3],'XX',row[4],ARGV[1])
+            return 1
+        "#;
+        redis
+            .execute::<bool>(
+                redis::cmd("EVAL")
+                    .arg(LOST)
+                    .arg(3)
+                    .arg(&super::super::observation::keys(redis)[..])
+                    .arg(account),
+            )
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_REDIS_URL and TEST_MONGODB_URI"]
+    async fn confirmed_loss_changes_ranking_but_reconnect_keeps_original_delivery() {
+        use super::super::{
+            ledger::{offer, Candidate},
+            observation::{inactive_deliveries, Tracker},
+        };
+        use crate::auth::tests::{defaults, mongo_fixture};
+        let (mut env, db) = mongo_fixture().await;
+        crate::test_http::public_stats::enable_redis(&mut env);
+        let app = crate::Application::new(defaults(), &env).await.unwrap();
+        let redis = app.public_stats.redis().unwrap();
+        let account = auth::account_key("issuer", "first");
+        let binding = redeem(&redis, &issue(&redis, &account).await.unwrap())
+            .await
+            .unwrap();
+        let candidates = ["a", "b"].map(|id| Candidate {
+            task: "proof".into(),
+            id: id.into(),
+            event_id: format!("proof:{id}"),
+        });
+        let original = offer(&app, &account, &candidates).await.unwrap().unwrap();
+        let tracker = Tracker::new();
+        let tasks = vec!["proof".to_string()];
+        tracker
+            .write(&binding, &tasks, Some(&original), "decision")
+            .await;
+        tracker
+            .write(&binding, &tasks, Some(&original), "pong")
+            .await;
+        assert_eq!(original.candidate.id, "a");
+        assert!(inactive_deliveries(&app).await.is_empty());
+        assert_eq!(
+            offer(&app, "second", &candidates)
+                .await
+                .unwrap()
+                .unwrap()
+                .candidate
+                .id,
+            "b"
+        );
+        tracker
+            .write(&binding, &tasks, Some(&original), "timed_out")
+            .await;
+        age_heartbeat(&redis, &account).await;
+        assert_eq!(
+            inactive_deliveries(&app).await,
+            vec![original.delivery_id.clone()]
+        );
+        // With the original loss, [b,a] chooses a despite b appearing first.
+        let reversed = [candidates[1].clone(), candidates[0].clone()];
+        let other = offer(&app, "third", &reversed).await.unwrap().unwrap();
+        assert_eq!(other.candidate.id, "a");
+        assert_ne!(other.delivery_id, original.delivery_id);
+        let replacement = redeem(&redis, &issue(&redis, &account).await.unwrap())
+            .await
+            .unwrap();
+        assert!(inactive_deliveries(&app).await.is_empty());
+        assert_eq!(
+            offer(&app, &account, &candidates).await.unwrap().unwrap(),
+            original
+        );
+        assert_eq!(
+            offer(&app, "fourth", &candidates)
+                .await
+                .unwrap()
+                .unwrap()
+                .candidate
+                .id,
+            "b"
+        );
+        replacement.release().await;
+        db.drop().await.unwrap();
+    }
+
     #[test]
     fn only_one_canonical_bearer_is_accepted() {
         let ticket = Uuid::new_v4().to_string();
@@ -220,6 +432,91 @@ mod tests {
         assert_eq!(bearer(&h).unwrap(), ticket);
         h.append("authorization", value.parse().unwrap());
         assert!(bearer(&h).is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_REDIS_URL"]
+    async fn redis_observation_only_releases_confirmed_lost_delivery_for_current_generation() {
+        use super::super::{
+            ledger::{Candidate, Delivery},
+            observation::{read, Tracker},
+        };
+        let db = Uuid::new_v4().to_string();
+        let url = std::env::var("TEST_REDIS_URL").unwrap();
+        let ca = std::env::var("TEST_REDIS_CA_FILE").ok();
+        let a = SiteRedis::new(&url, &db, ca.as_deref()).unwrap();
+        let b = SiteRedis::new(&url, &db, ca.as_deref()).unwrap();
+        let account = auth::account_key("issuer", "subscriber");
+        let binding = redeem(&b, &issue(&a, &account).await.unwrap())
+            .await
+            .unwrap();
+        let mut tracker = Tracker::new();
+        tracker.reason = "ineligible";
+        let tasks = vec!["review".to_string(), "proof".to_string()];
+        tracker.write(&binding, &tasks, None, "decision").await;
+        let row = read(&a, "all").await.unwrap().pop().unwrap().0;
+        assert_eq!(row.tasks, tasks);
+        assert_eq!(row.state, "waiting");
+        assert_eq!(row.reason, "ineligible");
+        assert_eq!(row.heartbeat_at, None);
+        let mut delivery = Delivery {
+            delivery_id: Uuid::new_v4().to_string(),
+            candidate: Candidate {
+                task: "proof".into(),
+                id: "a".into(),
+                event_id: "proof:a".into(),
+            },
+            expires_at: crate::identity::now() as i64 + 7200,
+            state: "accepted".into(),
+        };
+        tracker
+            .write(&binding, &tasks, Some(&delivery), "decision")
+            .await;
+        tracker
+            .write(&binding, &tasks, Some(&delivery), "pong")
+            .await;
+        let row = read(&a, "all").await.unwrap().pop().unwrap().0;
+        assert!(row.heartbeat_at.is_some());
+        assert_eq!(row.state, "accepted");
+        for secret in [&account, &binding.generation, &delivery.delivery_id] {
+            assert!(!serde_json::to_string(&row).unwrap().contains(secret));
+        }
+        tracker
+            .write(&binding, &tasks, Some(&delivery), "timed_out")
+            .await;
+        // Move just the verified heartbeat back with the same Redis clock.
+        age_heartbeat(&a, &account).await;
+        let row = read(&a, "inactive").await.unwrap().pop().unwrap();
+        assert_eq!(row.0.reason, "released");
+        assert_eq!(row.1.as_ref(), Some(&delivery.delivery_id));
+        delivery.delivery_id = Uuid::new_v4().to_string();
+        tracker
+            .write(&binding, &tasks, Some(&delivery), "decision")
+            .await;
+        assert!(read(&a, "inactive").await.unwrap().is_empty());
+        tracker
+            .write(&binding, &tasks, Some(&delivery), "disconnected")
+            .await;
+        assert_eq!(read(&a, "all").await.unwrap()[0].0.reason, "disconnected");
+        let successor = redeem(&a, &issue(&b, &account).await.unwrap())
+            .await
+            .unwrap();
+        tracker
+            .write(&binding, &tasks, Some(&delivery), "pong")
+            .await;
+        assert!(read(&b, "all").await.unwrap().is_empty());
+        tracker
+            .write(&successor, &tasks, Some(&delivery), "decision")
+            .await;
+        tracker
+            .write(&binding, &tasks, Some(&delivery), "pong")
+            .await;
+        binding.release().await;
+        let latest = read(&b, "all").await.unwrap().pop().unwrap();
+        assert_eq!(latest.0.state, "accepted");
+        assert_eq!(latest.0.heartbeat_at, None);
+        assert_eq!(latest.1, None);
+        successor.release().await;
     }
 
     #[tokio::test]

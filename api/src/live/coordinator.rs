@@ -18,7 +18,7 @@ const DOWN: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "research_dispatch_unavailable",
 );
-const OWNER: &str = "offer-owner";
+pub(super) const OWNER: &str = "offer-owner";
 const LEASE_MS: i64 = 8_000;
 
 #[derive(Clone, Default)]

@@ -308,23 +308,30 @@ async fn worker(app: &App, redis: &SiteRedis, kind: FeedKind, wake: &Wake) {
     }
 }
 
-// verus-boundary 04fecf9ca03a5815ef3691b98afdfdbb9df16d92f6c84f7ee55012b0817bf622 Submit one calibration for each feed at the UTC boundary from verified window_delay.
-async fn calibrate(redis: &SiteRedis, feeds: &[(FeedKind, Wake); 4]) {
+// Cold starts and notifications remain immediate. The periodic hot query
+// should start outside the other feeds' three-second MongoDB query budget.
+// verus-boundary 1e95d92271769fb1dd855a993f0c491dbdeef4854cca311b7398c7793ee69be3 Convert the verified calibration_delay for a feed to a Tokio timer duration.
+fn next_calibration(kind: FeedKind, now: i64) -> Duration {
+    Duration::from_millis(crate::catalog_policy::portal::calibration_delay(
+        now,
+        kind == FeedKind::Hot,
+    ))
+}
+
+// verus-boundary c16f833ad4db9b3f5460a5843eba677f6abe232ef94e30c0888cd74ffa318c67 Schedule each feed with the verified calibration_delay and publish its UTC window via Redis.
+async fn calibrate(redis: &SiteRedis, kind: FeedKind, wake: &Wake) {
     loop {
         let now = DateTime::now().timestamp_millis();
-        let next = Instant::now()
-            + Duration::from_millis(crate::catalog_policy::portal::window_delay(now));
+        let next = Instant::now() + next_calibration(kind, now);
         let window = now.div_euclid(crate::snapshots::WINDOW_MS);
-        for (kind, wake) in feeds {
-            if redis.calibrate(*kind, window).await.is_err() {
-                wake.event.notify_one();
-            }
+        if redis.calibrate(kind, window).await.is_err() {
+            wake.event.notify_one();
         }
         tokio::time::sleep_until(next).await;
     }
 }
 
-// verus-boundary 5da3cded26fe704289522d367be3027e32ffe078393d111e8a36adc811cffc33 Run the transport listener, coalescing workers and periodic calibration under the application shutdown future.
+// verus-boundary 4e61047bae28433852dce0183c647349282d357fe8b709d261686833e48b3da9 Run the listener and per-feed calibration timers and workers under the shutdown future.
 pub(crate) async fn run(app: &App) {
     let Some(redis) = app.public_stats.0.as_ref() else {
         return app.catalog_overview.run().await;
@@ -344,7 +351,11 @@ pub(crate) async fn run(app: &App) {
     });
     tokio::join!(
         listen,
-        calibrate(redis, &feeds),
+        futures_util::future::join_all(
+            feeds
+                .iter()
+                .map(|(kind, wake)| calibrate(redis, *kind, wake))
+        ),
         worker(app, redis, Hot, &feeds[0].1),
         worker(app, redis, Honors, &feeds[1].1),
         worker(app, redis, Ledger, &feeds[2].1),
@@ -356,6 +367,107 @@ pub(crate) async fn run(app: &App) {
 mod namespace_tests {
     use super::*;
     use uuid::Uuid;
+
+    #[test]
+    fn only_periodic_hot_refresh_moves_past_the_shared_database_peak() {
+        use FeedKind::*;
+        for (now, boundary) in [
+            (599_999, 600_000),
+            (600_000, 1_200_000),
+            (605_000, 1_200_000),
+            (1_205_015, 1_800_000),
+        ] {
+            for kind in [Ledger, Honors, Taxonomy] {
+                assert_eq!(
+                    now + next_calibration(kind, now).as_millis() as i64,
+                    boundary
+                );
+            }
+            assert_eq!(
+                now + next_calibration(Hot, now).as_millis() as i64,
+                boundary + 5_000
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
+    async fn hot_query_failure_retains_the_board_until_shared_retry() {
+        use crate::auth::tests::{defaults, mongo_fixture};
+        use crate::test_http::public_stats::{enable_redis, hot_read, Replica as Server};
+        use axum::http::{HeaderMap, Method};
+        use mongodb::bson::{doc, Document};
+        use serde_json::Value;
+
+        let (mut env, db) = mongo_fixture().await;
+        enable_redis(&mut env);
+        let app = crate::Application::new(defaults(), &env).await.unwrap();
+        let redis = app.public_stats.redis().unwrap();
+        let kind = FeedKind::Hot;
+        let catalog = db.collection::<Document>("proofProblems");
+        let id = "L4H-20261207-120000-ABCD-Retained";
+        let problem = doc! {"problemId":id,"stage":"ready","title":"Retained"};
+        catalog.insert_one(problem.clone()).await.unwrap();
+        let mut owner = Replica::default();
+        owner.sync(&app, &redis, kind).await.unwrap();
+        owner.sync(&app, &redis, kind).await.unwrap();
+
+        // Fail the actual aggregation, leaving the previously published revision intact.
+        catalog.drop().await.unwrap();
+        db.collection::<Document>("badSource")
+            .insert_one(doc! {"broken":123})
+            .await
+            .unwrap();
+        db.run_command(doc! {"create":"proofProblems", "viewOn":"badSource",
+        "pipeline":[{"$replaceWith":"$broken"}]})
+            .await
+            .unwrap();
+        redis.invalidate(kind).await.unwrap();
+        assert_eq!(
+            owner.sync(&app, &redis, kind).await.unwrap_err().1,
+            "database_unavailable"
+        );
+        assert!(matches!(
+            redis.claim(kind).await.unwrap(),
+            Claim::Busy(_, true)
+        ));
+
+        let server = Server::start(app).await;
+        let path = "/api/v1/problems/hot";
+        let guest = HeaderMap::new();
+        let before = server
+            .request(Method::GET, path, &guest, Value::Null, 200)
+            .await;
+        assert_eq!(before["problems"][0]["problemId"], id);
+        let mut socket = server.subscribe("/api/v1/problems/hot/live").await;
+        let initial = hot_read(&mut socket, |rows| rows.len() == 1).await;
+        assert_eq!(initial[0]["problemId"], id);
+
+        catalog.drop().await.unwrap();
+        catalog
+            .insert_many([
+                problem,
+                doc! {"problemId":"L4H-20261207-120001-ABCD-Recovered",
+                "stage":"ready","title":"Recovered"},
+            ])
+            .await
+            .unwrap();
+        // No explicit invalidation: only the running worker can recover this change.
+        let updated = tokio::time::timeout(
+            Duration::from_secs(30),
+            hot_read(&mut socket, |rows| rows.len() == 2),
+        )
+        .await
+        .unwrap();
+        let after = server
+            .request(Method::GET, path, &guest, Value::Null, 200)
+            .await;
+        assert_eq!(after["problems"].as_array().unwrap(), &updated);
+        socket.close(None).await.unwrap();
+        server.stop().await;
+        redis.clear_fixture(kind).await;
+        db.drop().await.unwrap();
+    }
 
     #[tokio::test]
     #[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]

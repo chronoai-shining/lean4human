@@ -17,7 +17,10 @@ use uuid::Uuid;
 pub(crate) mod binding;
 pub(crate) mod coordinator;
 mod dispatch;
+pub(crate) mod history;
 pub(crate) mod ledger;
+pub(crate) mod monitor;
+pub(crate) mod observation;
 
 const UNAVAILABLE: &str = r#"{"type":"unavailable"}"#;
 pub(super) const MAX_CONNECTIONS: usize = 4096;
@@ -169,6 +172,7 @@ where
 pub(super) struct Research {
     feed: Feed,
     seats: watch::Sender<Vec<(i64, i32)>>,
+    released: watch::Sender<Vec<String>>,
     driver: tokio::sync::Mutex<()>,
 }
 
@@ -180,7 +184,7 @@ pub(super) async fn research(
     open_research(app, upgrade, None)
 }
 
-// verus-boundary 0909fa7ff7e526dcb6ddf6c57b789fa1290c1b3a8cda0c5608ccce1edc059ce8 Attach the shared watch feed and release the connection and Redis leases at shutdown.
+// verus-boundary 4419f0e28bd76632d72de317d087cdd4180a92e7accb99317e5fe3db2d04dee8 Attach shared observation and seat watches to authenticated sockets and release the connection leases on shutdown.
 fn open_research(
     app: App,
     upgrade: WebSocketUpgrade,
@@ -194,6 +198,7 @@ fn open_research(
                 let session = Arc::new(Research {
                     feed: Feed(watch::Sender::new(Publication::default())),
                     seats: watch::Sender::new(Vec::new()),
+                    released: watch::Sender::new(Vec::new()),
                     driver: Default::default(),
                 });
                 *current = Arc::downgrade(&session);
@@ -215,6 +220,7 @@ fn open_research(
                         socket,
                         updates,
                         session.seats.subscribe(),
+                        session.released.subscribe(),
                         &mut observer,
                         &app,
                         identity,
@@ -237,7 +243,7 @@ fn open_research(
 }
 
 impl Research {
-    // verus-boundary 381c028fb851bd01f41a3c6b5b53a8dcb3b098b782b41c7626f9197250aa8ae4 Forward one timed MongoDB read into independent public and private Tokio watch channels.
+    // verus-boundary 6cae99f000b9ff4e177a84ea2cbf3b7e73693f7ac8a8a8c18138ff683935e042 Forward timed MongoDB reads and changed Redis inactivity observations over separate Tokio watch channels.
     async fn publish(&self, app: &App) {
         let _driver = self.driver.lock().await;
         let mut ticks = time::interval(Duration::from_secs(5));
@@ -257,6 +263,14 @@ impl Research {
                         *old = seats;
                         true
                     });
+                    if self.released.receiver_count() > 0 {
+                        let ids = observation::inactive_deliveries(app).await;
+                        self.released.send_if_modified(|previous| {
+                            let wake = ids.iter().any(|id| previous.binary_search(id).is_err());
+                            *previous = ids;
+                            wake
+                        });
+                    }
                 }
                 _ => self.feed.publish_distinct(&json!({"type":"unavailable"})),
             }

@@ -39,7 +39,7 @@ pub(super) async fn indexes(a: &App) -> Result<()> {
         .await?;
     Ok(())
 }
-// verus-boundary 072873879d49121801bb82d6c508b629b573936058a3759c4ca6cb8ec3c84db5 Releases tickets issued by the time of this automatic sanction and clears its durable cleanup marker after the idempotent removal.
+// verus-boundary b458be8ac29d1f14e3150303848103196b0792945acb172adcab4ad122874cdd Releases tickets issued by the time of this automatic sanction and clears its durable cleanup marker after the idempotent removal.
 async fn release_auto_tickets(
     a: &App,
     account: &str,
@@ -53,7 +53,8 @@ async fn release_auto_tickets(
         .await?
         .update_many(
             doc! {"status":{"$in":REVIEWABLE.to_vec()},"tickets":{"$elemMatch":&tickets}},
-            doc! {"$pull":{"tickets":tickets},"$inc":{"reviewRevision":1_i64}},
+            doc! {"$pull":{"tickets":tickets},"$inc":{"reviewRevision":1_i64},
+            "$push":{"dispatchEvents":crate::live::history::cancel(Some(account),imposed)}},
         )
         .await?;
     cases(a)
@@ -852,7 +853,7 @@ async fn frozen_quality_reports(
 }
 
 #[utoipa::path(post,path="/api/v1/admin/papers/{id}/sanctions",operation_id="sanctionPaperParticipant",params(("id"=String,Path)),request_body=Sanction,security(("BrowserSession"=[]),("NyxIDProxy"=[],"NyxIDDelegation"=[]),("NyxIDProxy"=[],"NyxIDForwardedBearer"=[]),("NyxIDServiceAccount"=[])),responses((status=200,description="Issue an evidence-based paper-only restriction. A ban requires an identified abuse category.")))]
-// verus-boundary 0bee618da95c4981eed5fee0df991d5359cf685fa576df5e59e9a5d348910398 Authenticates moderation, applies the verified sanction matrix, resolves the target identity in MongoDB and persists the resulting restriction.
+// verus-boundary b25130cb34e4e98c17df1efc9cee024913781be64e89969231a7700ffd0f268b Authenticates moderation, applies the verified sanction matrix, resolves the target identity in MongoDB and persists the resulting restriction.
 pub(super) async fn sanction(
     State(a): State<App>,
     h: HeaderMap,
@@ -937,12 +938,14 @@ pub(super) async fn sanction(
     }
     // Replays of a restored case must not cancel later legitimate assignments.
     if restriction(&a, key).await? != "normal" {
-        let mut remove = cancellable_tickets(DateTime::now());
+        let now = DateTime::now();
+        let mut remove = cancellable_tickets(now);
         remove.insert("account", key);
         rounds
             .update_many(
                 doc! {"status":{"$in":REVIEWABLE.to_vec()},"tickets.account":key},
-                doc! {"$pull":{"tickets":remove},"$inc":{"reviewRevision":1_i64}},
+                doc! {"$pull":{"tickets":remove},"$inc":{"reviewRevision":1_i64},
+                "$push":{"dispatchEvents":crate::live::history::cancel(Some(key),now)}},
             )
             .await?;
     }
@@ -1046,7 +1049,7 @@ pub(super) async fn resolve(
 }
 
 #[utoipa::path(post,path="/api/v1/admin/papers/{id}/return",operation_id="returnPaperForCorrection",params(("id"=String,Path)),request_body=Reason,security(("BrowserSession"=[]),("NyxIDProxy"=[],"NyxIDDelegation"=[]),("NyxIDProxy"=[],"NyxIDForwardedBearer"=[]),("NyxIDServiceAccount"=[])),responses((status=200,description="Return a paper or pause a running plan. Created problems and associated receipts are retained.")))]
-// verus-boundary c475a84b162768a6c49c76f6a62735abe9650f080699d77c17e5802ea9a4da27 Applies the verified moderation transition and writes the selected pause or return with its revision guard and milestone.
+// verus-boundary bcd970cd79efd38ae35f3de08dee327928ac66866f158e1c211c4f84b29a05c7 Applies the verified moderation transition and writes the selected pause or return with its revision guard and milestone.
 pub(super) async fn moderate(
     State(a): State<App>,
     h: HeaderMap,
@@ -1084,11 +1087,13 @@ pub(super) async fn moderate(
         }
         let mut update = doc! {"$set":set};
         if matches!(action, Moderation::Return) {
+            let now = DateTime::now();
+            update.insert("$pull", doc! {"tickets":cancellable_tickets(now)});
             update.insert(
-                "$pull",
-                doc! {"tickets":cancellable_tickets(DateTime::now())},
+                "$push",
+                doc! {"milestones":milestone("returned"),
+                "dispatchEvents":crate::live::history::cancel(None,now)},
             );
-            update.insert("$push", doc! {"milestones":milestone("returned")});
         }
         let mut guard = doc! {"_id":oid,"status":stage,"decisionWork":{"$ne":"select"}};
         if matches!(action, Moderation::Pause) {

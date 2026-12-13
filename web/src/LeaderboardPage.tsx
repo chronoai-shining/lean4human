@@ -7,6 +7,7 @@ import {
 import { defaultLocale, formatEventTime, pageHref, type Locale } from './locale'
 import { FirstAuthorLogin, HonorCategoryPill, VerdictBadge, fillTemplate, stampOf } from './DiscoveryInscription'
 import { EdgeBreakdown } from './EdgeBreakdown'
+import { PaperParticipation } from './AccountHonors'
 import { FrontierMosaic } from './FrontierMosaic'
 import { countText, shownEdges } from './knowledgeEdges'
 import type { paperList, paperProgress } from './papers'
@@ -243,7 +244,7 @@ function PublicPaperRounds({ locale, copy }: { locale: Locale; copy: Copy }) {
   </section>
 }
 
-export function LeaderboardPage({ locale }: { locale: Locale }) {
+export function LeaderboardPage({ locale, subject }: { locale: Locale; subject: string | undefined }) {
   const copy = messages(locale, 'leaderboard')
   const [{ snapshot, status }, setState] = useState<LeaderboardState>({ snapshot: null, status: 'loading' })
   const [pillar, setPillar] = useState<'all' | 'nodes' | 'papers'>('all')
@@ -284,8 +285,10 @@ export function LeaderboardPage({ locale }: { locale: Locale }) {
     {snapshot?.totals && <TotalsStrip totals={snapshot.totals} locale={locale} copy={copy} />}
     <div className="honors-pillar-filter" role="group" aria-label={copy.pillarsLabel}>
       {pillars.map(([value, label]) => <button key={value} type="button" aria-pressed={pillar === value}
-        aria-controls="honors-pillar-nodes honors-pillar-papers" onClick={() => setPillar(value)}>{label}</button>)}
+        aria-controls={subject ? 'honors-pillar-nodes honors-pillar-papers my-paper-participation' : 'honors-pillar-nodes honors-pillar-papers'}
+        onClick={() => setPillar(value)}>{label}</button>)}
     </div>
+    {subject && <PaperParticipation key={subject} locale={locale} subject={subject} hidden={pillar === 'nodes'} />}
     <div className="honors-pillars" data-pillar={pillar}>
       {/* hidden keeps each pillar mounted, so switching back never refetches or loses its state. */}
       <section id="honors-pillar-nodes" className="honors-pillar" aria-labelledby="honors-pillar-nodes-title" hidden={pillar === 'papers'}>

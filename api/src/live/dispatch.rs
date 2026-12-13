@@ -6,7 +6,7 @@ use super::{
 };
 use serde_json::Value;
 
-const TASKS: [&str; 4] = ["review", "revision", "discovery", "proof"];
+pub(super) const TASKS: [&str; 4] = ["review", "revision", "discovery", "proof"];
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -136,11 +136,19 @@ struct Session<'a> {
     snapshot: Option<Value>,
     pending: Option<Delivery>,
     idle: bool,
+    tracker: observation::Tracker,
 }
 
 impl Session<'_> {
-    // verus-boundary f1d6e61f89b7b785a5ff5515718b379c332726d404757136d12a587f2d69a3cc Pass the verified Redis binding and current candidates to the durable offer operation.
-    async fn next(&self) -> Outcome<Option<Delivery>> {
+    // verus-boundary de5800e17fe7abb5a8bf129aa7f9917f52ed7230d0d786f598b3323495dd983b Forward the authenticated subscription and current delivery to the Redis observation adapter.
+    async fn observe(&self, mode: &str) {
+        self.tracker
+            .write(self.identity, &self.tasks, self.pending.as_ref(), mode)
+            .await;
+    }
+
+    // verus-boundary 07ec9107c9471d2a38efeff404365a9f11ce648fec72a201db4b6d3fe315ec3e Forward current filtered candidates and verified binding to the durable offer coordinator.
+    async fn next(&mut self) -> Outcome<Option<Delivery>> {
         let account = &self.identity.account;
         let items = if let Some(frame) = &self.snapshot {
             choices(self.app, account, &self.tasks, frame).await?
@@ -150,6 +158,13 @@ impl Session<'_> {
         if !self.identity.valid().await.ok_or("unavailable")? {
             return Err("superseded");
         }
+        // Only used if the ledger returns no delivery. A non-empty eligible
+        // set can still be exhausted by this account's history.
+        self.tracker.reason = if let Some(frame) = &self.snapshot {
+            waiting_reason(&self.tasks, frame, &items)
+        } else {
+            "unknown"
+        };
         coordinator::offer(self.app, account, items)
             .await
             .map_err(|_| "unavailable")
@@ -165,7 +180,7 @@ impl Session<'_> {
         }
     }
 
-    // verus-boundary e722c1c1d1d73a907bfd40c635211eb1de0ef1ad5265c23d5a3855f1af8af1c3 Route the decoded command to the MongoDB ledger and serialize the corresponding subscription or receipt.
+    // verus-boundary 67a688a2c1fdc82576a3462897c5ee1e43c28ab747afa834ab0c41038a235be5 Route v1 commands to the MongoDB ledger and encode subscription and status receipts.
     async fn command(&mut self, c: Command) -> Outcome<(Value, bool)> {
         let account = &self.identity.account;
         let id = c.request_id;
@@ -190,6 +205,7 @@ impl Session<'_> {
                 .await?;
             self.pending = current;
             self.tasks = tasks;
+            self.tracker.reason = "unknown";
             return Ok((
                 json!({"type":"ready","requestId":id,"version":1,"tasks":self.tasks}),
                 true,
@@ -252,7 +268,7 @@ impl Session<'_> {
         active.then_some(())
     }
 
-    // verus-boundary a4f75002966ed78a76333f5bc2ce2ce96b7533aaa5e47330451bb82e9227c2d3 Send a pending MongoDB delivery or an idle indication on the authenticated socket.
+    // verus-boundary d6c9e8426f5cb9a9669e5e366e7aa204b3f26f62e9134e852dc926572e3f2687 Send the MongoDB offer or idle frame, recording the same observed decision in Redis.
     async fn push(&mut self, socket: &mut WebSocket, force: bool) -> Option<()> {
         if self.tasks.is_empty() || (self.snapshot.is_none() && self.pending.is_none()) {
             return Some(());
@@ -261,6 +277,7 @@ impl Session<'_> {
             match self.next().await {
                 Ok(delivery) => self.pending = delivery,
                 Err(code) => {
+                    self.observe("unavailable").await;
                     self.send(socket, json!({"type":"error","requestId":null,"code":code}))
                         .await?;
                     // With no new snapshot the next wakeup could be hours away.
@@ -269,6 +286,7 @@ impl Session<'_> {
                 }
             }
         }
+        self.observe("decision").await;
         if let Some(d) = &self.pending {
             if !self.tasks.contains(&d.candidate.task) {
                 return self
@@ -288,11 +306,30 @@ impl Session<'_> {
     }
 }
 
-// verus-boundary 5e11beaeed42ed752f40f7a89e0eefac9848efc03055be6a0804f476d3ff1754 Drive WebSocket heartbeat, watch changes and ledger operations in the Tokio connection loop.
+// verus-boundary e5f685f5420d3ae8ad96e2041f9a7e51ebf1f9b3d634f76d81827ff73baaf30e Decode candidate availability from the shared frame and encode the verified research_wait outcome.
+fn waiting_reason(tasks: &[String], frame: &Value, choices: &[Candidate]) -> &'static str {
+    use crate::runtime_policy::{research_wait, ResearchWait};
+    let has = |name: &str| frame[name].as_array().is_some_and(|rows| !rows.is_empty());
+    match research_wait(
+        !choices.is_empty(),
+        choices.iter().all(|c| c.task == "discovery"),
+        tasks.iter().any(|t| t == "review") && has("papers"),
+        has("papers") || has("problems") || has("revisions"),
+    ) {
+        ResearchWait::Daily => "daily_limit",
+        ResearchWait::Recent => "recent",
+        ResearchWait::Ineligible => "ineligible",
+        ResearchWait::NotSubscribed => "not_subscribed",
+        ResearchWait::Empty => "no_candidates",
+    }
+}
+
+// verus-boundary c73966506866c354fba1e1fafa42eb425647ba47a20ca2763ef4fc8b884d5bcd Exchange WebSocket frames, watch notifications and delivery-scoped heartbeats over Tokio.
 pub(super) async fn serve(
     mut socket: WebSocket,
     mut updates: watch::Receiver<Publication>,
     mut seats: watch::Receiver<Vec<(i64, i32)>>,
+    mut released: watch::Receiver<Vec<String>>,
     observer: &mut Observer,
     app: &App,
     identity: &Binding,
@@ -305,11 +342,13 @@ pub(super) async fn serve(
         snapshot: None,
         pending: None,
         idle: false,
+        tracker: observation::Tracker::new(),
     };
     let period = Duration::from_secs(25);
     let mut timer = time::interval_at(time::Instant::now() + period, period);
     timer.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
     let mut awaiting = false;
+    let mut ping_delivery = None;
     let refill = time::sleep(Duration::ZERO);
     tokio::pin!(refill);
     let mut deferred = false;
@@ -318,6 +357,10 @@ pub(super) async fn serve(
             _ = &mut refill, if deferred => {
                 deferred = false;
                 if s.pending.is_none() { s.push(&mut socket, true).await?; }
+            }
+            changed = released.changed(), if !deferred && s.pending.is_none() && s.tasks.iter().any(|task| matches!(task.as_str(), "proof" | "revision")) => {
+                changed.ok()?;
+                s.push(&mut socket, false).await?;
             }
             changed = seats.changed(), if !deferred && s.pending.is_none() && s.tasks.iter().any(|task| task == "review") => {
                 changed.ok()?;
@@ -330,12 +373,24 @@ pub(super) async fn serve(
                 s.snapshot=serde_json::from_str(frame.as_str()).ok();
                 if !deferred && s.pending.is_none() {s.push(&mut socket,false).await?;}
             }
-            msg=socket.recv()=>match msg?.ok()? {
+            msg=socket.recv()=>match msg {
+                None | Some(Err(_)) => {
+                    s.observe("timed_out").await;
+                    return None;
+                }
+                Some(Ok(msg)) => match msg {
                 Message::Pong(_)=>{
                     if awaiting{
                         s.observer.write(ResearchLease::Renew).await;
+                        if ping_delivery.as_ref() == s.pending.as_ref().map(|d| &d.delivery_id) {
+                            s.observe("pong").await;
+                        }
                         awaiting=false;
                     }
+                }
+                Message::Close(_) => {
+                    s.observe("disconnected").await;
+                    return None;
                 }
                 Message::Ping(_)=>(),
                 Message::Text(text)=>{
@@ -352,6 +407,10 @@ pub(super) async fn serve(
                         Ok((reply,advance))=>{
                             let subscribe = reply["type"] == "ready";
                             let next = reply["action"] == "next";
+                            if !subscribe && reply["action"] != "status" {
+                                if advance { s.tracker.reason = "unknown"; }
+                                s.observe("decision").await;
+                            }
                             s.send(&mut socket,reply).await?;
                             if subscribe || next {
                                 deferred = false;
@@ -363,15 +422,21 @@ pub(super) async fn serve(
                             }
                         }
                         Err(code)=>{
+                            if code == "unavailable" { s.observe("unavailable").await; }
                             s.send(&mut socket,json!({"type":"error","requestId":request,"code":code})).await?;
                             if code=="superseded"{return None;}
                         }
                     }
                 }
                 _=>return None,
+                }
             },
             _=timer.tick()=>{
-                if awaiting || s.tasks.is_empty(){return None;}
+                if awaiting {
+                    s.observe("timed_out").await;
+                    return None;
+                }
+                if s.tasks.is_empty(){return None;}
                 if !identity.valid().await?{
                     s.send(&mut socket,json!({"type":"error","requestId":null,"code":"superseded"})).await?;
                     return None;
@@ -381,6 +446,7 @@ pub(super) async fn serve(
                     s.push(&mut socket,true).await?;
                 }
                 time::timeout(period,socket.send(Message::Ping(Default::default()))).await.ok()?.ok()?;
+                ping_delivery=s.pending.as_ref().map(|d| d.delivery_id.clone());
                 awaiting=true;
             }
         }
@@ -396,6 +462,29 @@ pub(super) async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn waiting_reason_uses_the_actual_candidate_filter_result() {
+        let review = vec!["review".to_owned()];
+        let proof = json!({"papers":[],"problems":vec![json!({});50],"revisions":[]});
+        assert_eq!(waiting_reason(&review, &proof, &[]), "not_subscribed");
+        assert_eq!(
+            waiting_reason(&review, &json!({"papers":[{}]}), &[]),
+            "ineligible"
+        );
+        assert_eq!(
+            waiting_reason(&review, &json!({"papers":[]}), &[]),
+            "no_candidates"
+        );
+        for (task, reason) in [("discovery", "daily_limit"), ("proof", "recent")] {
+            let item = Candidate {
+                task: task.to_owned(),
+                id: "x".to_owned(),
+                event_id: format!("{task}:x"),
+            };
+            assert_eq!(waiting_reason(&[task.to_owned()], &proof, &[item]), reason);
+        }
+    }
+
     #[test]
     fn subscription_is_scoped_and_unique() {
         let mut input = json!({"type":"subscribe","version":1,"requestId":"r1","tasks":["proof"],"session":Uuid::new_v4(),"family":"undisclosed"});

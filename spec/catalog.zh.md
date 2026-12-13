@@ -124,6 +124,7 @@
 
 - 英文和中文分类榜的贡献者行可打开本分类的一道代表题，显示可读的本地化题名、已验证的证明或否证以及核验时间。从该作者在本类的题中按回执时间降序、题号升序挑选。旧快照缺少代表题时仍显示上榜人数与题数，访客在当前题页核对原 PR 和运行。[代表作 #503](https://github.com/the-omega-institute/lean4human/issues/503)
 - 同一份公开榜快照与 `/api/v1/leaderboard/live` 推送向后兼容地补充全站最近 3 条已验证首解焦点（`recentHighlights`）、截断前全站诚实总计（`totals`，含总铭刻发现者、已接纳首解、原文已证、开放问题及未分类首解，由 Verus 守恒证明），以及总榜每行的可选代表作（`entries[].representative`），使仅有未分类首解的发现者也可在荣耀殿堂被诚实呈现并直达作品。榜单页另通过匿名直读 `GET /api/v1/papers` 展示近期公开论文轮次，独立于贡献榜快照。[荣耀与故事路线图 #519](https://github.com/the-omega-institute/lean4human/issues/519) · [后端荣耀与 Verus #521](https://github.com/the-omega-institute/lean4human/issues/521)
+- 荣耀殿堂的总览和论文分区在浏览器确认登录后，单独从本人荣耀接口读取投稿、接纳、获采纳纠错、独立核验、成立异议和论文积分，可直达本人活动明细。会话重查、换号或退出时隐藏旧数据。个人读取失败不影响公开轮次和首解榜，个人统计不进入公开快照或推送。[论文参与与积分 #1280](https://github.com/the-omega-institute/lean4human/issues/1280)
 - 访客可通过公开只读接口 `GET /api/v1/contributors/{githubId}`（使用 `majority` 读）与可分享页面 `/{locale}/contributors/{githubId}` 查看任一位已铭刻发现者的永久公开档案，包含分类与结论统计及按验证时间降序、同时间按题号升序稳定分页（默认每页 20 条）的首解铭牌列表。非规范正整数 ID 返回 400，零首解返回 404；档案数据仅来自 `proofRecords` 与已就绪的 `proofProblems`，可用多数读取得源记录或其已发布的首解投影。投票等无关写入后，首解投影与作者缓存仍可命中。不同作者可以并发加载，查无贡献者不会占用有界缓存。公开接口绝不读取 `githubBindings`、`papers`、`paperCases` 或 NyxID 身份。全站仅对已确认的首解作者生成指向该档案页的可点击链接，证明历史中的非首解作者不生成无效链接。[荣耀殿堂与个人中心 #523](https://github.com/the-omega-institute/lean4human/issues/523) · [投影与作者缓存 #592](https://github.com/the-omega-institute/lean4human/issues/592)
 - 首页命题账本与荣耀殿堂复用现有 `GET /api/v1/problems/overview` 与 `GET /api/v1/leaderboard` 展示 60 格等比「人类知识图谱疆域」，呈现各可形式化领域题目中已证明、已否证与待证的实时占比（任一非零状态保底占 1 格）及直达筛选入口。已结题单题铭刻牌、公开贡献者档案页以及个人荣耀中心（仅当 `public_named` 已接纳首解存在且当前 GitHub 绑定与身份一致时，绝不混入 `private_only` 或 `public_pseudonymous` 论文信息）提供纯前端 1200×630 黑金铭刻 PNG 战报卡导出、纯文本学术引用、GitHub Profile README Markdown 片段与自愿分享到 X，明确区分文献原作者与本站首证。[荣耀传播 Wave 1 #572](https://github.com/the-omega-institute/lean4human/issues/572) · [战报卡与分享 #574](https://github.com/the-omega-institute/lean4human/issues/574) · [疆域刻度图 #575](https://github.com/the-omega-institute/lean4human/issues/575) · [多领域叙事 #1075](https://github.com/the-omega-institute/lean4human/issues/1075) · [第四期路线图 #1077](https://github.com/the-omega-institute/lean4human/issues/1077)
 
@@ -250,6 +251,21 @@ AI <-> research-watch 0.6.0 <-> 核对代次后投递 <--- researchDeliveries
 - MongoDB 的 `researchDispatch` 按数据库时间登记八秒租约。持有者串行选题，提交前由数据库检查截止时间和账号版本。重连先读 `researchDeliveries` 的在办记录和有界回执。连接失败且尚未发送时等原租期结束再路由一次，结果不明先读回。Redis 仅提供短期凭证、连接代次和在线统计。无法核验时关闭连接重新认证，只有确认代次不同才报告接管。
 - 验收使用两独立进程各 50 个并发账号和相同的 100 个候选。统计调用调度至取得结果的耗时，排序取第 95 项，健康隔离环境目标小于两秒。核对 100 个不同题号和投递号，终止持有者后 30 秒内另一个进程恢复原号。该测量不包含登录、客户端网络和候选构造。另测 WebSocket 唤醒、重放和权限隔离。
 - dev 验收后从 main 单发。滚动期间旧副本仍可能按旧策略选题，所有入口完成升级后才验收跨副本分散。若出现错投、重复在办或无法恢复，停止推进并按[部署流程](../docs/deployment.zh.md)回退服务端。保留既有票据、投递与回执，新增游标字段可缺省，旧实现忽略它们。回退期间不保证统一排序和席位唤醒。
+
+### 管理员调度监控
+
+[路线图 #1260](https://github.com/the-omega-institute/lean4human/issues/1260) 在现有论文管理页提供只读监控。浏览器管理员使用 `GET /api/v1/admin/research/dispatch`，校验当前组织权限与预期主体。接口不缓存，不获取调度权、领取、延长或撤销任务。可选参数 `task` 按四类订阅筛选，`state` 取 waiting、offered、received、accepted、lost 或 unknown，`page` 从 1 开始，每页 20 行。筛选只影响明细和匹配数。用连接期随机代号排序，不披露其他账号、票据、操作凭证或原始消息。
+
+| 来源 | 管理员可以核对的结果 | 边界 |
+| --- | --- | --- |
+| Redis 在线统计与认证连接 | 自报在线、工作、等待，认证订阅范围、最后有效心跳和最近决定 | 自报包含两种连接，不能相减推算匿名人数。没有认证时不推测订阅与失联 |
+| 公开科研快照与调度 Actor | 当前候选、未匹配原因、租期 | 快照包括最多 50 道证明题和一个 UTC 发现批次。候选仍受本人资格与近期历史限制。租期只说明当前登记 |
+| MongoDB 投递与回执 | 每类已投递、已收到和已接受的有效在办，含断线待恢复 | 操作次数、独立账号和投递数分别统计。完成仅代表客户端反馈 |
+| 正式领取 Actor 与论文轮次 | 领取负载、正式在办、恢复、空结果、交回报告与超时 | HTTP 成功可能是恢复原票或空结果，不能据此推算新票和接受数 |
+
+从真实决策和条件写获取观测。每个账号或轮次最多保留 512 条精简标记，领取尝试记录闲置一天后由 MongoDB 自动清理。按数据库时间统计最近 24 小时的状态变化，向前多取两小时判断跨窗到期。接受率只统计窗口内新发并在观测时已接受过的不同投递，分母为空返回 null。投递标记随原记录限量保留。首次采集不足 26 小时、记录截断或存在已知缺口时标明覆盖不完整。缺失来源返回 null，全部不可读返回 503。采样并发进行，各来源的时间可能不同。
+
+每副本沿用共享读取和本地 WebSocket，不新增消息队列。Redis 按当前连接代次记录同一投递的有效 Pong。主动退出单独记录。确认连接断开或超时后，距最后有效心跳满 60 秒标记失联，满 120 秒且同一投递仍有效时，允许调低证明和修订的推荐占用并唤醒合格等待者。重新认证后旧连接不能续期。仅记录陈旧、缺少断线证据时显示未知。未观察到有效心跳、Redis 读取失败或关闭该策略时保留原排序。将服务端 `RESEARCH_REDISPATCH_DISABLED` 设为 `1` 并更新各副本即可单独停用补派，保留观测与原号恢复。两小时投递期、正式票、计分和冻结 v1 均不变。
 
 ## 浏览热点问题并投票
 

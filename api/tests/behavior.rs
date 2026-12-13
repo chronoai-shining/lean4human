@@ -1136,6 +1136,15 @@ async fn research_presence_rejects_filters_and_distinguishes_missing_redis_from_
     .await;
 }
 
+async fn prepare_research_fixture(app: &App) {
+    // Keep cold index builds and catalog migrations outside the frame deadline.
+    crate::papers::collection(app).await.unwrap();
+    app.public_problems
+        .evidence_collection(&app.store)
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn research_live_pushes_public_candidates_and_recovers_current_state() {
@@ -1169,6 +1178,7 @@ async fn research_live_pushes_public_candidates_and_recovers_current_state() {
         .insert_one(doc! {"problemId":proof, "stage":"ready", "title":"Test", "tags":[]})
         .await
         .unwrap();
+    prepare_research_fixture(&app).await;
     let server = MockServer::start(router(app.clone()).await.unwrap()).await;
     let path = "/api/v1/research/live";
     let mut first = server.live(path).await;
@@ -1376,6 +1386,8 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
         (client, offer["delivery"].clone(), session)
     }
 
+    prepare_research_fixture(a).await;
+    prepare_research_fixture(b).await;
     let first = MockServer::start(router(a.clone()).await.unwrap()).await;
     let second = MockServer::start(router(b.clone()).await.unwrap()).await;
     let (mut old, alice, _) = open(a, &second, "alice", signed_user("alice")).await;
@@ -3302,7 +3314,45 @@ async fn hot_snapshot_growth_matches_full_rebuild() {
         });
         catalog.insert_many(batch).await.unwrap();
     }
+    // Retained ballots for a withdrawn topic cannot occupy a seat on the board.
+    ballots
+        .insert_one(doc! {"problemId": key(rows), "voter":"retained", "voteCount":99_i64})
+        .await
+        .unwrap();
+    db.run_command(doc! {"profile":2, "filter":{"command.aggregate":"proofProblems"}})
+        .await
+        .unwrap();
     let mut previous = votes::build_shared(&app, None).await.unwrap();
+    db.run_command(doc! {"profile":0}).await.unwrap();
+    let initial: Vec<Value> = serde_json::from_slice(&previous).unwrap();
+    assert_eq!(initial.len(), 20);
+    assert_eq!(initial[0]["problem_id"], key(rows - 1));
+    assert_eq!(initial[0]["vote_count"], 0);
+    let recorded = db.collection::<Document>("system.profile")
+        .find_one(doc! {"command.aggregate":"proofProblems", "command.pipeline.$unionWith":{"$exists":true}})
+        .await.unwrap().unwrap();
+    let command = recorded.get_document("command").unwrap();
+    let plan = db
+        .run_command(doc! {"explain":{
+        "aggregate":"proofProblems", "pipeline":command.get_array("pipeline").unwrap(),
+        "collation":{"locale":"simple"}, "cursor":{}}, "verbosity":"executionStats"})
+        .await
+        .unwrap();
+    for stage in plan
+        .get_array("stages")
+        .unwrap()
+        .iter()
+        .filter_map(|s| s.as_document())
+    {
+        if let Ok(join) = stage.get_document("$lookup") {
+            // Full rebuilds may fetch display data for the winners, but no
+            // per-topic subquery should run once for every open problem.
+            assert!(
+                stage.get_i64("nReturned").unwrap() <= 20,
+                "{join:?} {stage:?}"
+            );
+        }
+    }
     let initial_bytes = previous.len();
     let mut full_times = Vec::with_capacity(samples);
     let mut point_times = Vec::with_capacity(samples);
@@ -4583,6 +4633,40 @@ async fn check_admin_dispatch(
     member: &HeaderMap,
     switched: &HeaderMap,
 ) {
+    let research = "/api/v1/admin/research/dispatch";
+    for (headers, status) in [(&HeaderMap::new(), 401), (member, 403), (switched, 409)] {
+        expect(app, M::GET, research, headers, Value::Null, status).await;
+    }
+    for invalid in [
+        "page=0",
+        "page=-1",
+        "task=all",
+        "state=working",
+        "account=secret",
+        "task=proof&task=review",
+    ] {
+        expect(
+            app,
+            M::GET,
+            &format!("{research}?{invalid}"),
+            admin,
+            Value::Null,
+            400,
+        )
+        .await;
+    }
+    let (status, headers, summary) = call(app, M::GET, research, admin.clone(), Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(summary["subject"], "alice");
+    assert_eq!(summary["scheduler"]["state"], "unassigned");
+    assert_eq!(summary["reviewActor"]["state"], "unassigned");
+    assert_eq!(summary["deliveries"]["review"]["accepted"], 0);
+    assert_eq!(summary["review"]["activeTasks"], 0);
+    assert_eq!(summary["candidates"]["discovery"], 1);
+    assert!(summary["subscriptions"].is_null());
+    assert!(summary["presence"].is_null());
+    assert!(summary["subscribers"].is_null());
     let path = "/api/v1/admin/papers/dispatch";
     for (headers, status) in [(&HeaderMap::new(), 401), (member, 403), (switched, 409)] {
         expect(app, M::GET, path, headers, Value::Null, status).await;
@@ -4657,6 +4741,19 @@ async fn check_admin_dispatch(
         {"id":"secret-due","account":"secret-former","timeoutPenalty":1,"expiresAt":due(-1)}]},
     ];
     papers.insert_many(&rows).await.unwrap();
+    let snapshot = expect(
+        app,
+        M::GET,
+        &format!("{research}?page=2&task=proof&state=waiting"),
+        admin,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(snapshot["review"]["activeAgents"], 21);
+    assert_eq!(snapshot["review"]["activeTasks"], 22);
+    assert_eq!(snapshot["page"], 2);
+    assert!(!snapshot.to_string().contains("secret-"));
     let first = expect(app, M::GET, path, admin, Value::Null, 200).await;
     assert!(first["observedAt"].as_str().unwrap().ends_with('Z'));
     assert_eq!(first["page"], 1);

@@ -458,7 +458,7 @@ impl SnapshotSource for HotProblemsSource {
     }
 }
 
-// verus-boundary 14e2b344fb58f7dd71355abf130e4c4d8fc7fdfed8eb0b573446b7074543f3f2 Execute the ranked public-problem aggregation and decode the returned rows.
+// verus-boundary ae00d7557c5e73b1c97bb57781467339113afa0364190f3693f0528928badea8 Merge MongoDB catalog, receipt and indexed ballot streams for the hot_order ranking, fetch bounded display rows and decode the cursor.
 async fn ranked_problems(
     catalog: &Collection<Document>,
     touched: Option<&[String]>,
@@ -482,30 +482,43 @@ async fn ranked_problems(
         .collect();
     let mut candidates = ready();
     let mut settled = proofs::settled_catalog_rows();
+    let mut numbered = doc! {"voteCount": {"$gte": 1_i64}};
     if let Some(ids) = touched {
         let by_id = doc! {"$in": ids.to_vec()};
         candidates.insert("problemId", by_id.clone());
+        numbered.insert("problemId", by_id.clone());
         settled.insert(0, doc! {"$match": {"problemId": by_id}});
     }
+    // The unique public ID joins the three streams. The ballot index orders
+    // committed counts highest first; a ballot alone cannot publish a row.
     let rows: Vec<HotRow> = catalog
         .aggregate([
             doc! {"$match": candidates},
-            problems::display_tag_fields(),
             doc! {"$project": {
-                "problemId": 1, "title": 1, "translations": 1, "subjects": 1,
-                "tags": 1, "references": 1, "publishedAt": 1
+                "_id": "$problemId", "candidate": {"source": "$_id", "publishedAt": "$publishedAt"}
             }},
             doc! {"$unionWith": {"coll": catalog.name(), "pipeline": settled}},
-            doc! {"$group": {"_id": "$_id", "candidate": {"$first": "$$ROOT"},
-            "settled": {"$max": "$settled"}}},
-            doc! {"$match": {"settled": {"$ne": true}}},
-            doc! {"$replaceWith": "$candidate"},
-            count_lookup(),
-            doc! {"$set": {
-                "voteCount": {"$ifNull": [{"$arrayElemAt": ["$votes.voteCount", 0]}, 0]}
+            doc! {"$unionWith": {"coll": COLLECTION, "pipeline": [
+                {"$match": numbered},
+                {"$sort": {"problemId": 1, "voteCount": -1}},
+                {"$group": {"_id": "$problemId", "voteCount": {"$first": "$voteCount"}}}
+            ]}},
+            doc! {"$group": {
+                "_id": "$_id", "candidate": {"$max": "$candidate"},
+                "settled": {"$max": "$settled"},
+                "voteCount": {"$max": {"$ifNull": ["$voteCount", 0]}}
             }},
-            doc! {"$sort": {"voteCount": -1, "publishedAt": -1, "problemId": -1}},
+            doc! {"$match": {"candidate": {"$ne": Bson::Null}, "settled": {"$ne": true}}},
+            doc! {"$sort": {"voteCount": -1, "candidate.publishedAt": -1, "_id": -1}},
             doc! {"$limit": limit},
+            // Pull display fields only for the selected rows, checking that
+            // the catalog document is still visible under the ranked ID.
+            doc! {"$lookup": {"from": catalog.name(), "localField": "candidate.source",
+                "foreignField": "_id", "as": "display"}},
+            doc! {"$unwind": "$display"},
+            doc! {"$match": {"display.stage": "ready", "$expr": {"$eq": ["$display.problemId", "$_id"]}}},
+            doc! {"$replaceWith": {"$mergeObjects": ["$display", {"voteCount": "$voteCount"}]}},
+            problems::display_tag_fields(),
             doc! {"$project": {
                 "problemId": 1, "publishedAt": 1, "voteCount": 1, "references": 1,
                 "tags": {"$ifNull": ["$tags", []]}, "localized": localized
@@ -514,10 +527,24 @@ async fn ranked_problems(
         .with_type()
         .collation(catalog_collation())
         .max_time(crate::problems::MAX_TIME)
-        .await?
+        .await
+        .map_err(|error| hot_query_error("aggregate", error))?
         .try_collect()
-        .await?;
+        .await
+        .map_err(|error| hot_query_error("cursor", error))?;
     rows.into_iter().map(RankedProblem::from_row).collect()
+}
+
+// verus-boundary bdbe83140c010861e579a161f94b630e4bffc45ea1f0d63add7fadc61d541541 Trace only MongoDB error metadata and forward the original API failure.
+fn hot_query_error(stage: &'static str, error: mongodb::error::Error) -> ApiError {
+    let failure = problems::CatalogFailure::mongo(stage, error);
+    summer::tracing::warn!(
+        event = "hot_query_failed",
+        stage,
+        kind = failure.kind,
+        code = failure.code
+    );
+    failure.into()
 }
 
 impl RankedProblem {

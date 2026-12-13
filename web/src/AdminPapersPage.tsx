@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ArrowLeft, ArrowRight, ArrowUpRight, RefreshCw } from 'lucide-react'
 import type { z } from 'zod'
-import { dispatchSchema, overviewQuery, overviewSchema, presenceSchema } from './adminPapers'
+import { dispatchSchema, overviewQuery, overviewSchema, presenceSchema, researchPath, researchSchema, type ResearchFilters } from './adminPapers'
+import { ResearchDispatch } from './ResearchDispatch'
 import { readAccountSample } from './account'
 import { taskCountdown } from './paperAssignmentModel'
 import { formatEventTime, navigateTo, pageHref, type Locale } from './locale'
@@ -15,22 +16,22 @@ import type { BrowserAccount } from './useBrowserAccount'
 import './adminPapers.css'
 
 type Copy = Record<string, string>
-type Sample<T> = { data?: T; loading: boolean; failed: boolean; lastSample?: string; receivedAt: number }
+type Sample<T> = { path: string; data?: T; loading: boolean; failed: boolean; lastSample?: string; receivedAt: number }
 type AccessError = (code: string) => void
 type DispatchData = z.infer<typeof dispatchSchema>
 
 function useAdminSample<T extends { observedAt: string }>(path: string, schema: z.ZodType<T>, subject: string, onAccessError: AccessError, intervalMs = 0) {
-  const [sample, setSample] = useState<Sample<T>>({ loading: true, failed: false, receivedAt: 0 })
+  const [sample, setSample] = useState<Sample<T>>({ path, loading: true, failed: false, receivedAt: 0 })
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     const controller = new AbortController()
     let timer: number | undefined
     async function read() {
       if (intervalMs && document.visibilityState !== 'visible') return
-      setSample(previous => ({ ...previous, loading: true }))
+      setSample(previous => ({ ...previous, loading: true, failed: false }))
       try {
         const data = await readAccountSample(path, schema, subject, controller.signal)
-        if (!controller.signal.aborted) setSample({ data, lastSample: data.observedAt, receivedAt: performance.now(), loading: false, failed: false })
+        if (!controller.signal.aborted) setSample({ path, data, lastSample: data.observedAt, receivedAt: performance.now(), loading: false, failed: false })
       } catch (error) {
         if (controller.signal.aborted) return
         const code = error instanceof Error ? error.message : ''
@@ -38,14 +39,15 @@ function useAdminSample<T extends { observedAt: string }>(path: string, schema: 
           onAccessError(code)
           return
         }
-        setSample(previous => ({ lastSample: previous.lastSample, receivedAt: 0, loading: false, failed: true }))
+        setSample(previous => ({ path, lastSample: previous.lastSample, receivedAt: 0, loading: false, failed: true }))
       }
       if (intervalMs && !controller.signal.aborted) timer = window.setTimeout(read, intervalMs)
     }
     void read()
     return () => { controller.abort(); window.clearTimeout(timer) }
   }, [path, schema, subject, attempt, intervalMs, onAccessError])
-  return { ...sample, retry: () => setAttempt(n => n + 1) }
+  return { ...sample, loading: sample.loading || sample.path !== path, changing: sample.path !== path,
+    retry: () => setAttempt(n => n + 1) }
 }
 
 function ObservedAt({ value, locale, copy }: { value?: string; locale: Locale; copy: Copy }) {
@@ -122,11 +124,27 @@ function TaskList({ data, receivedAt, locale, copy }: { data: DispatchData; rece
   </ol>
 }
 
+function Research({ locale, subject, onAccessError }: { locale: Locale; subject: string; onAccessError: AccessError }) {
+  const copy = messages(locale, 'adminPapers')
+  const [filters, setFilters] = useState<ResearchFilters>({ page: 1, task: '', state: '' })
+  const sample = useAdminSample(researchPath(filters), researchSchema, subject, onAccessError, 10_000)
+  return <section className="admin-dispatch admin-research" aria-labelledby="admin-research-heading">
+    <div className="admin-panel-heading">
+      <h2 id="admin-research-heading">{copy.research}</h2>
+      <Reload busy={sample.loading} action={sample.retry} copy={copy} />
+    </div>
+    <div className="admin-dispatch-observed"><ObservedAt value={sample.lastSample} locale={locale} copy={copy} />
+      <span className="admin-sampled">{copy.refreshPeriod}</span></div>
+    <ResearchDispatch locale={locale} data={sample.data} loading={sample.loading} failed={sample.failed}
+      changing={sample.changing} filters={filters} onFilter={setFilters} />
+  </section>
+}
+
 function Dispatch({ locale, subject, onAccessError }: { locale: Locale; subject: string; onAccessError: AccessError }) {
   const copy = messages(locale, 'adminPapers')
   const [page, setPage] = useState(1)
   const sample = useAdminSample('/api/v1/admin/papers/dispatch?page=' + page, dispatchSchema, subject, onAccessError, 10_000)
-  const data = sample.data
+  const data = sample.changing ? undefined : sample.data
   return <section className="admin-dispatch" aria-labelledby="admin-dispatch-heading">
     <div className="admin-panel-heading">
       <h2 id="admin-dispatch-heading">{copy.dispatch}</h2>
@@ -218,6 +236,7 @@ function Dashboard({ locale, subject, refreshAccount }: { locale: Locale; subjec
   if (error) return <div className="permission-state"><p role="alert">{copy[error]}</p>
     <button type="button" className="secondary-button" onClick={refreshAccount}>{copy.checkAccount}</button></div>
   return <div className="admin-overview-grid">
+    <Research locale={locale} subject={subject} onAccessError={setError} />
     <Dispatch locale={locale} subject={subject} onAccessError={setError} />
     <Presence locale={locale} subject={subject} onAccessError={setError} />
     <Rounds key={location.search} locale={locale} subject={subject} status={query.get('status')} before={query.get('before')} onAccessError={setError} />

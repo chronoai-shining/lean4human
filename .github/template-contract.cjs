@@ -35,13 +35,17 @@ module.exports = async function guard(github, context, authorization) {
   const requested = context.payload.inputs?.pr
   const candidates = run
     ? await github.paginate(github.rest.pulls.list, {
-        ...repo, state: 'open', base: contract.branch, head: run.head_repository.owner.login + ':' + run.head_branch
+        ...repo, state: 'open', head: run.head_repository.owner.login + ':' + run.head_branch
       })
     : [(await github.rest.pulls.get({ ...repo, pull_number: Number(requested) })).data]
-  const manualHotfix = pr => !run && slug === site && pr.base.ref === 'main' &&
-    pr.head.repo?.full_name === site && pr.head.ref?.startsWith('hotfix/')
-  const matches = candidates.filter(pr => pr.state === 'open' && (pr.base.ref === contract.branch || manualHotfix(pr)) &&
-    (run ? pr.head.sha === run.head_sha && pr.head.repo?.id === run.head_repository.id : pr.number === Number(requested)))
+  const production = pr => slug === site && pr.base.ref === 'main' &&
+    pr.head.repo?.full_name === site &&
+    (pr.head.ref === 'release/current' || pr.head.ref?.startsWith('hotfix/'))
+  const linkedPulls = run?.pull_requests ?? []
+  const matches = candidates.filter(pr => pr.state === 'open' && (pr.base.ref === contract.branch || production(pr)) &&
+    (run ? pr.head.sha === run.head_sha && pr.head.repo?.id === run.head_repository.id &&
+      (linkedPulls.length === 0 || linkedPulls.some(link => link.number === pr.number)) :
+      pr.number === Number(requested)))
   if (matches.length !== 1) throw Error('Expected one open PR with the requested head')
   const { base, head, number } = matches[0]
   const oid = /^[0-9a-f]{40}$/
@@ -49,7 +53,8 @@ module.exports = async function guard(github, context, authorization) {
       !oid.test(head.sha) || !oid.test(base.sha)) throw Error('Invalid repository or PR coordinates')
 
   const check = {
-    ...repo, name: 'Template contract authorization', head_sha: head.sha,
+    ...repo, name: production(matches[0]) ? 'Template contract authorization (main)' : 'Template contract authorization',
+    head_sha: head.sha,
     details_url: 'https://github.com/' + slug + '/actions/runs/' + context.runId,
     status: 'completed', conclusion: 'failure'
   }

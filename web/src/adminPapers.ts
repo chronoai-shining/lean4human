@@ -30,6 +30,50 @@ export const dispatchSchema = z.object({
   })),
 })
 
+export const researchTasks = ['review', 'revision', 'discovery', 'proof'] as const
+export const researchStates = ['waiting', 'offered', 'received', 'accepted', 'lost', 'unknown'] as const
+const task = z.enum(researchTasks)
+const state = z.enum(researchStates)
+const totals = z.object({ events: count, accounts: count })
+const reason = z.enum(['active', 'no_candidates', 'not_subscribed', 'ineligible', 'recent', 'daily_limit',
+  'unavailable', 'disconnected', 'heartbeat_timeout', 'released', 'unknown'])
+export const researchSchema = z.object({
+  subject: z.string(), observedAt: time, page: z.int().positive(), pageSize: z.int().positive(),
+  presence: z.object({ online: count, working: count, waiting: count, observedAt: time }).nullable(),
+  redispatchEnabled: z.boolean(),
+  subscriptions: z.object({
+    observedAt: time, online: count, lost: count, total: count,
+    rows: z.array(z.object({
+      alias: z.string(), tasks: z.array(task), state, reason,
+      heartbeatAt: time.nullable(), decidedAt: time.nullable(), expiresAt: time.nullable(), task: task.nullable(),
+    })),
+  }).nullable(),
+  candidates: z.record(task, count).nullable(),
+  subscribers: z.record(task, count).nullable(),
+  deliveries: z.record(task, z.object({ offered: count, received: count, accepted: count })).nullable(),
+  scheduler: z.object({ state: z.enum(['unassigned', 'leased', 'expired']), leaseUntil: time.nullable() }).nullable(),
+  reviewActor: dispatchSchema.shape.actor.nullable(),
+  review: z.object({ activeAgents: count, activeTasks: count, observedAt: time }).nullable(),
+  history: z.object({
+    observedAt: time, since: time.nullable(), complete: z.boolean(), windowSeconds: z.literal(86400),
+    tasks: z.array(z.object({
+      task, offered: totals, received: totals, accepted: totals, completed: totals, skipped: totals, expired: totals,
+      acceptedOffers: count, acceptanceRate: z.number().min(0).max(1).nullable(),
+    })),
+    review: z.object({
+      requests: totals, empty: totals, issued: totals, resumed: totals, reports: totals, expired: totals, cancelled: totals,
+    }),
+  }).nullable(),
+})
+
+export type ResearchFilters = { page: number; task: string; state: string }
+export function researchPath({ page, task, state }: ResearchFilters) {
+  const query = new URLSearchParams({ page: String(page) })
+  if (task) query.set('task', task)
+  if (state) query.set('state', state)
+  return '/api/v1/admin/research/dispatch?' + query
+}
+
 export function overviewQuery(status: string | null, before: string | null) {
   const query = new URLSearchParams()
   if (status) query.set('status', status)
