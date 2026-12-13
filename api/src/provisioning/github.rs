@@ -743,6 +743,38 @@ impl Archive<'_> {
 }
 
 impl ProofAccess<'_> {
+    // verus-boundary bfb67c9dbeb7c3d8c2e3ea6e985098a866f11ecf53f3f3775a4fedb83357f2d3 Reads the configured owner's official template identity and its default branch with the same resolver as topic creation.
+    pub(crate) async fn official_template(&self) -> Result<TemplatePin, Failure> {
+        ReadSession {
+            github: self.github,
+            token: self.token.clone(),
+            scope: ReadScope::Proof(self.repository),
+            files: Mutex::default(),
+        }
+        .template_pin()
+        .await
+    }
+
+    // verus-boundary 9389e2fda254fce6a8c51cd808c1a177869dd2d739c39a5c8978abce4ecfc952 Requests an installation token scoped to one topic after verifying the official template delta.
+    pub(crate) async fn template_writer(
+        &self,
+        installation: &str,
+    ) -> Result<ProofAccess<'_>, Failure> {
+        let token = self
+            .github
+            .repository_token(
+                installation,
+                self.repository,
+                json!({"contents":"write", "workflows":"write", "pull_requests":"write"}),
+            )
+            .await?;
+        Ok(ProofAccess {
+            repository: self.repository,
+            github: self.github,
+            token,
+        })
+    }
+
     // verus-boundary 7534895187cf1ab7bd131905b4a4277592efc3f9774c7afb26d5aed26d4e32d4 Routes the authorized fixed raw GET through the file mailbox after checking its repository binding and Git object ID.
     pub(crate) async fn pinned_file(
         &self,
@@ -825,7 +857,7 @@ impl ProofAccess<'_> {
         expect_status(response, StatusCode::CREATED, code).await
     }
 
-    // verus-boundary 17ab57c4c13eb209642aeebb67e84e9a184a4c276259ed353d0f763c882d6c34 Rechecks the live rulesets before constructing the merge request pinned to its expected proof head.
+    // verus-boundary 3244737e9e397ffa9c927ef3e86d828d3a8659ecf736ebf4a56ea5636650defe Rechecks the live rulesets before constructing the merge request pinned to its expected proof head.
     pub(crate) async fn prepare_guarded_merge(
         &self,
         installation: &str,
@@ -834,6 +866,7 @@ impl ProofAccess<'_> {
         number: u64,
         revisions: (&str, &str),
         status_url: &str,
+        official_upgrade: bool,
     ) -> Result<RequestBuilder, Failure> {
         let (base, head) = revisions;
         let conflict = FailureCode::ProofRulesetConflict;
@@ -864,9 +897,14 @@ impl ProofAccess<'_> {
             status_url,
         )
         .await?;
+        let permissions = if official_upgrade {
+            json!({"contents":"write","workflows":"write"})
+        } else {
+            json!({"contents":"write"})
+        };
         let token = self
             .github
-            .repository_token(installation, repository, json!({"contents": "write"}))
+            .repository_token(installation, repository, permissions)
             .await?;
         let pull: Value = read(
             self.request(Method::GET, &pull_path),

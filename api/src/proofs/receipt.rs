@@ -1,5 +1,8 @@
 #[path = "book_template.rs"]
 mod book_template;
+#[path = "transfer.rs"]
+mod transfer;
+use transfer::{check_transfer, requested_template};
 
 use super::policy;
 use super::*;
@@ -463,7 +466,7 @@ impl Attempt<'_> {
         }
     }
 
-    // verus-boundary 5f7f97fe4e6e614516625af0ec21055607bc67fc508b9e627ec1c6f0d6195f6b Downloads the named artifact and reads its archive, then assembles BSON citations for the verified target.
+    // verus-boundary 916d1e039c4dfaf2f9e1df62707f8e2977abee1c7e3b88dc2e0dca1d59343dc2 Downloads the named artifact and reads its archive, then assembles BSON citations for the verified target.
     async fn verify_receipt(
         &self,
         app: &App,
@@ -485,8 +488,22 @@ impl Attempt<'_> {
             let (topic, _) = self
                 .check_topic(access, run, pull, &identity, &upload)
                 .await?;
-            let (next_checker, book_release, erratum) =
-                self.check_policy_change(app, access, &identity).await?;
+            let requested = requested_template(&topic.head_branch);
+            let (next_checker, book_release, erratum) = if let Some(revision) = requested {
+                // The signed maintenance attempt checks the current topic's original target.
+                // The portal also binds the entire proposed engineering overlay to official main.
+                let next = book_template::latest(
+                    access,
+                    self.slug,
+                    &identity.base,
+                    &identity.head,
+                    revision,
+                )
+                .await?;
+                (next, Some(revision.to_owned()), None)
+            } else {
+                self.check_policy_change(app, access, &identity).await?
+            };
             let verdict = if erratum.is_some() {
                 TITLE_ERRATUM
             } else {
@@ -517,6 +534,9 @@ impl Attempt<'_> {
                     .get_document_mut("receiptEvidence")
                     .map_err(|_| INVALID_UPGRADE)?
                     .insert("bookTemplateRevision", revision);
+            }
+            if let Some(revision) = requested {
+                citation.insert("officialTemplateRevision", revision);
             }
             return Ok((citation, bytes));
         }
@@ -602,16 +622,17 @@ impl Attempt<'_> {
         ))
     }
 
-    // verus-boundary dd2e131f877fe0e94d0a63665ecac70ab5c0170d016d3fb64942ce905fec56cf Compares GitHub pull ownership and collaborator access against the first recorded solution.
+    // verus-boundary ad835d6c346f470a0d20dd7ab8ae03505e55d00c1ab408062c3481b0e3ecd2fd Compares GitHub pull ownership and collaborator access against the first recorded solution.
     async fn check_proof_author(
         &self,
         app: &App,
         access: &ProofAccess<'_>,
         base: &str,
         policy_upgrade: bool,
-        author: &PullAuthor,
+        current: &CanonicalPull,
     ) -> Verification<()> {
-        if base == self.registration.baseline_sha {
+        let template = policy_upgrade && requested_template(&current.pull.head.branch).is_some();
+        if !template && base == self.registration.baseline_sha {
             return Ok(());
         }
         let inbox = app
@@ -624,9 +645,16 @@ impl Attempt<'_> {
             .repository_owner(access, self.slug, inbox, base, policy_upgrade)
             .await?
         {
-            if !author.can_update(access, self.slug, &owner).await? {
+            if template
+                && check_transfer(access, self.slug, self.repository, &owner, current).await?
+            {
+                return Ok(());
+            }
+            if !current.user.can_update(access, self.slug, &owner).await? {
                 return Err("proof_author_or_write_access_required");
             }
+        } else if template {
+            return Err("accepted_solution_required");
         }
         Ok(())
     }
@@ -948,7 +976,7 @@ impl Attempt<'_> {
         })
     }
 
-    // verus-boundary 79ddadd11ef7a68f13dfda5a659210c123d8b3b9ce53308ed12e7098a44f1694 Reads the current pull, main ref and candidate commit from GitHub and validates their checked tree.
+    // verus-boundary 7557e4430e0e47161498e4ee0e146b6fa452b007bfaf5430c57a3a2e041cbe8c Reads the current pull, main ref and candidate commit from GitHub and validates their checked tree.
     pub(super) async fn current_merge_candidate(
         &self,
         app: &App,
@@ -1001,7 +1029,7 @@ impl Attempt<'_> {
             return Err("topic_main_mismatch");
         }
         topic.check(&current, self, number, base, head)?;
-        self.check_proof_author(app, access, base, policy_upgrade, &current.user)
+        self.check_proof_author(app, access, base, policy_upgrade, &current)
             .await?;
         if current.test_merge_sha()? != merge {
             return Err("merge_candidate_pending");
@@ -1078,11 +1106,12 @@ impl Attempt<'_> {
         Ok(Some(landed.to_owned()))
     }
 
-    // verus-boundary 6618a1d6c977a089fbd4db37ce0a8b60740c3d62b887d4b9dbbb41a264aebfeb Prepares GitHub's guarded merge request with the installation, repository, pull and expected commit IDs.
+    // verus-boundary dfa20daa163d6d89ca11b8acad9b6c61f87aa02fbecaf4b84920d078ce6d830c Prepares GitHub's guarded merge request with the installation, repository, pull and expected commit IDs.
     pub(super) async fn prepare_merge(
         &self,
         access: &ProofAccess<'_>,
         evidence: &MergeEvidence,
+        official_upgrade: bool,
     ) -> Verification<RequestBuilder> {
         let url = format!(
             "https://github.com/{}/actions/runs/{}/attempts/{}",
@@ -1096,6 +1125,7 @@ impl Attempt<'_> {
                 evidence.number,
                 (&evidence.base, &evidence.head),
                 &url,
+                official_upgrade,
             )
             .await
             .map_err(|error| {
@@ -1181,7 +1211,7 @@ pub(super) async fn protected_main(
 }
 
 impl Registration {
-    // verus-boundary d2c05a23a70be20342bbfa69b0b392293bce664e12bf88f3d00e5449cfeb3380 Collects unresolved GitHub pull numbers across all pages using listed_owner_pull before requesting live details or closure.
+    // verus-boundary 3e1cd13ff42dc502110ef03c7b9ce3ca6cdd81f09ca77c25201652f9887d4b8f Collects unresolved GitHub pull numbers across all pages using listed_owner_pull before requesting live details or closure.
     pub(super) async fn close_ineligible_pulls(
         &self,
         access: &ProofAccess<'_>,
@@ -1198,6 +1228,8 @@ impl Registration {
             #[derive(Deserialize)]
             struct ListedPull {
                 number: u64,
+                #[serde(default)]
+                head: Value,
                 #[serde(default)]
                 state: Value,
                 #[serde(default)]
@@ -1228,13 +1260,17 @@ impl Registration {
                     github::has_next_page(response.headers()).ok_or("invalid_github_response")?;
                 let pulls: Vec<ListedPull> = json_body(response).await?;
                 for pull in pulls {
-                    if !policy::listed_owner_pull(
-                        pull.number,
-                        pull.base["repo"]["id"].as_u64() == Some(repository),
-                        pull.state == "open" && pull.base["ref"] == "main",
-                        pull.user["id"].as_u64().unwrap_or(0),
-                        owner_id,
-                    ) {
+                    if pull.head["ref"]
+                        .as_str()
+                        .is_some_and(transfer::fork_request)
+                        || !policy::listed_owner_pull(
+                            pull.number,
+                            pull.base["repo"]["id"].as_u64() == Some(repository),
+                            pull.state == "open" && pull.base["ref"] == "main",
+                            pull.user["id"].as_u64().unwrap_or(0),
+                            owner_id,
+                        )
+                    {
                         numbers.push(pull.number);
                     }
                 }
@@ -1256,7 +1292,7 @@ impl Registration {
         result
     }
 
-    // verus-boundary 81878232a338ed12343d9b99472eab7b7468d6d89781dc568dbf3e0c63d4ddc2 Reads the live pull and contributor permissions before updating its state through GitHub.
+    // verus-boundary 26a5c0b2fa62e9cbdafb7f7c3f920bcc24385dd07a1977c6bca745ff92b019aa Reads the live pull and contributor permissions before updating its state through GitHub.
     async fn close_ineligible_pull(
         &self,
         access: &ProofAccess<'_>,
@@ -1269,6 +1305,9 @@ impl Registration {
         struct OpenPull {
             number: u64,
             base: PullRef,
+            #[serde(default)]
+            head: Option<Value>,
+            draft: Option<bool>,
             state: String,
             user: PullAuthor,
         }
@@ -1277,14 +1316,62 @@ impl Registration {
         if pull.number != number || pull.base.repo.id != repository || pull.user.id == 0 {
             return Err("canonical_pull_request_mismatch");
         }
-        if pull.state == "open"
-            && pull.base.branch == "main"
-            && !pull.user.can_update(access, slug, owner).await?
+        if pull.state != "open" || pull.base.branch != "main" {
+            return Ok(());
+        }
+        let branch = pull
+            .head
+            .as_ref()
+            .and_then(|h| h["ref"].as_str())
+            .unwrap_or("");
+        if transfer::app_pull(&pull.user, branch)
+            && pull
+                .head
+                .as_ref()
+                .is_some_and(|h| h["repo"]["id"] == repository)
         {
+            // The source PR and the original author's rights are checked again at merge.
+            return Ok(());
+        }
+        if !pull.user.can_update(access, slug, owner).await? {
             access
                 .close_pull(&self.installation_id, repository, slug, number)
                 .await
                 .map_err(|_| "pull_closure_unconfirmed")?;
+        } else if pull.draft == Some(false) && transfer::fork_request(branch) {
+            let head: PullRef = serde_json::from_value(pull.head.unwrap_or_default())
+                .map_err(|_| "canonical_pull_request_mismatch")?;
+            if head.repo.id != repository && head.repo.id != 0 {
+                if let Err(reason) = transfer::forward(
+                    self,
+                    access,
+                    slug,
+                    repository,
+                    number,
+                    &pull.base.sha,
+                    &head,
+                )
+                .await
+                {
+                    // A new source commit requires a fresh PR observation, not a retry of this one.
+                    if matches!(
+                        reason,
+                        INVALID_UPGRADE
+                            | "invalid_managed_template_update"
+                            | "official_template_revision_changed"
+                            | "topic_main_mismatch"
+                    ) {
+                        tracing::warn!(
+                            event = "template_transfer_rejected",
+                            repository,
+                            number,
+                            reason
+                        );
+                    } else {
+                        return Err(reason);
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -2582,7 +2669,7 @@ fn read_upgrade_entries(bytes: &[u8]) -> Verification<(Plan, Value)> {
     Ok((plan, elaboration))
 }
 
-// verus-boundary c043d3bdf95951c7bf287fbe90caab26504cb7e08c69f62bf0f91ed7205ced85 Binds the decoded maintenance plan and elaboration to the installed checker and registration.
+// verus-boundary 229156d3eb164180a00c0824248c37bd77b412431edb05f2d308d935d247ce98 Binds the decoded maintenance plan and elaboration to the installed checker and registration.
 fn check_upgrade_archive(
     attempt: &Attempt<'_>,
     run: &Run,
@@ -2595,6 +2682,18 @@ fn check_upgrade_archive(
     let id = &attempt.registration.target_id;
     let target_digest = &attempt.registration.target_digest;
     let valid_hash = |value: &Value| value.as_str().is_some_and(sha256);
+    let requested = run
+        .head_branch
+        .as_deref()
+        .and_then(requested_template)
+        .is_some();
+    let approved = |pin: &str| {
+        policy::maintenance_source(
+            paper_policy(pin).is_some(),
+            policy::upgrade_base(migration_checker(pin)),
+            requested,
+        )
+    };
     if !run.topic_workflow()
         || run.head_repository.id != attempt.repository
         || plan.schema != SCHEMA
@@ -2604,7 +2703,7 @@ fn check_upgrade_archive(
         || identity.repository != attempt.slug
         || identity.head != run.head_sha
         || !sha(&identity.base)
-        || !policy::upgrade_base(migration_checker(&identity.harness_revision))
+        || !approved(&identity.harness_revision)
         || identity.base == attempt.registration.baseline_sha
             && identity.harness_revision != registry.harness_revision
         || identity.contributor_id == 0
@@ -2616,7 +2715,7 @@ fn check_upgrade_archive(
         || registry.schema != "mathesis.paper-targets.v1"
         || registry.repository != attempt.slug
         || registry.branch != "main"
-        || !policy::upgrade_base(migration_checker(&registry.harness_revision))
+        || !approved(&registry.harness_revision)
         || registry.targets.len() != 1
         || !registry
             .targets

@@ -1433,7 +1433,7 @@ fn archived_citation(record: &Document) -> Result<&Document> {
     Ok(citation)
 }
 
-// verus-boundary 7a10bfba0d446e0d0305a6bb034fa9828d73ec2c4fb682d4495dc7e3126f9832 Resolves the observed GitHub merge state against the archived receipt before publishing status.
+// verus-boundary 53ca8da57e4b0f134e0eb89a4668b5580edc8ecd7795a10560c83905c3262dd8 Resolves the observed GitHub merge state against the archived receipt before publishing status.
 async fn reconcile_merge_status(
     app: &App,
     attempt: &receipt::Attempt<'_>,
@@ -1475,7 +1475,8 @@ async fn reconcile_merge_status(
                     "installation_read_unavailable"
                 }
             })?;
-        if citation.get_str("verdict").ok() != Some(receipt::POLICY_UPGRADE)
+        if (citation.get_str("verdict").ok() != Some(receipt::POLICY_UPGRADE)
+            || citation.contains_key("officialTemplateRevision"))
             && attempt
                 .slug
                 .split_once('/')
@@ -1707,7 +1708,7 @@ fn replayable_merge_lock(
     .then_some(id)
 }
 
-// verus-boundary 854324738224682baa71e3f2dcc3267a8ef020ca087d076050f7bde15bec9803 Acquires a MongoDB merge lock, checks protected GitHub state, sends the guarded merge and records its observed landing.
+// verus-boundary 0990e3528b69ac209d9f8d134d391ec31c69ff3de7829fae6b1be3be5dac7f7b Acquires a MongoDB merge lock, checks protected GitHub state, sends the guarded merge and records its observed landing.
 async fn land_verified_attempt(
     app: &App,
     attempt: &receipt::Attempt<'_>,
@@ -1832,7 +1833,11 @@ async fn land_verified_attempt(
         .await
         .map_err(merge_check_error)?;
     let request = attempt
-        .prepare_merge(access, &evidence)
+        .prepare_merge(
+            access,
+            &evidence,
+            verdict == receipt::POLICY_UPGRADE && citation.contains_key("officialTemplateRevision"),
+        )
         .await
         .map_err(merge_check_error)?;
     let lock = ObjectId::new();
