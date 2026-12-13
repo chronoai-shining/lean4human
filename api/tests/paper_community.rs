@@ -437,6 +437,126 @@ async fn private_tree_native_point_grant_and_revocation() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn tree_pause_keeps_the_original_work_problem_and_request_receipt_for_recovery() {
+    let env = mongo_settings();
+    let (app, _server) = fixture_on(env.clone()).await;
+    let owner = || agent("recovery-author");
+    let anon = HeaderMap::new();
+    let sample: Value =
+        serde_json::from_str(include_str!("../../spec/paper-tree-cases.json")).unwrap();
+    let existing = sample["observation"]["problems"][0]["id"].as_str().unwrap();
+    let problems = app
+        .public_problems
+        .evidence_collection(&app.store)
+        .await
+        .unwrap();
+    problems
+        .insert_one(doc! {
+            "problemId":existing,"stage":"ready","title":"Existing theorem",
+            "tags":[{"category":"source","key":"research-paper"}],"tagKeyAliases":[],
+            "publicEvidence":{"status":"proved","version":1_i64},
+            "references":[{"role":"open-as-of","url":"https://arxiv.org/abs/2611.37813",
+                "citation":"Partition functions","locator":"Question 1"}]
+        })
+        .await
+        .unwrap();
+    let catalog = "/api/v1/paper-works?q=2611.37813";
+    let before = expect(&app, M::GET, catalog, &anon, Value::Null, 200).await;
+    assert_eq!(before["total"], 1);
+    let old_url = format!(
+        "/api/v1/paper-works/{}",
+        before["works"][0]["id"].as_str().unwrap()
+    );
+    let old = expect(&app, M::GET, &old_url, &anon, Value::Null, 200).await;
+    assert_eq!(old["problems"][0]["problemId"], existing);
+    assert_eq!(old["problems"][0]["status"], "proved");
+    let base = "/api/v1/account/paper-trees";
+    let key = uuid::Uuid::new_v4().to_string();
+    let mut draft = json!({"requestId":key,"expectedRevision":0,"contentLicense":"CC-BY-4.0",
+        "nodes":[{"key":"root","title":"Unsupplied denominator"}],
+        "edit":{"node":"root","text":"Check $x = x$."},"freeze":true});
+    let saved = expect(&app, M::POST, base, &owner(), draft.clone(), 200).await;
+    let id = saved["treeId"].as_str().unwrap();
+    let reviews = format!("{base}/{id}/reviews");
+    let payload = json!({"revision":1,"node":"root","public":true});
+    let round = expect(&app, M::POST, &reviews, &owner(), payload.clone(), 200).await;
+    let work = auth::sha256(&format!("paper-tree/{id}"));
+    let work_url = format!("/api/v1/paper-works/{work}");
+    let detail = format!("{work_url}/trees/{id}/1?locale=en");
+    let published = expect(&app, M::GET, &detail, &anon, Value::Null, 200).await;
+    let receipt = format!("{base}/requests/{key}");
+    let original = expect(&app, M::GET, &receipt, &owner(), Value::Null, 200).await;
+    draft["treeId"] = json!(id);
+    draft["requestId"] = json!(uuid::Uuid::new_v4().to_string());
+    draft["expectedRevision"] = json!(1);
+    draft["edit"]["text"] = json!("Check $x = x$ for every real number.");
+    let mut disabled = env.clone();
+    disabled.insert("PAPER_TREES_DISABLED".into(), "1".into());
+    let (paused, _second) = fixture_on(disabled).await;
+    expect(&paused, M::POST, base, &owner(), draft.clone(), 404).await;
+    let batch = json!({"requestId":uuid::Uuid::new_v4().to_string(),"node":"root",
+        "expectedRevision":1,"points":[sample["point"]],"contentLicense":"CC-BY-4.0"});
+    expect(
+        &paused,
+        M::POST,
+        &format!("{base}/{id}/points"),
+        &owner(),
+        batch,
+        404,
+    )
+    .await;
+    expect(&paused, M::POST, &reviews, &owner(), payload.clone(), 404).await;
+    expect(&paused, M::GET, &detail, &anon, Value::Null, 404).await;
+    expect(&paused, M::GET, &work_url, &anon, Value::Null, 404).await;
+    assert_eq!(
+        expect(&paused, M::GET, catalog, &anon, Value::Null, 200).await,
+        before
+    );
+    assert_eq!(
+        expect(&paused, M::GET, &old_url, &anon, Value::Null, 200).await,
+        old
+    );
+    let task = expect(
+        &paused,
+        M::POST,
+        &format!("{CLAIM}?trees=true"),
+        &agent("pause-reader"),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert!(task["paper"].is_null());
+    let (fresh, _third) = fixture_on(env).await;
+    assert_eq!(
+        expect(&fresh, M::GET, &old_url, &anon, Value::Null, 200).await,
+        old
+    );
+    assert_eq!(
+        expect(&fresh, M::GET, &receipt, &owner(), Value::Null, 200).await,
+        original
+    );
+    assert_eq!(
+        expect(&fresh, M::GET, &detail, &anon, Value::Null, 200).await,
+        published
+    );
+    let replay = expect(&fresh, M::POST, &reviews, &owner(), payload.clone(), 200).await;
+    assert_eq!(replay["id"], round["id"]);
+    let revoke = format!("{reviews}/{}/unpublish", round["id"].as_str().unwrap());
+    expect(&paused, M::POST, &revoke, &owner(), Value::Null, 200).await;
+    let after_revoke = expect(&fresh, M::POST, &reviews, &owner(), payload, 200).await;
+    assert_eq!(after_revoke["id"], round["id"]);
+    assert_eq!(after_revoke["treeScope"]["public"], false);
+    expect(&fresh, M::GET, &detail, &anon, Value::Null, 404).await;
+    let resumed = expect(&fresh, M::POST, base, &owner(), draft, 200).await;
+    assert_eq!(resumed["revision"], 2);
+    assert_eq!(
+        expect(&fresh, M::GET, &receipt, &owner(), Value::Null, 200).await,
+        original
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn tree_reviewed_leaves_reuse_an_existing_problem_without_a_parent_plan() {
     let (a, _server) = fixture().await;
     let base = "/api/v1/account/paper-trees";

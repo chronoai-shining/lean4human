@@ -176,14 +176,14 @@ struct ClaimOptions {
 }
 
 #[utoipa::path(post,path="/api/v1/papers/review-task",operation_id="claimIndependentPaperReview",params(("trees"=Option<bool>,Query,description="Set true to also review frozen Paper tree nodes. Check the node, its direct children and every point. A tree report must include the assigned reviewDigest.")),security(("NyxIDProxy"=[])),responses((status=200,description="Return the caller's active assignment or assign this caller a random eligible round for two hours. A null paper means no eligible round was available.")))]
-// verus-boundary 11550ba53a02166fa4d67f8b1c0f0b6e998b69f9613a2a9f60b54b59f08bb0f3 Authenticates the reviewer and forwards the assignment request to the dispatch actor.
+// verus-boundary 6ac5835489b120aabf3f3227e2f55e2735727fd67b6910ed0e10e49da958aa48 Authenticates a reader and forwards tree_access to the existing assignment actor.
 async fn claim(
     State(a): State<App>,
     h: HeaderMap,
     Query(q): Query<ClaimOptions>,
 ) -> Result<Json<Value>> {
     let account = principal(&a, &h, true).await?;
-    let result = if q.trees {
+    let result = if publication_policy::paper_tree::tree_access(a.paper_trees_paused, q.trees) {
         crate::paper_dispatch::claim_with_options(&a, &account, true).await?
     } else {
         crate::paper_dispatch::claim(&a, &account).await?

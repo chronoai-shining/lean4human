@@ -3,6 +3,13 @@
 use vstd::prelude::*;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (requested && !paused),
+))]
+pub(crate) fn tree_access(paused: bool, requested: bool) -> bool {
+    requested && !paused
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (count <= 32768 && bytes <= 33554432),
 ))]
 pub(crate) fn graph_fits(count: i64, bytes: i64) -> bool {
