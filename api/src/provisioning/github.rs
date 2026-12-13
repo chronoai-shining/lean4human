@@ -1726,9 +1726,15 @@ impl GitHub {
 // verus-boundary 3fa66d517611ba17cd90515579961f720d37f203ac019ea3fe101926338ecd16 Decode one HTTP entity tag and its compact commit and check the validator using branch_validator_usable.
 fn branch_validator(bytes: &[u8]) -> Option<(reqwest::header::HeaderValue, Commit)> {
     let (tag, prior): (String, Commit) = serde_json::from_slice(bytes).ok()?;
-    let opaque = tag.strip_prefix("W/").unwrap_or(&tag).strip_prefix('"')?.strip_suffix('"')?;
+    let opaque = tag
+        .strip_prefix("W/")
+        .unwrap_or(&tag)
+        .strip_prefix('"')?
+        .strip_suffix('"')?;
     if !crate::repository_policy::branch_validator_usable(
-        opaque.bytes().all(|byte| byte == 0x21 || (0x23..=0x7e).contains(&byte)),
+        opaque
+            .bytes()
+            .all(|byte| byte == 0x21 || (0x23..=0x7e).contains(&byte)),
         valid_sha(&prior.sha),
         valid_sha(&prior.commit.tree.sha),
     ) {
@@ -1741,13 +1747,16 @@ impl<'a> ReadSession<'a> {
     // verus-boundary d11c7da939eef56395dcc7f2c69d85567718aecabe7982f084698e1fb8773048 Bind serialized metadata coordinates to the current deployment, installation, read scope and user grant.
     fn metadata(&self, coordinates: impl Serialize) -> Option<super::file_reads::RedisFile<'_>> {
         let redis = self.github.file_routes.as_ref()?.cache.as_ref()?;
-        Some(super::file_reads::RedisFile::new(redis, &(
-            &self.github.app_id,
-            &self.github.installation_id,
-            self.scope,
-            delegate::fingerprint(),
-            coordinates,
-        )))
+        Some(super::file_reads::RedisFile::new(
+            redis,
+            &(
+                &self.github.app_id,
+                &self.github.installation_id,
+                self.scope,
+                delegate::fingerprint(),
+                coordinates,
+            ),
+        ))
     }
 
     // verus-boundary b2fd58c7f7ae49e9c68891da0c8e3803f49283232e5bca4e2250ea3964ab4ea0 Selects an unexpired scoped comparison cell and applies body_fits to FIFO retention.
@@ -1812,7 +1821,10 @@ impl<'a> ReadSession<'a> {
                     match entry.load().await {
                         Ok(Some(bytes)) => {
                             if let Ok(value) = serde_json::from_slice::<bool>(&bytes) {
-                                tracing::info!(event = "github_ancestry_redis_hit", repository_id = repo.id);
+                                tracing::info!(
+                                    event = "github_ancestry_redis_hit",
+                                    repository_id = repo.id
+                                );
                                 return Ok::<bool, Failure>(value);
                             }
                         }
@@ -1827,10 +1839,17 @@ impl<'a> ReadSession<'a> {
                     .request(Method::GET, &path)
                     .bearer_auth(&self.token);
                 let response = send(request, code).await?;
-                let actual = response.extensions().get::<delegate::UserFingerprint>().map(|f| &f.0);
+                let actual = response
+                    .extensions()
+                    .get::<delegate::UserFingerprint>()
+                    .map(|f| &f.0);
                 if actual != grant.as_ref() {
                     cached = None;
-                    self.github.comparisons.lock().unwrap().retain(|entry| !Arc::ptr_eq(&entry.result, &cell));
+                    self.github
+                        .comparisons
+                        .lock()
+                        .unwrap()
+                        .retain(|entry| !Arc::ptr_eq(&entry.result, &cell));
                 }
                 let response: Value = decode(response, StatusCode::OK, code).await?;
                 let merge_base = response["merge_base_commit"]["sha"].as_str();
@@ -2030,7 +2049,9 @@ impl<'a> ReadSession<'a> {
         } else {
             None
         };
-        let (commit, etag) = self.read_branch(repo_path, branch, error, prior, grant).await?;
+        let (commit, etag) = self
+            .read_branch(repo_path, branch, error, prior, grant)
+            .await?;
         if let (Some(entry), Some(tag)) = (cached, etag) {
             if let Ok(bytes) = serde_json::to_vec(&(tag, &commit)) {
                 entry.store(&bytes, true).await;
@@ -2055,7 +2076,10 @@ impl<'a> ReadSession<'a> {
             request = request.headers(headers);
         }
         let response = send(request, error).await?;
-        let actual = response.extensions().get::<delegate::UserFingerprint>().map(|f| &f.0);
+        let actual = response
+            .extensions()
+            .get::<delegate::UserFingerprint>()
+            .map(|f| &f.0);
         let same_grant = grant.as_ref() == actual;
         if crate::repository_policy::branch_revalidated(
             response.status().as_u16(),
@@ -2776,7 +2800,15 @@ async fn send_logged(
         _ if method == Method::GET || method == Method::HEAD => "github_rest_read_headers",
         _ => "github_rest_write_headers",
     };
-    if let Some(response) = Box::pin(delegate::send(&client, &mut request, code, gate.is_some() && tokens.is_some())).await.map_err(transport)? {
+    if let Some(response) = Box::pin(delegate::send(
+        &client,
+        &mut request,
+        code,
+        gate.is_some() && tokens.is_some(),
+    ))
+    .await
+    .map_err(transport)?
+    {
         return Ok(response);
     }
     if let Some(gate) = &gate {

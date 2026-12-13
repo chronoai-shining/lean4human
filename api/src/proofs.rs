@@ -620,7 +620,9 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
         return Err(BAD_SIGNATURE);
     }
 
-    if headers.get("x-github-event").and_then(|v| v.to_str().ok()) == Some("github_app_authorization") {
+    if headers.get("x-github-event").and_then(|v| v.to_str().ok())
+        == Some("github_app_authorization")
+    {
         return app.github.revoke(app_signature, &body).await;
     }
     if headers.get("x-github-event").and_then(|v| v.to_str().ok()) == Some("pull_request") {

@@ -394,11 +394,18 @@ async fn workspace_inputs_share_one_query_and_retry_only_validated_bytes() {
     let reader = ReadSession::new(&github, "scoped".into(), ReadScope::Target(7));
     let read = || async {
         let batch = super::FileBatch::new([
-            super::REGISTRY, super::ANSWERS[0], super::ANSWERS[1], super::MANUSCRIPT,
+            super::REGISTRY,
+            super::ANSWERS[0],
+            super::ANSWERS[1],
+            super::MANUSCRIPT,
         ]);
         let inputs = super::workspace_inputs(&reader, &repo, &verified, &batch).await?;
         let guide = super::file_with_batch(
-            &reader, &repo, super::MANUSCRIPT, &verified.initial_commit_sha, Some(&batch),
+            &reader,
+            &repo,
+            super::MANUSCRIPT,
+            &verified.initial_commit_sha,
+            Some(&batch),
         )
         .await?;
         assert_eq!(guide, b"Guide\n");

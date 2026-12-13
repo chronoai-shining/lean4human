@@ -569,8 +569,7 @@ pub(super) async fn initialize(
 ) -> Result<Workspace, Failure> {
     let reader = &session.reader;
     let template = FileBatch::new([REGISTRY, ANSWERS[0], ANSWERS[1], MANUSCRIPT]);
-    let (rebound, answers) =
-        workspace_inputs(reader, repository, verified, &template).await?;
+    let (rebound, answers) = workspace_inputs(reader, repository, verified, &template).await?;
     let parent = reader.initial_commit(repository).await?;
     let initial = &verified.initial_commit_sha;
     let guide = || file_with_batch(reader, repository, MANUSCRIPT, initial, Some(&template));
@@ -1526,7 +1525,14 @@ pub(super) async fn read_ready(
     let audit = format!("lean/preparation/{id}/audit.json");
     let paths = [path.as_str(), proposal.as_str(), audit.as_str()];
     let admitted = FileBatch::new(paths);
-    let lean = Box::pin(file_with_batch(session, repository, &path, &head, Some(&admitted))).await?;
+    let lean = Box::pin(file_with_batch(
+        session,
+        repository,
+        &path,
+        &head,
+        Some(&admitted),
+    ))
+    .await?;
     require(
         lean == frozen_lean.as_bytes(),
         FailureCode::TargetPropositionMismatch,
@@ -1540,7 +1546,14 @@ pub(super) async fn read_ready(
         return Ok(None);
     };
     let pull = read_owner_admission(
-        session, repository, &head, id, &registry, &lean, review, (&admitted, paths),
+        session,
+        repository,
+        &head,
+        id,
+        &registry,
+        &lean,
+        review,
+        (&admitted, paths),
     )
     .await?;
     let branch = provider_json(session.target_read(repository, "branches/main")).await?;

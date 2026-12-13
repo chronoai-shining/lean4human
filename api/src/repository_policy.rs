@@ -93,14 +93,26 @@ pub(crate) fn non_prose_publication_field(
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (authorized && person && supported && !service),
 ))]
-pub(crate) fn delegated_caller(authorized: bool, person: bool, supported: bool, service: bool) -> bool {
+pub(crate) fn delegated_caller(
+    authorized: bool,
+    person: bool,
+    supported: bool,
+    service: bool,
+) -> bool {
     authorized && person && supported && !service
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (scoped && get && public_resource && now < expires && !paused),
 ))]
-pub(crate) fn delegate_read(scoped: bool, get: bool, public_resource: bool, now: u64, expires: u64, paused: bool) -> bool {
+pub(crate) fn delegate_read(
+    scoped: bool,
+    get: bool,
+    public_resource: bool,
+    now: u64,
+    expires: u64,
+    paused: bool,
+) -> bool {
     scoped && get && public_resource && now < expires && !paused
 }
 
@@ -110,8 +122,8 @@ pub(crate) fn delegate_read(scoped: bool, get: bool, public_resource: bool, now:
         ((status == 403 || status == 429) && exhausted))),
 ))]
 pub(crate) fn installation_fallback(status: u16, exhausted: bool, retry_after: bool) -> bool {
-    !retry_after && (status == 401 || status == 404 ||
-        ((status == 403 || status == 429) && exhausted))
+    !retry_after
+        && (status == 401 || status == 404 || ((status == 403 || status == 429) && exhausted))
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures

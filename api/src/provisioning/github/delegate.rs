@@ -158,7 +158,9 @@ pub(crate) async fn send(
     let started = std::time::Instant::now();
     let mut response = client.execute(request).await?;
     response.extensions_mut().insert(Method::GET);
-    response.extensions_mut().insert(UserFingerprint(grant.fingerprint.clone()));
+    response
+        .extensions_mut()
+        .insert(UserFingerprint(grant.fingerprint.clone()));
     let info = ResponseDiagnostics::new(code, &response);
     let status = response.status().as_u16();
     let reset = info.reset.unwrap_or_default();

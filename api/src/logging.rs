@@ -72,7 +72,10 @@ pub(super) async fn request(mut request: Request, next: Next) -> Response {
         )
     });
     let mut response = http_request_id()
-        .scope(id, crate::provisioning::github::delegate::scope(next.run(request)))
+        .scope(
+            id,
+            crate::provisioning::github::delegate::scope(next.run(request)),
+        )
         .await;
     response.headers_mut().insert(
         "x-request-id",
