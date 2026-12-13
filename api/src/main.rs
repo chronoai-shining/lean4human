@@ -172,10 +172,11 @@ pub struct Application {
     pull_wakeup: tokio::sync::Notify,
     paper_decisions: papers::decision::Decisions,
     paper_dispatch: paper_dispatch::Dispatch,
+    research_coordinator: live::coordinator::Coordinator,
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary 8868a54530a018a644dcb893722933fa5b8c4d47a0155a25094ee3ac88c574d1 Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
+    // verus-boundary 66bdb81a84308580d50adb931016a665abc7ac685cd17061a819662172646242 Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
@@ -273,6 +274,7 @@ impl Application {
             disclosure_requests: agent_disclosures::Requests::default(),
             paper_decisions: Default::default(),
             paper_dispatch: Default::default(),
+            research_coordinator: Default::default(),
             actor_network,
             browser,
             github,
@@ -503,7 +505,7 @@ async fn rebuild_evidence(id: Option<&str>) -> std::result::Result<(), &'static 
     Ok(())
 }
 
-// verus-boundary 8d6704fd6042fa2dba33327e9be1fad7d3d778a9fb09561d24c8b692193492f0 Starts the Summer runtime, binds the configured TCP socket, starts the portal background services and serves the router with shutdown handling.
+// verus-boundary 1e09ed9753bbe3f32a2f316bc4203999b3b9e9987ae58c4d65c8fdb86aab4d5d Starts the Summer runtime, binds the configured TCP socket, starts the portal background services and serves the router with shutdown handling.
 async fn serve() -> std::result::Result<(), &'static str> {
     let env = env::vars().collect::<Settings>();
     provisioning::github::configure_repository_owner(
@@ -586,6 +588,7 @@ async fn serve() -> std::result::Result<(), &'static str> {
     indexes.abort();
     let _ = indexes.await;
     let dispatch = app.paper_dispatch.shutdown(&app).await;
+    let coordinator = app.research_coordinator.shutdown().await;
     let provisioner = app.problem_provisioner.shutdown().await;
     app.actor_network.shutdown().await;
     let stops = tokio::join!(
@@ -600,6 +603,7 @@ async fn serve() -> std::result::Result<(), &'static str> {
     );
     provisioner.map_err(|_| "stop_github_actors")?;
     dispatch.map_err(|_| "stop_paper_dispatch")?;
+    coordinator.map_err(|_| "stop_research_coordinator")?;
     stops.0.map_err(|_| "stop_leaderboard")?;
     stops.1.map_err(|_| "stop_catalog_taxonomy")?;
     stops.2.map_err(|_| "stop_hot_problems")?;

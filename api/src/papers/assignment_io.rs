@@ -207,7 +207,7 @@ async fn collect_expired(
     Ok(())
 }
 
-// verus-boundary 5020bd928c3a00b3c603f30842a016fed0dd369c03e1325bea99772f647548cd Read existing tickets and sample eligible MongoDB rows for the actor reservation.
+// verus-boundary e2bbadf3ec65b5e35330c76bd31f410da348ef257cde2aafc95b6b70069c2163 Read existing tickets and sample eligible MongoDB rows for the actor, checking the accepted round and phase first under the same guard.
 pub(crate) async fn inspect(app: &App, query: Inspect) -> Result<Inspection> {
     check_reviewer(app, &query.account).await?;
     let rounds = collection(app).await?;
@@ -217,14 +217,35 @@ pub(crate) async fn inspect(app: &App, query: Inspect) -> Result<Inspection> {
         return Ok(Inspection::Existing(task));
     }
     collect_expired(rounds, now, &lease_valid).await?;
-    let mut eligible = candidate_filter(&query.account);
+    // A private delivery is a preference only. Keep the existing random path
+    // available if the delivery store is slow or the accepted phase has changed.
+    let mut preferred = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        crate::live::ledger::preferred_review(app, &query.account),
+    )
+    .await
+    .ok()
+    .and_then(|result| result.ok())
+    .flatten()
+    .and_then(|(id, phase)| ObjectId::parse_str(id).ok().map(|id| (id, phase)));
     // One more distinct round than all outstanding requests prevents a random
     // sample made entirely of locally reserved candidates from hiding a free round.
     let limit = crate::paper_dispatch::PENDING_LIMIT + 1;
     let mut candidates = Vec::new();
     let mut examined = Vec::new();
     while candidates.len() < limit {
-        let wanted = limit - candidates.len();
+        let mut eligible = candidate_filter(&query.account);
+        let pinned = preferred.is_some();
+        let wanted = if let Some((id, phase)) = preferred.take() {
+            eligible.insert("_id", id);
+            eligible.insert("$and", vec![doc! {"status":phase}]);
+            1
+        } else {
+            if !examined.is_empty() {
+                eligible.insert("_id", doc! {"$nin":&examined});
+            }
+            limit - candidates.len()
+        };
         let mut rows = rounds
             .aggregate([
                 doc! {"$match":&eligible},
@@ -259,10 +280,9 @@ pub(crate) async fn inspect(app: &App, query: Inspect) -> Result<Inspection> {
                 guard: revision(&row)?,
             });
         }
-        if count < wanted {
+        if !pinned && count < wanted {
             break;
         }
-        eligible.insert("_id", doc! {"$nin":&examined});
     }
     if candidates.is_empty() {
         if let Some(task) =
@@ -284,7 +304,7 @@ fn candidate_filter(account: &str) -> Document {
 }
 
 // Reading a notification must never claim an invitation or settle a late ticket.
-// verus-boundary f6d11625816be5c3df1136b9ab8cc4413a0afffbc58ea8d8cfc82b9dbff3f915 Read the allowed public round IDs without settling or acquiring any MongoDB tickets.
+// verus-boundary de3e500b1e1f3a65eef86caf963459e2b396e4b109caffe0152912e029a560c9 Apply the seat predicate to a read-only MongoDB projection of live tickets at the same observation time.
 pub(crate) async fn review_hints(app: &App, account: &str) -> Result<Vec<(String, String)>> {
     match check_reviewer(app, account).await {
         Ok(()) => (),
@@ -292,15 +312,21 @@ pub(crate) async fn review_hints(app: &App, account: &str) -> Result<Vec<(String
         Err(e) => return Err(e),
     }
     let rounds = collection(app).await?;
-    if rounds.find_one(doc!{"status":{"$in":REVIEWABLE.to_vec()},"tickets":{"$elemMatch":{"account":account,"expiresAt":{"$gt":DateTime::now()}}}})
+    let now = DateTime::now();
+    if rounds.find_one(doc!{"status":{"$in":REVIEWABLE.to_vec()},"tickets":{"$elemMatch":{"account":account,"expiresAt":{"$gt":now}}}})
         .projection(doc!{"_id":1}).await?.is_some() {
         return Ok(Vec::new());
     }
     let mut rows = rounds
-        .find(candidate_filter(account))
-        .projection(doc! {"status":1,"decisionSlot":1,"reviewAuthors":1,"owner":1,"supersedes":1})
-        .sort(doc! {"status":1,"_id":-1})
-        .limit(4096)
+        .aggregate([
+            doc! {"$match":{"status":{"$in":REVIEWABLE.to_vec()}}},
+            doc! {"$set":{"tickets":{"$filter":{"input":{"$ifNull":["$tickets",[]]},
+                "as":"t","cond":{"$gt":["$$t.expiresAt",now]}}}}},
+            doc! {"$match":candidate_filter(account)},
+            doc! {"$project":{"status":1,"decisionSlot":1,"reviewAuthors":1,"owner":1,"supersedes":1}},
+            doc! {"$sort":{"status":1,"_id":-1}},
+            doc! {"$limit":4096},
+        ])
         .await?;
     let mut hints = Vec::new();
     while let Some(row) = rows.try_next().await? {

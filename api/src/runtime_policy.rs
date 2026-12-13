@@ -238,6 +238,21 @@ pub fn research_rank(index: usize, previous: usize) -> usize {
     }
 }
 
+/// Within a task, prefer smaller active groups. At equal load, resume immediately
+/// after the previous item before considering the wrapped prefix.
+#[cfg_attr(verus_keep_ghost, verus_spec(key => ensures
+    key.0 == active,
+    key.1 == (previous.is_some() && index <= previous.unwrap()),
+    key.2 == index,
+))]
+pub fn research_position(active: u64, index: usize, previous: Option<usize>) -> (u64, bool, usize) {
+    (
+        active,
+        matches!(previous, Some(last) if index <= last),
+        index,
+    )
+}
+
 pub enum SocketEvent {
     Pong,
     Ping,

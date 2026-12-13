@@ -15,8 +15,9 @@ use tokio::{sync::watch, time};
 use uuid::Uuid;
 
 pub(crate) mod binding;
+pub(crate) mod coordinator;
 mod dispatch;
-mod ledger;
+pub(crate) mod ledger;
 
 const UNAVAILABLE: &str = r#"{"type":"unavailable"}"#;
 pub(super) const MAX_CONNECTIONS: usize = 4096;
@@ -167,6 +168,7 @@ where
 /// the producer lock if the current reader leaves.
 pub(super) struct Research {
     feed: Feed,
+    seats: watch::Sender<Vec<(i64, i32)>>,
     driver: tokio::sync::Mutex<()>,
 }
 
@@ -178,7 +180,7 @@ pub(super) async fn research(
     open_research(app, upgrade, None)
 }
 
-// verus-boundary 388985c4ec5d9096ccad2116f4b076668379894ec85e398a5a537cb16ae40da8 Attach the shared watch feed and release the connection and Redis leases at shutdown.
+// verus-boundary 0909fa7ff7e526dcb6ddf6c57b789fa1290c1b3a8cda0c5608ccce1edc059ce8 Attach the shared watch feed and release the connection and Redis leases at shutdown.
 fn open_research(
     app: App,
     upgrade: WebSocketUpgrade,
@@ -191,6 +193,7 @@ fn open_research(
             current.upgrade().unwrap_or_else(|| {
                 let session = Arc::new(Research {
                     feed: Feed(watch::Sender::new(Publication::default())),
+                    seats: watch::Sender::new(Vec::new()),
                     driver: Default::default(),
                 });
                 *current = Arc::downgrade(&session);
@@ -208,7 +211,14 @@ fn open_research(
             if let Some(identity) = &binding {
                 let _ = time::timeout(
                     Duration::from_secs(900),
-                    dispatch::serve(socket, updates, &mut observer, &app, identity),
+                    dispatch::serve(
+                        socket,
+                        updates,
+                        session.seats.subscribe(),
+                        &mut observer,
+                        &app,
+                        identity,
+                    ),
                 )
                 .await;
             } else {
@@ -227,7 +237,7 @@ fn open_research(
 }
 
 impl Research {
-    // verus-boundary a8a64dbe6048e4b435f43f3517a26e4e29336c5160ff356c8d96e23478fb25a5 Serialize timed database reads with a Tokio mutex and forward their result through publish_distinct.
+    // verus-boundary 381c028fb851bd01f41a3c6b5b53a8dcb3b098b782b41c7626f9197250aa8ae4 Forward one timed MongoDB read into independent public and private Tokio watch channels.
     async fn publish(&self, app: &App) {
         let _driver = self.driver.lock().await;
         let mut ticks = time::interval(Duration::from_secs(5));
@@ -236,19 +246,33 @@ impl Research {
             ticks.tick().await;
             let frame = time::timeout(Duration::from_secs(10), research_snapshot(app)).await;
             match frame {
-                Ok(Ok(snapshot)) => self.feed.publish_distinct(&snapshot),
+                Ok(Ok((snapshot, seats))) => {
+                    self.feed.publish_distinct(&snapshot);
+                    // No ticket data in the public frame. Include invitations so
+                    // an expired invitation also wakes its previously busy owner.
+                    self.seats.send_if_modified(|old| {
+                        if *old == seats {
+                            return false;
+                        }
+                        *old = seats;
+                        true
+                    });
+                }
                 _ => self.feed.publish_distinct(&json!({"type":"unavailable"})),
             }
         }
     }
 }
 
-// verus-boundary cc4e5625031aec4e58783eb5b6bc98d3c331aa9d3ee9c1226dbad3d6d7da9d75 Project public review rounds, available editions and unproved problems from MongoDB, bound both paper lists with complete_research_page and encode the UTC discovery window.
-async fn research_snapshot(app: &App) -> super::Result<serde_json::Value> {
+// verus-boundary 6a8028fc0d4629ba614b787d5767cfec4a7d40dcfbb57ff95d8591e7f71e9502 Project public rows and private revision and ticket counts from MongoDB and bound result sizes with complete_research_page.
+async fn research_snapshot(app: &App) -> super::Result<(serde_json::Value, Vec<(i64, i32)>)> {
     #[derive(serde::Deserialize)]
     struct Round {
         _id: ObjectId,
         status: String,
+        #[serde(default, rename = "reviewRevision")]
+        revision: i64,
+        active: i32,
     }
     #[derive(serde::Deserialize)]
     struct Problem {
@@ -263,17 +287,21 @@ async fn research_snapshot(app: &App) -> super::Result<serde_json::Value> {
     let mut cursor = rounds
         .clone_with_type::<Round>()
         .find(doc! {"status":{"$in":["adjudicating","pending"]}})
-        .projection(doc! {"_id":1,"status":1})
+        .projection(doc! {"_id":1,"status":1,"reviewRevision":1,
+        "active":{"$size":{"$filter":{"input":{"$ifNull":["$tickets",[]]},
+        "as":"t","cond":{"$gt":["$$t.expiresAt",mongodb::bson::DateTime::now()]}}}}})
         .sort(doc! {"status":1,"_id":-1})
         .limit(4097)
         .max_time(Duration::from_secs(3))
         .await?;
     let mut papers = Vec::new();
+    let mut seats = Vec::new();
     while let Some(row) = cursor.try_next().await? {
         if !crate::runtime_policy::complete_research_page(papers.len() + 1) {
             return Err(unavailable);
         }
         papers.push(json!({"id": row._id.to_hex(), "status":row.status}));
+        seats.push((row.revision, row.active));
     }
     // A competing public plan or ongoing review blocks the entire edition,
     // even if the most recent submission was returned for changes.
@@ -318,10 +346,11 @@ async fn research_snapshot(app: &App) -> super::Result<serde_json::Value> {
         .map_ok(|row| json!({"problemId":row.id,"status":"unproved"}))
         .try_collect()
         .await?;
-    Ok(
+    Ok((
         json!({"type":"research", "presenceVersion":1, "papers":papers,"problems":problems,
         "revisions":revisions,"discoveryDay":crate::identity::now() / 86_400}),
-    )
+        seats,
+    ))
 }
 
 #[utoipa::path(get,path="/api/v1/research/presence",operation_id="readResearchPresence",
