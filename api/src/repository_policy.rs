@@ -10,6 +10,33 @@ pub const MAX_ID_BYTES: usize = 100;
 #[cfg_attr(verus_keep_ghost, verus_spec)]
 pub const MAX_SLUG_BYTES: usize = MAX_ID_BYTES - 21 - 16;
 
+/// Only the portal's recorded, merged admission is known not to be a solution.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (
+    admission > 0 && number == admission && merged && same_repository && !more
+)))]
+pub(crate) fn only_admission(
+    admission: u64,
+    number: u64,
+    merged: bool,
+    same_repository: bool,
+    more: bool,
+) -> bool {
+    admission > 0 && number == admission && merged && same_repository && !more
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (
+    administrator && same_version && same_repository && (ready || awaiting_input)
+)))]
+pub(crate) fn may_archive(
+    administrator: bool,
+    same_version: bool,
+    same_repository: bool,
+    ready: bool,
+    awaiting_input: bool,
+) -> bool {
+    administrator && same_version && same_repository && (ready || awaiting_input)
+}
+
 /// Only the public statement, assumptions, Lean source and typed reference URL
 /// have non-prose grammars. Other fields, including new metadata, default to prose.
 #[derive(Clone, Copy)]

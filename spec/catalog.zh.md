@@ -196,6 +196,7 @@
 - 组织管理员可在组织权限中为活跃且归本组织管理的 NyxID General 服务账号授予或撤销 `problem.publish`。获准账号可用带 `lean4human:problem.publish` scope 的 `client_credentials` 访问令牌提交已保存的版本。API 核对令牌签名、签发方、受众、有效期和 NyxID 令牌状态，并按同一组织动作规则检查获准角色或服务账号 ID。代理使用签名声明，直连服务账号使用实时 UserInfo 声明。两者都须满足已配置的任一完整条件组，缺少必需字段的条件组不能通过。发布授权适用于完整题面和已保存版本的发布，以及对同一已编号记录恢复建仓。
 
 - 首次发布需要题名、数学原文和 Lean 陈述。请求只提交已保存的版本号。服务端冻结该版本的题名、原文、来源、假设和 Lean 陈述，同时记录发布者和永久题号。冻结 Lean 输入格式，完整文件保持原字节，封闭 Prop 表达式生成确定的 `wishpool_target_prop` 模块。
+- 具有 `problem.publish` 权限的部署组织管理员可先归档无人投稿的题目。用管理员详情的内部 ID 调用 `POST /api/v1/admin/problems/{id}/archive`，请求示例为 `{"revision":3,"repositoryId":"1234567","archived":true}`。只允许已就绪题仓的原准入合并 PR，尚未生成首稿的题仓须无 PR。发现其他 PR、站内证明或否证活动、待处理投稿或无法核实身份时停止归档。中断在 `archiving` 时可重送原请求。返回 `archived` 后原题退出公开目录，仓库原址只读，资料及历史保留。用当前版本向同一接口提交 `archived: false` 可恢复原来的发布状态和仓库写入。如需重新发题，按已有流程另建新题。[验收 #1183](https://github.com/the-omega-institute/lean4human/issues/1183)
 - 首次发布在冻结草稿、分配题号及请求建仓之前，使用固定版本的 Mathesis 检查实际要写入 GitHub 的 `Target.lean` 字节。检查失败时返回 HTTP 400，包含 `invalid_lean_target` 和验证器的原始诊断。管理员可以编辑草稿后重新提交。[发布前检查 #68](https://github.com/the-omega-institute/lean4human/issues/68)
 - 各学科共用命题仓名格式。首次发布时，服务端从草稿 ObjectId 生成 UTC 日期时间与至少四位的十六进制短尾码，冻结英文命题短句和完整题号。新短句采用 PascalCase，以大写英文字母开头，仅含 ASCII 字母和数字，长 1 至 63 个字符。例如 `AddingZeroPreservesEveryNat`。题名过长时由发布者用完整英文单词改写，既有题号和原请求重放沿用原拼写。发生碰撞时原子延长尾码。并发发起或重启后重送同一草稿版本，均读取该草稿原来的题号。公开查询仅接受正式题号。
 - 管理员可用 `POST /api/v1/admin/problems/{id}/recover` 按原 BSON ObjectId 从已编号发布记录的检查点继续建仓。请求无需提交编辑版本。
