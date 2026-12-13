@@ -459,7 +459,7 @@ impl Observer {
     }
 }
 
-// verus-boundary 1d3fa3c915b8b4e55d26834542407cf84ada94b22d074a70614850daec4fe702 Exchange bounded WebSocket frames, flush peer close replies and drive verified socket_step heartbeats.
+// verus-boundary a23634d83e0c48a24a3a073ed5e6d659bb7018f556150be0ff280e6016c7ff21 Exchange bounded WebSocket frames, flush peer close replies before relay teardown and drive verified socket_step heartbeats.
 async fn stream(
     mut socket: WebSocket,
     mut updates: watch::Receiver<Publication>,
@@ -496,7 +496,10 @@ async fn stream(
             frame = socket.recv() => match frame {
                 Some(Ok(Message::Close(_))) => {
                     // Tungstenite queued the reply on read. Flush it before dropping the socket.
-                    let _ = time::timeout(heartbeat, socket.flush()).await;
+                    if matches!(time::timeout(heartbeat, socket.flush()).await, Ok(Ok(()))) {
+                        // An immediate upstream EOF can overtake the reply at the public relay.
+                        time::sleep(Duration::from_millis(250)).await;
+                    }
                     return;
                 }
                 Some(Ok(Message::Text(text))) => {
@@ -711,6 +714,7 @@ pub(crate) mod tests {
         time::timeout(Duration::from_secs(3), async {
             drop(lost);
             invalid.send(Message::Binary(vec![1].into())).await.unwrap();
+            let closing = time::Instant::now();
             coded.close(Some(done.clone())).await.unwrap();
             empty.close(None).await.unwrap();
             assert_eq!(
@@ -725,6 +729,7 @@ pub(crate) mod tests {
                 )))
             ));
             drop(slots.acquire_many(4).await.unwrap());
+            assert!(closing.elapsed() >= Duration::from_millis(250));
         })
         .await
         .expect("close handshake or slot release timed out");
