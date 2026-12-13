@@ -488,185 +488,6 @@ pub(crate) struct ProofAccess<'a> {
     token: String,
 }
 
-#[derive(Deserialize)]
-struct ArchiveState {
-    #[serde(flatten)]
-    repo: Repository,
-    archived: bool,
-}
-
-pub(crate) struct Retirement<'a> {
-    access: ProofAccess<'a>,
-    installation: String,
-    pub(crate) archive: String,
-    original: String,
-    admission: u64,
-    archived: bool,
-    renamed: bool,
-}
-
-impl super::ProblemProvisioner {
-    // verus-boundary 391c5a4ddf7fbdb2c8fbf51d5a66dab78c1b7594e4a6fa98c7a7fb0708684087 Checks the saved installation and GitHub repository against own_repository, then reads both pinned template trees.
-    pub(crate) async fn retirement(
-        &self,
-        row: &mongodb::bson::Document,
-        admission: u64,
-        resuming: bool,
-    ) -> Result<Retirement<'_>, Failure> {
-        let conflict = FailureCode::RepositoryConflict;
-        let saved: super::Publication =
-            mongodb::bson::deserialize_from_document(row.clone()).map_err(|_| conflict)?;
-        let Some(super::Status {
-            checkpoint: super::Checkpoint::Ready { intent, .. },
-            ..
-        }) = saved.provisioning
-        else {
-            return Err(conflict.into());
-        };
-        let old = saved.repository.ok_or(conflict)?;
-        if !valid_id(&old.id)
-            || !valid_sha(&old.initial_tree_sha)
-            || old.initial_tree_sha != intent.template.tree_sha
-            || old.default_branch != "main"
-        {
-            return Err(conflict.into());
-        }
-        let github = self
-            .github
-            .as_ref()
-            .ok_or(FailureCode::GithubAppNotConfigured)?;
-        let session = github.installation().await?;
-        if session.owner_id != intent.owner_id || session.installation_id != old.installation_id {
-            return Err(FailureCode::InstallationScope.into());
-        }
-        let id = old.id.parse().map_err(|_| conflict)?;
-        let access = github.proof_access(&old.installation_id, id).await?;
-        let state: ArchiveState = read(
-            access.request(Method::GET, &format!("repositories/{id}")),
-            StatusCode::OK,
-            FailureCode::RepositoryUnavailable,
-        )
-        .await?;
-        let repo = state.repo;
-        let archive = format!("retired-{id}");
-        let renamed = resuming && repo.full_name == format!("{}/{archive}", repository_owner());
-        let expected = if renamed { &archive } else { &saved.problem_id };
-        if state.archived && !resuming
-            || repo.default_branch != "main"
-            || !crate::publication_policy::own_repository(crate::publication_policy::Repository {
-                id: repo.id,
-                owner: repo.owner.id.to_string() == intent.owner_id
-                    && repo.owner.login == repository_owner(),
-                name: repo.full_name == format!("{}/{expected}", repository_owner()),
-                public: !repo.private && repo.visibility.as_deref() == Some("public"),
-                template: repo
-                    .template_repository
-                    .as_ref()
-                    .is_none_or(|t| t.id.to_string() == intent.template.id),
-                saved_id_matches: Some(repo.id == id),
-                marker_matches: repo.description.as_deref() == Some(&intent.description),
-            })
-        {
-            return Err(conflict.into());
-        }
-        if !state.archived && !row.contains_key("restoreRepository") {
-            let next = session.reader.replacement_template().await?;
-            if old.initial_tree_sha == next.tree_sha {
-                return Err(conflict.into());
-            }
-        }
-        Ok(Retirement {
-            access,
-            installation: old.installation_id,
-            archive,
-            original: saved.problem_id,
-            admission,
-            archived: state.archived,
-            renamed,
-        })
-    }
-}
-
-impl Retirement<'_> {
-    // verus-boundary bae3318f6f99e8e7cae40fe6e83bc8e7cab895810f69d05b9a8fa7dffe6958b4 Decodes the complete GitHub PR list and applies only_admission to the registered admission.
-    pub(crate) async fn only_admission(&self) -> Result<bool, Failure> {
-        let id = self.access.repository;
-        let path = format!("repositories/{id}/pulls?state=all&per_page=2");
-        let error = FailureCode::RepositoryUnavailable;
-        let response = send(self.access.request(Method::GET, &path), error).await?;
-        let more = has_next_page(response.headers()).ok_or(error)?;
-        let pulls: Vec<Value> = decode(response, StatusCode::OK, error).await?;
-        let [pull] = pulls.as_slice() else {
-            return if pulls.is_empty() {
-                Err(error.into())
-            } else {
-                Ok(false)
-            };
-        };
-        Ok(crate::repository_policy::only_admission(
-            self.admission,
-            pull["number"].as_u64().ok_or(error)?,
-            pull["state"] == "closed" && pull["merged_at"].is_string(),
-            pull["base"]["repo"]["id"] == id && pull["base"]["ref"] == "main",
-            more,
-        ))
-    }
-
-    // verus-boundary 4ebd721b731ceec8f5b98dfb735cf6a6fba42b42894350ebde9f7730bbd934c7 Sends an ID-scoped administration PATCH and checks the returned repository identity and archive state.
-    async fn update(&self, changes: Value, expected: &str, archived: bool) -> Result<(), Failure> {
-        let github = self.access.github;
-        let id = self.access.repository;
-        let token = github
-            .repository_token(&self.installation, id, json!({"administration":"write"}))
-            .await?;
-        let state: ArchiveState = read(
-            github
-                .request(Method::PATCH, &format!("repositories/{id}"))
-                .bearer_auth(token)
-                .json(&changes),
-            StatusCode::OK,
-            FailureCode::RepositoryUnavailable,
-        )
-        .await?;
-        if state.repo.id != id
-            || state.repo.full_name != format!("{}/{expected}", repository_owner())
-            || state.archived != archived
-        {
-            return Err(FailureCode::RepositoryConflict.into());
-        }
-        Ok(())
-    }
-
-    // verus-boundary 027e5164169857f00514707f9a881786f4261e8c63c46d47a67967e7f569944b Uses the observed archive state to resume the GitHub rename and archive request.
-    pub(crate) async fn retire(&self) -> Result<(), Failure> {
-        if self.archived && !self.renamed {
-            return Err(FailureCode::RepositoryConflict.into());
-        }
-        if !self.archived {
-            self.update(
-                json!({"name":self.archive, "archived":true}),
-                &self.archive,
-                true,
-            )
-            .await?;
-        }
-        Ok(())
-    }
-
-    // verus-boundary e0b4a92f4304c0514fdd761caab3398f3fc5672afbbe739e5e839b32f853b364 Restores writability and the public name from GitHub's observed state after a conflicting submission.
-    pub(crate) async fn restore(&self) -> Result<(), Failure> {
-        if self.archived {
-            self.update(json!({"archived":false}), &self.archive, false)
-                .await?;
-        }
-        if self.renamed {
-            self.update(json!({"name":self.original}), &self.original, false)
-                .await?;
-        }
-        Ok(())
-    }
-}
-
 impl ProofAccess<'_> {
     // verus-boundary 7534895187cf1ab7bd131905b4a4277592efc3f9774c7afb26d5aed26d4e32d4 Routes the authorized fixed raw GET through the file mailbox after checking its repository binding and Git object ID.
     pub(crate) async fn pinned_file(
@@ -1802,23 +1623,8 @@ impl<'a> ReadSession<'a> {
         Ok(Some(commit))
     }
 
-    // verus-boundary 555309dd0e9cdadfb01bec44961bac1c8f4fdc70de2e793161b95984fc0a36dc Checks the selected template name and repository identity before reading its main commit and root tree.
+    // verus-boundary 49b575683abb900b672d1a79cc282e338cf41551e029d56a8f246b772ef5b0dd Checks the selected template name and repository identity before reading its main commit and root tree.
     pub(super) async fn template_pin(&self) -> Result<TemplatePin, Failure> {
-        self.template_source_pin().await.map(|(_, pin)| pin)
-    }
-
-    // verus-boundary 8610b1a600944f7c9ed3914a449ab76a781fede02a52b7d98804c4583e69aac4 Reads the verified template tree and requires the protected problem input declaration.
-    pub(super) async fn replacement_template(&self) -> Result<TemplatePin, Failure> {
-        let (repo, pin) = self.template_source_pin().await?;
-        let tree = super::target::git_tree(self, &repo, &pin.tree_sha).await?;
-        if !super::target::problem_input::supports_input(&tree)? {
-            return Err(FailureCode::TemplateUnavailable.into());
-        }
-        Ok(pin)
-    }
-
-    // verus-boundary fae77a98a0be4866aa3c4f935df801450278262b06c56696785d6c8cfbc06674 Checks the configured template identity and reads its default branch commit and tree from GitHub.
-    async fn template_source_pin(&self) -> Result<(Repository, TemplatePin), Failure> {
         let (template, expected_id) = template_source(repository_owner());
         let repo: Repository = read(
             self.github
@@ -1847,14 +1653,11 @@ impl<'a> ReadSession<'a> {
                 FailureCode::TemplateUnavailable,
             )
             .await?;
-        Ok((
-            repo,
-            TemplatePin {
-                id: expected_id.to_string(),
-                commit_sha: commit.sha,
-                tree_sha: commit.commit.tree.sha,
-            },
-        ))
+        Ok(TemplatePin {
+            id: repo.id.to_string(),
+            commit_sha: commit.sha,
+            tree_sha: commit.commit.tree.sha,
+        })
     }
 
     // verus-boundary 0ffebe23e0a6070acc68cfbcb91f82eab64d9a716e342ad5ef16d15cd294f82d Sends the scoped branch lookup and decodes the provider's commit response.
@@ -2479,8 +2282,8 @@ impl Session<'_> {
     }
 }
 
-// verus-boundary 0deef7b3a49583238f6fed76e3bafabeec24e79bf9f6c91b2b52dc64e18be6e1 Parses the provider id as u64 and supplies its decimal round trip to github_id.
-pub(crate) fn valid_id(id: &str) -> bool {
+// verus-boundary 7a223ffba7c6d13eead6026b43538695243fcb0d0aaa1622cbc0917a68fdc44f Parses the provider id as u64 and supplies its decimal round trip to github_id.
+fn valid_id(id: &str) -> bool {
     id.parse::<u64>()
         .is_ok_and(|value| crate::repository_policy::github_id(value, value.to_string() == id))
 }
