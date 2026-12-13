@@ -833,6 +833,176 @@ async fn tree_pause_keeps_the_original_work_problem_and_request_receipt_for_reco
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn public_edition_keeps_separate_totals_after_a_local_target_is_withdrawn() {
+    let (app, _server) = fixture().await;
+    let base = "/api/v1/account/paper-trees";
+    let owner = browser(&app, "statistics-owner", None);
+    let anon = HeaderMap::new();
+    let sample: Value =
+        serde_json::from_str(include_str!("../../spec/paper-tree-cases.json")).unwrap();
+    let problems = app
+        .public_problems
+        .evidence_collection(&app.store)
+        .await
+        .unwrap();
+    let name = |i: usize| format!("L4H-20261211-031638-{i:04X}-Example");
+    problems
+        .insert_many((0..=300).map(|i| {
+            let status = match i {
+                0..80 => "proved",
+                80..120 => "disproved",
+                120..290 => "unproved",
+                _ => "unknown",
+            };
+            doc! {"problemId":name(i),"stage":"ready","title":"Example",
+            "publicEvidence":{"status":status,"version":1_i64}}
+        }))
+        .await
+        .unwrap();
+    let key = || uuid::Uuid::new_v4().to_string();
+    let mut draft = json!({"requestId":key(),"expectedRevision":0,"contentLicense":"CC-BY-4.0",
+        "source":{"sourceUrl":"https://paper.example/stats.pdf","sourceSha256":"b".repeat(64)},
+        "nodes":[{"key":"root","title":"Statistics book","children":["a","b","appendix"],"pages":[1,12]},
+            {"key":"a","title":"First part","pages":[1,4]},
+            {"key":"b","title":"Second part","pages":[5,8]},
+            {"key":"appendix","title":"Appendix","pages":[9,12]}]});
+    let created = expect(&app, M::POST, base, &owner, draft.clone(), 200).await;
+    let tree = created["treeId"].as_str().unwrap();
+    let mut rev = 1;
+    for (node, count) in [("a", 300), ("b", 320), ("appendix", 230)] {
+        let points: Vec<Value> = (0..count).map(|i| {
+            let target = if node=="appendix" && i==0 {300} else {i%300};
+            let mut point = sample["point"].clone();
+                point["key"] = json!(format!("{node}{i}"));
+            point["locator"] = json!(format!("Question {i}"));
+            for lang in ["en","zh"] {
+                point["statement"][lang] = json!(sample["large"]["statement"][lang].as_str().unwrap().replace("{k}", &target.to_string()));
+            }
+            point["disposition"] = json!("local");
+            point["problemId"] = json!(name(target));
+            point["evidence"] = json!({"searchEvidence":"Compared the target and its hypotheses with the catalog."});
+            point
+        }).collect();
+        for batch in points.chunks(128) {
+            let input = json!({"requestId":key(),"expectedRevision":rev,"node":node,"contentLicense":"CC-BY-4.0","points":batch});
+            let out = expect(
+                &app,
+                M::POST,
+                &format!("{base}/{tree}/points"),
+                &owner,
+                input,
+                200,
+            )
+            .await;
+            for row in out["results"].as_array().unwrap() {
+                assert_eq!(row["status"], "saved", "{row}");
+            }
+            rev += 1;
+        }
+    }
+    draft["requestId"] = json!(key());
+    draft["treeId"] = json!(tree);
+    draft["expectedRevision"] = json!(rev);
+    draft["freeze"] = json!(true);
+    expect(&app, M::POST, base, &owner, draft, 200).await;
+    let reviews = format!("{base}/{tree}/reviews");
+    let mut leaves = Vec::new();
+    for node in ["a", "b", "appendix"] {
+        let round = expect(
+            &app,
+            M::POST,
+            &reviews,
+            &owner,
+            json!({"revision":rev+1,"node":node}),
+            200,
+        )
+        .await;
+        leaves.push(ObjectId::parse_str(round["id"].as_str().unwrap()).unwrap());
+        for who in ["stats-east", "stats-west", "stats-north"] {
+            let task = expect(
+                &app,
+                M::POST,
+                &format!("{CLAIM}?trees=true"),
+                &agent(who),
+                Value::Null,
+                200,
+            )
+            .await;
+            assert_eq!(task["paper"]["id"], round["id"]);
+            let mut report = ballot(&task);
+            report["reviewDigest"] = round["treeScope"]["reviewDigest"].clone();
+            expect(&app, M::POST, CAST, &agent(who), report, 200).await;
+        }
+    }
+    let root = expect(
+        &app,
+        M::POST,
+        &reviews,
+        &owner,
+        json!({"revision":rev+1,"node":"root","public":true}),
+        200,
+    )
+    .await;
+    let work = auth::sha256(&format!("paper-tree/{tree}"));
+    let url = format!("/api/v1/paper-works/{work}/trees/{tree}/{}", rev + 1);
+    let before = expect(&app, M::GET, &url, &anon, Value::Null, 200).await;
+    assert_eq!(before["rootStatus"], "pending");
+    assert_eq!(before["metrics"]["coverage"]["checked"], 12);
+    assert_eq!(before["metrics"]["points"]["verified"], 850);
+    // The target ceases to be public between independent review and execution.
+    problems
+        .update_one(
+            doc! {"problemId":name(300)},
+            doc! {"$set":{"stage":"deleted"}},
+        )
+        .await
+        .unwrap();
+    for id in leaves {
+        crate::papers::execution::execute(&app, id).await.unwrap();
+    }
+    let page = expect(
+        &app,
+        M::GET,
+        &format!("{url}?node=appendix"),
+        &anon,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(page["nodes"][3]["status"], "blocked");
+    assert_eq!(page["rootStatus"], "pending");
+    assert!(!page.to_string().contains(&name(300)));
+    assert_eq!(
+        page["metrics"],
+        json!({"coverage":{"checked":8,"total":12,"missing":[[9,12]]},
+        "points":{"verified":620,"total":850},"problems":{"proved":80,"disproved":40,"unproved":170,"unknown":10}})
+    );
+    let revoke = format!("{reviews}/{}/unpublish", root["id"].as_str().unwrap());
+    expect(&app, M::POST, &revoke, &owner, Value::Null, 200).await;
+    expect(&app, M::GET, &url, &anon, Value::Null, 404).await;
+    expect(
+        &app,
+        M::GET,
+        &format!("{url}?node=b"),
+        &anon,
+        Value::Null,
+        404,
+    )
+    .await;
+    expect(
+        &app,
+        M::GET,
+        &format!("/api/v1/paper-works/{work}"),
+        &anon,
+        Value::Null,
+        404,
+    )
+    .await;
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn tree_reviewed_leaves_reuse_an_existing_problem_without_a_parent_plan() {
     let (a, _server) = fixture().await;
     let base = "/api/v1/account/paper-trees";
