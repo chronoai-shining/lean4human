@@ -54,6 +54,13 @@ impl MockIdentity {
             Router::new()
                 .route("/jwks", get(jwks))
                 .route(
+                    "/api/v1/orgs/portal/members/{id}/authorization",
+                    get(|Path(id): Path<String>| async move {
+                        let role = if id == PERSON { "admin" } else { "member" };
+                        Json(json!({"user_id":id,"role":role,"revoked_at":null}))
+                    }),
+                )
+                .route(
                     "/api/v1/keys/{id}",
                     get({
                         let key = key.clone();
@@ -140,6 +147,33 @@ async fn personal_connection_reads_identity_and_uses_account_bound_paper_routes(
     );
     let second_instance = upstream.app().await;
     expect(&second_instance, M::GET, ACTIVITY, &once, Value::Null, 401).await;
+    let monitor = "/api/v1/admin/research/dispatch";
+    let delegated = personal(PERSON);
+    let sample = expect(&app, M::GET, monitor, &delegated, Value::Null, 200).await;
+    assert_eq!(sample["subject"], PERSON);
+    expect(
+        &second_instance,
+        M::GET,
+        monitor,
+        &delegated,
+        Value::Null,
+        401,
+    )
+    .await;
+    upstream.profile.lock().unwrap()["id"] = json!(AUTHOR);
+    expect(&app, M::GET, monitor, &personal(AUTHOR), Value::Null, 403).await;
+    upstream.profile.lock().unwrap()["id"] = json!(PERSON);
+    let (identity, mut expired) = proof(PERSON);
+    expired["exp"] = json!(now() - 120);
+    expect(
+        &app,
+        M::GET,
+        monitor,
+        &headers(&identity, &expired),
+        Value::Null,
+        401,
+    )
+    .await;
     let concurrent = personal(PERSON);
     let (a, b) = tokio::join!(
         call(&app, M::GET, ME, concurrent.clone(), Value::Null),

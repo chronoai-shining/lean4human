@@ -358,6 +358,7 @@ test('research monitoring separates anonymous self-reports, subscriptions, accep
     review: { activeAgents: 0, activeTasks: 0, observedAt },
     history: {
       observedAt, since: null, windowSeconds: 86400, complete: false,
+      lastReviewAt: { requests: observedAt, empty: observedAt, issued: null, resumed: null, reports: null },
       tasks: researchTasks.map(task => ({ task, offered: counts, received: counts, accepted: counts,
         completed: counts, skipped: counts, expired: counts, acceptedOffers: 0, acceptanceRate: null })),
       review: { requests: counts, empty: counts, issued: counts, resumed: counts, reports: counts, expired: counts, cancelled: counts },
@@ -367,6 +368,8 @@ test('research monitoring separates anonymous self-reports, subscriptions, accep
   await assert.rejects(readAccountSample(path, researchSchema, 'another', signal, async () => Response.json(sample)), { message: 'accountChanged' })
   const partial = { ...sample, presence: null, subscriptions: null, subscribers: null, history: null }
   assert.deepEqual(researchSchema.parse(partial), partial)
+  assert.equal(researchSchema.safeParse({ ...sample, history: { ...sample.history,
+    lastReviewAt: { ...sample.history.lastReviewAt, empty: 'invalid' } } }).success, false)
   assert.equal(researchSchema.safeParse({ ...sample, candidates: { ...sample.candidates, proof: -1 } }).success, false)
   assert.equal(researchSchema.safeParse({ ...sample, history: { ...sample.history, tasks: sample.history.tasks.map(t => ({ ...t, acceptanceRate: 2 })) } }).success, false)
 })

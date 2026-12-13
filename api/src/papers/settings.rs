@@ -32,10 +32,10 @@ pub(super) async fn administrator(a: &App, h: &HeaderMap, method: &Method) -> Re
 }
 
 #[utoipa::path(get,path="/api/v1/admin/papers/settings",operation_id="readPaperReviewSettings",
-    security(("BrowserSession"=[])),responses((status=200,body=ReviewSettings,description="Approval threshold for newly submitted paper versions.")))]
-// verus-boundary 11ef332e9802af2a6fa9b1a28b94b52d1894282355545d14e050f9c7280a536a Authenticates the administrator and renders the saved review settings.
+    security(("BrowserSession"=[]),("NyxIDProxy"=[],"NyxIDDelegation"=[])),responses((status=200,body=ReviewSettings,description="Approval threshold for newly submitted paper versions.")))]
+// verus-boundary 9f04c0da2629025e1694ce624332c40e6a1ac116a59bad54dcc490b24d141ee1 Authenticates the administrator and renders the saved review settings.
 pub(super) async fn read(State(a): State<App>, h: HeaderMap) -> Result<Json<ReviewSettings>> {
-    administrator(&a, &h, &Method::GET).await?;
+    permissions::read_administrator(&a, &h).await?;
     Ok(Json(ReviewSettings {
         approval_threshold: approval_threshold(&a).await?,
     }))

@@ -46,16 +46,16 @@ fn round(row: &Document) -> Result<Value> {
 
 #[utoipa::path(get,path="/api/v1/admin/papers/overview",operation_id="readAdminPaperOverview",
     params(("status"=Option<String>,Query,description="Exact stored round status."),("before"=Option<String>,Query,description="The last round ID from the previous page.")),
-    security(("BrowserSession"=[])),
+    security(("BrowserSession"=[]),("NyxIDProxy"=[],"NyxIDDelegation"=[])),
     responses((status=200,description="Administrator subject, observedAt, totalRounds, submittedWorks and global statusCounts. Up to 20 newest matching papers carry their status, submission time, point count, recorded receipt count or null, whether the original detail is public, and any execution block. nextCursor continues the same filter."),
     (status=400,description="Invalid query"),(status=401,description="Login required"),(status=403,description="Current deployment administrator required"),(status=409,description="Browser account changed")))]
-// verus-boundary 5914bc9ae2eadf68b94ffc476809e8b6f59b216367f0c96e57798943139e012b Checks the current browser administrator and runs one bounded MongoDB facet over submitted rounds with their existing bibliographic identities.
+// verus-boundary f41fecd5c8114f922285b9d7c6e68de22f14c3fc02d9326706e4b9ab984df6b2 Checks the current deployment administrator and runs one bounded MongoDB facet over submitted rounds with their existing bibliographic identities.
 pub(super) async fn read(
     State(a): State<App>,
     h: HeaderMap,
     Query(q): Query<Filters>,
 ) -> Result<Json<Value>> {
-    let subject = settings::administrator(&a, &h, &Method::GET).await?;
+    let subject = permissions::read_administrator(&a, &h).await?;
     let mut selected = before_filter(q.before.as_deref()).map_err(|_| BAD)?;
     if let Some(status) = q.status {
         if !checked_text(&status, 80) {
