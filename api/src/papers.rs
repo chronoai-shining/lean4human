@@ -448,7 +448,7 @@ impl Inventory {
     }
 }
 
-// verus-boundary c2c7b3e3e5f8983453cd6c0ab51a8c3b05a4f9111cb9138843df492764f0062b Opens the durable papers collection and initializes the partial unique and paging indexes with MongoDB.
+// verus-boundary fd8ee22fab07c504c26e9374fa37a8b7c7f4bed5f230aecb67b0badae9341ad4 Opens the durable papers collection and initializes the partial unique and paging indexes with MongoDB.
 pub(crate) async fn collection(a: &App) -> Result<&Collection<Document>> {
     a.store
         .papers
@@ -474,6 +474,10 @@ pub(crate) async fn collection(a: &App) -> Result<&Collection<Document>> {
                 unique(
                     doc! {"owner":1,"inventoryKey":1},
                     doc! {"inventoryKey":{"$type":"string"}},
+                ),
+                unique(
+                    doc! {"owner":1,"treeRange":1},
+                    doc! {"treeRange":{"$type":"string"}},
                 ),
                 IndexModel::builder()
                     .keys(doc! {"status":1,"_id":1})

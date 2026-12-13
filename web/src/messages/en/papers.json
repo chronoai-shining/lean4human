@@ -103,6 +103,7 @@
   "draftRange": "Enter a valid first and last page.",
   "draftLost": "Submission unconfirmed. Check My papers.",
   "paper_child_pending": "Some subsections still need approval.",
+  "paper_range_already_submitted": "These pages and materials have already been submitted. Keep the original section key.",
   "paper_coverage_gap": "Pages are missing from the coverage.",
   "paper_tree_not_frozen": "Freeze the manuscript first.",
   "paper_dependency_pending": "Prerequisites are still pending.",

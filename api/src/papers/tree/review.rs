@@ -22,6 +22,7 @@ pub(in crate::papers) struct Lookup {
 const WAIT: ApiError = ApiError(StatusCode::CONFLICT, "paper_child_pending");
 const DEPENDENCY: ApiError = ApiError(StatusCode::CONFLICT, "paper_dependency_pending");
 const NOT_FROZEN: ApiError = ApiError(StatusCode::CONFLICT, "paper_tree_not_frozen");
+const DUPLICATE_RANGE: ApiError = ApiError(StatusCode::CONFLICT, "paper_range_already_submitted");
 
 // verus-boundary 947be89f7a6a6cf0a126cd31508cfbd26d0303d0fa95599fe695f19f78d4641c Joins inclusive page coordinates using the verified page_cursor and converts gaps back to JSON page pairs.
 fn coverage([first, last]: [u32; 2], mut parts: Vec<[u32; 2]>) -> (Vec<[u64; 2]>, bool) {
@@ -97,6 +98,43 @@ fn decision_key(tree: &str, key: &str, digest: &str, threshold: i32) -> String {
     auth::sha256(&json!(["tree-review-v1", tree, key, digest, threshold]).to_string())
 }
 
+// verus-boundary 81dcfd08399631e5f7b63ae0d6a2b6f2e7dfe957b08c42242a0114982dd9f5d3 Encodes immutable external leaf evidence and resolved premise digests independently of the author's local tree and node names.
+fn external_range(snapshot: &Value, node: &TreeNode, threshold: i32) -> Result<Option<String>> {
+    let source = &snapshot["source"]["sourceSha256"];
+    if !policy::external_leaf(source.is_string(), node.children.len()) {
+        return Ok(None);
+    }
+    let mut evidence = Vec::new();
+    for point in snapshot["points"].as_array().ok_or(DATA)? {
+        let mut item = point.as_object().ok_or(DATA)?.clone();
+        item.remove("node");
+        item.remove("key");
+        item.remove("cite");
+        let mut premises = Vec::new();
+        if let Some(edges) = item.remove("derive") {
+            for target in edges.as_array().ok_or(DATA)? {
+                let key = target.as_str().ok_or(DATA)?;
+                premises.push(
+                    snapshot["relations"]["byKey"][key]["digest"]
+                        .as_str()
+                        .ok_or(DATA)?,
+                );
+            }
+        }
+        evidence.push(material_digest(&json!([item, premises]).to_string()));
+    }
+    let material = json!([
+        "external-leaf-v1",
+        source,
+        node.pages,
+        snapshot["pins"][&node.key]["digest"],
+        snapshot["contentLicense"],
+        evidence,
+        threshold
+    ]);
+    Ok(Some(material_digest(&material.to_string())))
+}
+
 // verus-boundary 13db62fb80225101d333d35a4b8a431bdcc59dce4ccbbeb2bb57554fab003e27 Loads only the required child pins and their approved, dispute-free decisions using the owner inventory index.
 async fn approved_children(
     c: &Collection<Document>,
@@ -154,9 +192,9 @@ async fn reply(a: &App, row: &Document) -> Result<Response> {
 #[utoipa::path(post,path="/api/v1/account/paper-trees/{id}/reviews",operation_id="submitPaperTreeReview",request_body=Submission,
     params(("id"=String,Path)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),
     responses((status=200,description="Private Paper review round, or the existing receipt for an unchanged node."),
-    (status=400,description="Missing review evidence."),(status=409,description="Freeze first. Resolve missing premises, child votes or missing page ranges."),
+    (status=400,description="Missing review evidence."),(status=409,description="Freeze first. Resolve missing premises, child votes or missing page ranges. For paper_range_already_submitted, keep the original node key for that material and range."),
     (status=429,description="The ordinary pending Paper limit also applies to tree nodes.")))]
-// verus-boundary 436c0e47f3e2f1d4815ff23eaf522daf68b70019e669c0544177432828fce6c0 Authenticates the owner, decodes the pinned material and admits a valid node using node_submission, approval_threshold, existing Paper slots and decision receipts.
+// verus-boundary 5d3773913adf7bdfb1564d6810e8e3e328a62c8a1fe0f9430bc9401c3bb40f62 Authenticates the owner, decodes the pinned material and admits a valid node using node_submission, approval_threshold, existing Paper slots and decision receipts.
 pub(in crate::papers) async fn submit_node(
     State(a): State<App>,
     h: HeaderMap,
@@ -224,6 +262,22 @@ pub(in crate::papers) async fn submit_node(
         initial.threshold,
     )
     .await?;
+    let range = external_range(&snapshot, node, initial.threshold)?;
+    if let Some(hash) = &range {
+        // Existing receipts predate treeRange. They remain readable under the original key.
+        let prior = doc! {"owner":&owner,"inventoryKey":{"$ne":&key},"$or":[
+            {"treeRange":hash},
+            {"treeRange":{"$exists":false},"treeScope.reviewDigest":review,
+             "treeScope.children":{"$size":0},"approvalThreshold":initial.threshold}
+        ]};
+        if c.find_one(prior)
+            .projection(doc! {"_id":1})
+            .await?
+            .is_some()
+        {
+            return Err(DUPLICATE_RANGE);
+        }
+    }
     let mut overlap = false;
     if let Some(span) = node.pages.filter(|_| !node.children.is_empty()) {
         let ranges = nodes
@@ -259,6 +313,9 @@ pub(in crate::papers) async fn submit_node(
     "status":"pending","active":false,"pointCount":points.len() as i32,"points":points,"contentLicense":license,
     "votes":[],"credits":[],"findings":[],"reviewAuthors":[&owner],"approvals":initial.approvals,
     "objections":initial.objections,"treeScope":scope,"sourceSha256":source_digest,"title":&node.title};
+    if let Some(hash) = &range {
+        row.insert("treeRange", hash);
+    }
     if let Some(url) = external["sourceUrl"].as_str() {
         row.insert("sourceUrl", url);
     }
@@ -292,6 +349,16 @@ pub(in crate::papers) async fn submit_node(
             Err(e) if store::duplicate_key(&e) => {
                 if let Some(old) = c.find_one(lookup.clone()).await? {
                     return reply(&a, &old).await;
+                }
+                if let Some(hash) = &range {
+                    if let Some(existing) =
+                        c.find_one(doc! {"owner":&owner,"treeRange":hash}).await?
+                    {
+                        if existing.get_str("inventoryKey").ok() == Some(key.as_str()) {
+                            return reply(&a, &existing).await;
+                        }
+                        return Err(DUPLICATE_RANGE);
+                    }
                 }
             }
             Err(e) => return Err(e.into()),
@@ -356,6 +423,39 @@ pub(in crate::papers) async fn unpublish(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn external_scope_ignores_aliases_but_preserves_evidence_and_approval_rules() {
+        let mut node = TreeNode {
+            key: "leaf".into(),
+            title: "Section".into(),
+            children: vec![],
+            pages: Some([2, 6]),
+        };
+        let mut snapshot = json!({
+            "source":{"sourceSha256":"a".repeat(64)},
+            "pins":{"leaf":{"digest":"text"}},
+            "points":[{"node":"leaf","key":"result","locator":"Theorem 1","derive":["premise"]}],
+            "relations":{"byKey":{"premise":{"digest":"original"}}}
+        });
+        let key = external_range(&snapshot, &node, 3).unwrap();
+        assert!(key.is_some());
+        snapshot["points"][0]["node"] = json!("other");
+        snapshot["points"][0]["key"] = json!("renamed");
+        snapshot["points"][0]["cite"] = json!(["bibliography"]);
+        assert_eq!(external_range(&snapshot, &node, 3).unwrap(), key);
+        assert_ne!(external_range(&snapshot, &node, 4).unwrap(), key);
+        snapshot["relations"]["byKey"]["premise"]["digest"] = json!("revised");
+        assert_ne!(external_range(&snapshot, &node, 3).unwrap(), key);
+        snapshot["relations"]["byKey"]["premise"]["digest"] = json!("original");
+        snapshot["pins"]["leaf"]["digest"] = json!("amended");
+        assert_ne!(external_range(&snapshot, &node, 3).unwrap(), key);
+        node.children.push("child".into());
+        assert_eq!(external_range(&snapshot, &node, 3).unwrap(), None);
+        node.children.clear();
+        snapshot["source"] = Value::Null;
+        assert_eq!(external_range(&snapshot, &node, 3).unwrap(), None);
+    }
+
     #[test]
     fn child_votes_cannot_fill_gaps_or_hide_overlaps() {
         assert_eq!(

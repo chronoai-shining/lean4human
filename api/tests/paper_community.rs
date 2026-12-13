@@ -72,6 +72,89 @@ const POLICY_ADMIN: &str = "c22978dc-3e07-4261-9f09-37de3752d92a";
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn tree_external_scope_is_unique_across_aliases_and_new_editions_keep_old_ballots() {
+    let config = mongo_settings();
+    let (app, _server) = fixture_on(config.clone()).await;
+    let (peer, _other) = fixture_on(config).await;
+    let owner = || agent("edition-owner");
+    let base = "/api/v1/account/paper-trees";
+    let mut draft = json!({
+        "requestId":uuid::Uuid::new_v4().to_string(),"expectedRevision":0,
+        "paperIdentity":"https://doi.org/10.1216/rmj-1985-15-2-353",
+        "nodes":[{"key":"root","title":"Atlas","children":["a","b"],"pages":[1,20]},
+                 {"key":"a","title":"A","pages":[1,10]},
+                 {"key":"b","title":"B","pages":[11,20]}],
+        "source":{"sourceUrl":"https://paper.example/edition.pdf","sourceSha256":"a".repeat(64)},
+        "contentLicense":"CC-BY-4.0","freeze":true
+    });
+    let first = expect(&app, M::POST, base, &owner(), draft.clone(), 200).await;
+    let url = format!("{base}/{}/reviews", first["treeId"].as_str().unwrap());
+    let submit = |revision: i64, node: &str| json!({"revision":revision,"node":node});
+    draft["treeId"] = first["treeId"].clone();
+    draft["expectedRevision"] = json!(1);
+    draft["requestId"] = json!(uuid::Uuid::new_v4().to_string());
+    draft["nodes"][0]["children"][0] = json!("alias");
+    draft["nodes"][1]["key"] = json!("alias");
+    draft["nodes"][1]["title"] = json!("Retitled chapter");
+    expect(&peer, M::POST, base, &owner(), draft.clone(), 200).await;
+    let (one, two) = tokio::join!(
+        call(&app, M::POST, &url, owner(), submit(1, "a")),
+        call(&peer, M::POST, &url, owner(), submit(2, "alias"))
+    );
+    let (accepted, rejected, rev, key) = if one.0 == StatusCode::OK {
+        (one, two, 1, "a")
+    } else {
+        (two, one, 2, "alias")
+    };
+    assert_eq!(accepted.0, StatusCode::OK);
+    let original = accepted.2;
+    let approve = async |round: &Value, coverage: &str| {
+        let claim = format!("{CLAIM}?trees=true");
+        for who in ["first-reader", "second-reader", "third-reader"] {
+            let task = expect(&peer, M::POST, &claim, &agent(who), Value::Null, 200).await;
+            assert_eq!(task["paper"]["id"], round["id"]);
+            let mut report = ballot(&task);
+            report["coverage"] = json!(coverage);
+            report["reviewDigest"] = round["treeScope"]["reviewDigest"].clone();
+            expect(&peer, M::POST, CAST, &agent(who), report, 200).await;
+        }
+    };
+    approve(&original, "Checked pages 1 to 10. No independent results.").await;
+    let replay = expect(&app, M::POST, &url, &owner(), submit(rev, key), 200).await;
+    assert_eq!(replay["id"], original["id"]);
+    assert_eq!(replay["status"], "verified");
+    let alias = if rev == 1 {
+        submit(2, "alias")
+    } else {
+        submit(1, "a")
+    };
+    let duplicate = expect(&peer, M::POST, &url, &owner(), alias, 409).await;
+    assert_eq!(duplicate["error"], "paper_range_already_submitted");
+    assert_eq!(rejected.0, StatusCode::CONFLICT);
+    assert_eq!(rejected.2, duplicate);
+    assert!(duplicate.get("treeScope").is_none());
+    let other = expect(&app, M::POST, &url, &owner(), submit(2, "b"), 200).await;
+    assert_ne!(other["id"], original["id"]);
+    assert_eq!(other["treeScope"]["pages"], json!([11, 20]));
+    approve(&other, "Checked pages 11 to 20. No independent results.").await;
+    draft["expectedRevision"] = json!(2);
+    draft["requestId"] = json!(uuid::Uuid::new_v4().to_string());
+    draft["source"]["sourceSha256"] = json!("b".repeat(64));
+    expect(&app, M::POST, base, &owner(), draft.clone(), 200).await;
+    let next = expect(&peer, M::POST, &url, &owner(), submit(3, "alias"), 200).await;
+    assert_ne!(next["id"], original["id"]);
+    assert_eq!(next["status"], "pending");
+    assert_eq!(next["sourceSha256"], "b".repeat(64));
+    let pinned = format!("{url}?revision={rev}&node={key}");
+    let old = expect(&peer, M::GET, &pinned, &owner(), Value::Null, 200).await;
+    assert_eq!(old["id"], original["id"]);
+    assert_eq!(old["status"], "verified");
+    assert_eq!(old["treeScope"], original["treeScope"]);
+    assert_eq!(old["sourceSha256"], "a".repeat(64));
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn tree_votes_are_account_bound_and_children_cannot_approve_an_incomplete_parent() {
     let (app, _server) = fixture().await;
     let owner = browser(&app, "tree-owner", None);

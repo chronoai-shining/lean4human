@@ -103,6 +103,7 @@
   "draftRange": "请填写有效的起止页。",
   "draftLost": "送核回执待确认，请在我的论文中查看。",
   "paper_child_pending": "子节尚未全部核准。",
+  "paper_range_already_submitted": "这份原件的相同范围和材料已送核。请沿用原章节的标识。",
   "paper_coverage_gap": "原文覆盖仍有缺页。",
   "paper_tree_not_frozen": "请先冻结整稿。",
   "paper_dependency_pending": "前提仍待核对。",
