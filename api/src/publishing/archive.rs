@@ -9,6 +9,7 @@ const SUBMISSION: ApiError = ApiError(StatusCode::CONFLICT, "repository_has_subm
 pub(super) struct ArchiveRequest {
     revision: i64,
     repository_id: String,
+    archived: bool,
 }
 
 // verus-boundary d625a4e1238936b6a5d74eb8990fea35d31b0b1ef6eaaa977268be8e6b7d0fe0 Maps provider failures to the HTTP archive diagnostics.
@@ -62,7 +63,7 @@ async fn submissions(a: &App, repository: &str) -> Result<bool> {
             .is_some())
 }
 
-// verus-boundary 57184976e7ce0624aaa9896bb541b4ec4f5044bf3b59a7b27be50c4b7d6b3c98 Applies may_archive to the authorized request, reserves the MongoDB revision and coordinates GitHub archive and restoration.
+// verus-boundary 5ba59f1d026453b6f3201757d59c0911b5472a459554cec7413fa8fadc7e31ba Applies may_archive to the authorized request, reserves the MongoDB revision and coordinates GitHub archive and restoration.
 pub(super) async fn submit(
     State(a): State<App>,
     headers: HeaderMap,
@@ -89,14 +90,21 @@ pub(super) async fn submit(
         repo.get_str("id").ok() == Some(old) && publication_repository_url(&row, repo).is_some();
     let stage = row.get_str("stage").map_err(|_| BAD_DATA)?;
     let revision = row.get_i64("revision").map_err(|_| BAD_DATA)?;
-    if stage == "archived"
+    let closing = request.archived;
+    let resuming = stage == "archiving";
+    let archived = row.contains_key("archivedAt");
+    if !resuming
+        && archived == closing
+        && matches!(stage, "archived" | "ready" | "provisioning" | "failed")
         && same_repository
         && (revision == request.revision || revision == request.revision + 1)
     {
         return Ok(view(row)?.into_response());
     }
-    let resuming = stage == "archiving";
-    let prior = if resuming {
+    if archived == closing || (!resuming && archived != (stage == "archived")) {
+        return Err(CONFLICT);
+    }
+    let prior = if resuming || archived {
         row.get_str("archiveFrom").map_err(|_| BAD_DATA)?
     } else {
         stage
@@ -144,15 +152,15 @@ pub(super) async fn submit(
         }
         guard.insert(field, doc! {"$exists":false});
     }
-    if !resuming && submissions(&a, old).await? {
+    if closing && !resuming && submissions(&a, old).await? {
         return Err(SUBMISSION);
     }
     let access = a
         .problem_provisioner
-        .archive_access(&row, admission, resuming)
+        .archive_access(&row, admission, resuming || archived)
         .await
         .map_err(provider)?;
-    if !resuming && !access.only_admission().await.map_err(provider)? {
+    if closing && !resuming && !access.only_admission().await.map_err(provider)? {
         return Err(SUBMISSION);
     }
 
@@ -177,6 +185,10 @@ pub(super) async fn submit(
 
     // Once GitHub is read-only, an extra PR cannot appear after this check.
     let outcome: Result<bool> = async {
+        if !closing {
+            access.set_archived(false).await.map_err(provider)?;
+            return Ok(true);
+        }
         if !row.contains_key("archiveRestore") {
             access.set_archived(true).await.map_err(provider)?;
             if access.only_admission().await.map_err(provider)? && !submissions(&a, old).await? {
@@ -201,11 +213,15 @@ pub(super) async fn submit(
     }
     .await;
     let mut unset = doc! {"archiveUntil":"","archiveClaim":""};
-    if outcome.is_ok() {
+    if outcome.is_ok() && (!closing || matches!(outcome, Ok(false))) {
         unset.extend(doc! {"archiveFrom":"","archiveRestore":""});
+    }
+    if outcome.is_ok() && !closing {
+        unset.extend(doc! {"archivedBy":"","archivedAt":""});
     }
     let mut update = doc! {"$unset":unset};
     match &outcome {
+        Ok(true) if !closing => update.extend(doc!{"$set":{"stage":prior},"$inc":{"revision":1_i64}}),
         Ok(true)=>update.extend(doc!{"$set":{"stage":"archived","archivedBy":actor.subject,"archivedAt":DateTime::now()},"$inc":{"revision":1_i64}}),
         Ok(false)=>update.extend(doc!{"$set":{"stage":prior}}),
         Err(_)=>{}

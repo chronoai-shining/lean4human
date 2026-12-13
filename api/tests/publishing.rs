@@ -2061,7 +2061,7 @@ async fn admin_publication(scenario: PublicationPath) {
         let draft = expect(&app, M::POST, PROBLEMS, &h, content, 201).await;
         let id = ObjectId::parse_str(draft["id"].as_str().unwrap()).unwrap();
         let endpoint = format!("{PROBLEMS}/{id}/archive");
-        let request = json!({"revision":draft["revision"],"repositoryId":"77"});
+        let request = json!({"revision":draft["revision"],"repositoryId":"77","archived":true});
         *reviewer_role.lock().unwrap() = "member";
         expect(&app, M::POST, &endpoint, &h, request.clone(), 403).await;
         *reviewer_role.lock().unwrap() = "admin";
@@ -2095,14 +2095,14 @@ async fn admin_publication(scenario: PublicationPath) {
             .await
             .unwrap();
         for other in [
-            json!({"revision":1,"repositoryId":"78"}),
-            json!({"revision":2,"repositoryId":"77"}),
+            json!({"revision":1,"repositoryId":"78","archived":true}),
+            json!({"revision":2,"repositoryId":"77","archived":true}),
         ] {
             expect(&app, M::POST, &endpoint, &h, other, 409).await;
         }
         let attempts = app.store.proof_attempts().await.unwrap();
         // Ordinary successful workflows also reach store_attempt, without
-        // entering proof processing. Keep one such row through the whole swap.
+        // entering proof processing. Keep one such row through archival.
         let notification = doc! {"repositoryId":"77","workflowId":"18","runId":"21","runAttempt":1};
         attempts.insert_one(notification.clone()).await.unwrap();
         for (field, value) in [
@@ -2151,6 +2151,26 @@ async fn admin_publication(scenario: PublicationPath) {
         let saved = problems.find_one(key.clone()).await.unwrap().unwrap();
         assert_eq!(saved.get_document("frozen").unwrap(), &frozen);
         assert!(saved.contains_key("target"));
+        let reopen = |status| {
+            expect(
+                &app,
+                M::POST,
+                &endpoint,
+                &h,
+                json!({
+            "revision":archived["revision"],"repositoryId":"77","archived":false}),
+                status,
+            )
+        };
+        github_state.lock().await.lose_restore_response = true;
+        reopen(503).await;
+        archive(409).await;
+        let open = reopen(200).await;
+        assert_eq!(open["stage"], "ready");
+        assert_eq!(open["repository"], archived["repository"]);
+        assert_eq!(reopen(200).await, open);
+        archive(409).await;
+        assert_eq!(github_state.lock().await.legacy, Some(legacy.clone()));
 
         // Unpublished repositories have no admission, so even a single PR must block.
         problems.update_one(key.clone(),doc!{"$set":{"stage":"provisioning","revision":1_i64,"problemInput":{"correction":false},
