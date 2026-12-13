@@ -38,6 +38,18 @@
   },
   "retirements": [
     {
+      "kind": "project",
+      "id": "transparency-source",
+      "replacement": null,
+      "reason": "Collection now belongs to the-omega-institute/lean4human-transparency#4 with the same public API as input."
+    },
+    {
+      "kind": "project",
+      "id": "transparency",
+      "replacement": null,
+      "reason": "The-omega-institute/lean4human-transparency#4 takes over the independent log, without changing the published history."
+    },
+    {
       "kind": "test",
       "id": "transparency-source-tests",
       "replacement": null,
