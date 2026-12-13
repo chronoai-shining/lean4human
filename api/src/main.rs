@@ -505,7 +505,7 @@ async fn rebuild_evidence(id: Option<&str>) -> std::result::Result<(), &'static 
     Ok(())
 }
 
-// verus-boundary 1e09ed9753bbe3f32a2f316bc4203999b3b9e9987ae58c4d65c8fdb86aab4d5d Starts the Summer runtime, binds the configured TCP socket, starts the portal background services and serves the router with shutdown handling.
+// verus-boundary c7eb8440b61c41588acb5f0a4f6be522e7ef1c278a36a9dbbfcb82530c57e67a Start and stop the server, actors, and background MongoDB index initialization tasks.
 async fn serve() -> std::result::Result<(), &'static str> {
     let env = env::vars().collect::<Settings>();
     provisioning::github::configure_repository_owner(
@@ -554,6 +554,9 @@ async fn serve() -> std::result::Result<(), &'static str> {
                 event = "catalog_public_evidence_prepare_failed",
                 stage = failure.stage
             ),
+        }
+        if let Err(ApiError(_, code)) = live::history::prepare(&background_app).await {
+            tracing::warn!(event = "research_history_prepare_failed", code);
         }
         match honors_projection::initialize_index(&background_app.store).await {
             Ok(()) => tracing::info!(event = "honors_projection_index_initialized"),

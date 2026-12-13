@@ -1396,7 +1396,7 @@ fn has_uncertain(row: &Document) -> Result<bool> {
 }
 
 #[utoipa::path(post,path="/api/v1/papers/{id}/withdraw",operation_id="withdrawPaperRound",params(("id"=String,Path)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Withdraw before irreversible execution")))]
-// verus-boundary d63b91cb6d1aa00012a6208656577ab46a03c5e2cf5d9352cfcf9b4a4427fbfc Builds the guarded MongoDB update from the authenticated owner and the verified withdrawable phases, appending its milestone atomically.
+// verus-boundary e85762017c3f3c29fb987994f000af63365e407d9c0726be353fcfde33aeae7d Builds the guarded MongoDB update from the authenticated owner and the verified withdrawable phases, appending its milestone atomically.
 async fn withdraw(
     State(a): State<App>,
     h: HeaderMap,
@@ -1410,8 +1410,9 @@ async fn withdraw(
             .filter(|state| revisions::withdrawable(Phase::from_stored(state), versioned, false))
             .collect::<Vec<_>>()
     };
+    let now = mongodb::bson::DateTime::now();
     let saved=collection(&a).await?.find_one_and_update(doc!{"_id":parse_id(&raw)?,"owner":account_key(&issuer,&subject),"decisionWork":{"$ne":"select"},"$or":[{"status":{"$in":permitted(true)}},{"status":{"$in":permitted(false)},"decisionSlot":{"$exists":false}}]},
-        doc!{"$set":{"status":"withdrawn","active":false,"credits":[]},"$pull":{"tickets":community::cancellable_tickets(mongodb::bson::DateTime::now())},"$push":{"milestones":milestone("withdrawn")}}).return_document(ReturnDocument::After).await?.ok_or(STALE)?;
+        doc!{"$set":{"status":"withdrawn","active":false,"credits":[]},"$pull":{"tickets":community::cancellable_tickets(now)},"$push":{"milestones":milestone("withdrawn"),"dispatchEvents":crate::live::history::cancel(None,now)}}).return_document(ReturnDocument::After).await?.ok_or(STALE)?;
     Ok(Json(summary(&saved)?))
 }
 #[derive(OpenApi)]
@@ -1427,6 +1428,7 @@ async fn withdraw(
         activity::review,
         overview::read,
         dispatch_monitor::read,
+        dispatch_monitor::research,
         dispatch_monitor::review_activity,
         settings::read,
         settings::update,
@@ -1466,11 +1468,15 @@ pub(crate) struct PaperCatalog;
 pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
     PaperCatalog::openapi().merge_from(community::CommunityCatalog::openapi())
 }
-// verus-boundary ab007e437c0b08435364cd4b66e59a760773c3d4990899886d1746efc7623261 Registers the paper inventory, community and governance routes in Axum.
+// verus-boundary 5b6210b48dc0f8a4de6d3abcea6f6d329a60f4651a8b11e4e6b08423fe021467 Register the paper and administrator observation routes in Axum.
 pub(crate) fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/admin/papers/overview", get(overview::read))
         .route("/api/v1/admin/papers/dispatch", get(dispatch_monitor::read))
+        .route(
+            "/api/v1/admin/research/dispatch",
+            get(dispatch_monitor::research),
+        )
         .route(
             "/api/v1/papers/review-activity",
             get(dispatch_monitor::review_activity),

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { dispatchSchema, overviewQuery, overviewSchema, presenceSchema } from './adminPapers.ts'
+import { dispatchSchema, overviewQuery, overviewSchema, presenceSchema, researchPath, researchSchema, researchTasks } from './adminPapers.ts'
 import { readAccountSample } from './account.ts'
 import { taskCountdown } from './paperAssignmentModel.ts'
 import { expectedSubjectHeader } from './account.ts'
@@ -335,4 +335,38 @@ test('task countdown uses sample time and monotonic elapsed time through the exa
   assert.equal(taskCountdown(observed, expires, 7_199_999), '00:00:01')
   assert.equal(taskCountdown(observed, expires, 7_200_000), null)
   assert.equal(taskCountdown(observed, expires, 7_201_000), null)
+})
+
+test('research monitoring separates anonymous self-reports, subscriptions, accepted offers and formal tickets', async () => {
+  const observedAt = '2026-12-13T15:16:14Z'
+  const path = researchPath({ page: 2, task: 'review', state: 'waiting' })
+  assert.equal(path, '/api/v1/admin/research/dispatch?page=2&task=review&state=waiting')
+  assert.equal(researchPath({ page: 1, task: '', state: '' }), '/api/v1/admin/research/dispatch?page=1')
+  const counts = { events: 0, accounts: 0 }
+  const empty = { offered: 0, received: 0, accepted: 0 }
+  const sample = {
+    subject, observedAt, page: 2, pageSize: 1, redispatchEnabled: true,
+    presence: { online: 4, working: 3, waiting: 1, observedAt },
+    subscriptions: { observedAt, online: 2, lost: 0, total: 2, rows: [
+      { alias: 'test', tasks: ['review'], state: 'waiting', reason: 'no_candidates',
+        heartbeatAt: observedAt, decidedAt: observedAt, expiresAt: null, task: null },
+    ] },
+    candidates: { review: 0, proof: 50, revision: 3, discovery: 1 },
+    subscribers: { review: 2, proof: 0, revision: 0, discovery: 0 },
+    deliveries: { review: empty, revision: empty, proof: { ...empty, accepted: 1 }, discovery: empty },
+    scheduler: { state: 'leased', leaseUntil: observedAt }, reviewActor: null,
+    review: { activeAgents: 0, activeTasks: 0, observedAt },
+    history: {
+      observedAt, since: null, windowSeconds: 86400, complete: false,
+      tasks: researchTasks.map(task => ({ task, offered: counts, received: counts, accepted: counts,
+        completed: counts, skipped: counts, expired: counts, acceptedOffers: 0, acceptanceRate: null })),
+      review: { requests: counts, empty: counts, issued: counts, resumed: counts, reports: counts, expired: counts, cancelled: counts },
+    },
+  }
+  assert.deepEqual(await readAccountSample(path, researchSchema, subject, signal, async () => Response.json(sample)), sample)
+  await assert.rejects(readAccountSample(path, researchSchema, 'another', signal, async () => Response.json(sample)), { message: 'accountChanged' })
+  const partial = { ...sample, presence: null, subscriptions: null, subscribers: null, history: null }
+  assert.deepEqual(researchSchema.parse(partial), partial)
+  assert.equal(researchSchema.safeParse({ ...sample, candidates: { ...sample.candidates, proof: -1 } }).success, false)
+  assert.equal(researchSchema.safeParse({ ...sample, history: { ...sample.history, tasks: sample.history.tasks.map(t => ({ ...t, acceptanceRate: 2 })) } }).success, false)
 })

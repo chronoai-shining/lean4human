@@ -1,6 +1,7 @@
 //! Bounded projections for the review scheduler and idempotent, lease-fenced ticket writes.
 use super::community::{authors, check_reviewer, docs, revision, text_field, REVIEWABLE};
 use super::*;
+use crate::live::history;
 use crate::publication_policy::assignment as policy;
 use kameo::{
     actor::ActorRef,
@@ -207,13 +208,14 @@ async fn collect_expired(
     Ok(())
 }
 
-// verus-boundary e2bbadf3ec65b5e35330c76bd31f410da348ef257cde2aafc95b6b70069c2163 Read existing tickets and sample eligible MongoDB rows for the actor, checking the accepted round and phase first under the same guard.
+// verus-boundary be386db582ea205751eb6653442977bfc6fd0c7486e949a2e79945ae57ccb6a3 Read existing tickets and sample eligible MongoDB rows for the actor, checking the accepted round and phase first under the same guard.
 pub(crate) async fn inspect(app: &App, query: Inspect) -> Result<Inspection> {
     check_reviewer(app, &query.account).await?;
     let rounds = collection(app).await?;
     let now = DateTime::now();
     let lease_valid = doc! {"$lt":["$$NOW",query.until]};
     if let Some(task) = own_assignment(rounds, &query.account, now, &lease_valid).await? {
+        history::notice(app, &query.account, "resumed").await;
         return Ok(Inspection::Existing(task));
     }
     collect_expired(rounds, now, &lease_valid).await?;
@@ -288,6 +290,7 @@ pub(crate) async fn inspect(app: &App, query: Inspect) -> Result<Inspection> {
         if let Some(task) =
             own_assignment(rounds, &query.account, DateTime::now(), &lease_valid).await?
         {
+            history::notice(app, &query.account, "resumed").await;
             return Ok(Inspection::Existing(task));
         }
     }
@@ -347,7 +350,7 @@ pub(crate) async fn review_hints(app: &App, account: &str) -> Result<Vec<(String
     Ok(hints)
 }
 
-// verus-boundary 109bbd2339edada6841df890f358b01c11b9d570e523d002a206645b5c08f863 Attempts a lease- and revision-guarded MongoDB ticket write and calls reconcile with the result of the majority receipt lookup.
+// verus-boundary 633e4f772ba166015c1b5ff51468f03f0c91a620ce51fd4ef55d198053b5ad95 Attempts a lease- and revision-guarded MongoDB ticket write and calls reconcile with the result of the majority receipt lookup.
 pub(crate) async fn commit(app: &App, plan: Commit) -> Result<Outcome> {
     let rounds = collection(app).await?;
     check_reviewer(app, &plan.account).await?;
@@ -361,10 +364,12 @@ pub(crate) async fn commit(app: &App, plan: Commit) -> Result<Outcome> {
         doc! {"$and":[&lease_valid,{"$lt":["$$NOW",expires]}]},
     );
     let ticket = doc! {"account":&plan.account,"id":&id,"claimed":true,"issuedAt":issued,"expiresAt":expires,"timeoutPenalty":1_i32};
+    let event = history::push(doc! {"kind":"issued","id":&id,"account":&plan.account,
+    "at":DateTime::now(),"due":expires.timestamp_millis()});
     let written = rounds
         .find_one_and_update(
             guard,
-            doc! {"$push":{"tickets":&ticket},"$inc":{"reviewRevision":1_i64}},
+            doc! {"$push":{"tickets":&ticket,"dispatchEvents":event},"$inc":{"reviewRevision":1_i64}},
         )
         .return_document(ReturnDocument::After)
         .await;

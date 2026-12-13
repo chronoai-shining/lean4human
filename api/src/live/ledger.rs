@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, time::Duration};
 use uuid::Uuid;
 
-const COLLECTION: &str = "researchDeliveries";
+pub(super) const COLLECTION: &str = "researchDeliveries";
 const DATA: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "research_delivery_unavailable",
@@ -118,18 +118,20 @@ pub(crate) async fn prepare(app: &App) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary e620c5383915dc670fb094f3fb19cf454f656aad4c43cc199e7acb6435cce79b Group MongoDB delivery counts by candidate at the database observation time.
+// verus-boundary b9338bbe413107e1af7d3ba3fc1ebd59e8fe66a195ced716c29470e6bb0e5d97 Group MongoDB delivery counts by candidate at the database observation time.
 async fn active_counts(app: &App, ids: &[&str]) -> Result<HashMap<String, u64>> {
     let mut loads = HashMap::new();
     if ids.len() <= 1 {
         return Ok(loads);
     }
+    let released = super::observation::inactive_deliveries(app).await;
     let mut cursor = app
         .store
         .durable_collection(COLLECTION)
         .aggregate([
             doc! {"$match":{
                 "delivery.candidate.event_id":{"$in":ids.to_vec()},
+                "delivery.deliveryId":{"$nin":released},
                 "delivery.state":{"$in":["offered","received","accepted"]},
                 "$expr":{"$gt":["$delivery.expiresAt",{"$divide":[{"$toLong":"$$NOW"},1000]}]}
             }},
@@ -157,7 +159,7 @@ pub(crate) async fn offer(
     fenced_offer(app, account, choices, DateTime::MAX).await
 }
 
-// verus-boundary 577234e446deeaa4ad247f94e1b06afee7e96305c36a06c589257e63b21b5a7f Apply research_rank and research_position to the eligible choices and store one MongoDB delivery under owner deadline and account version guards.
+// verus-boundary 8940260b249503d834a6b31314ac74c67e0ef852c8db705731c16f87d629b633 Apply research_rank and research_position to the eligible choices and store one MongoDB delivery under owner deadline and account version guards.
 pub(crate) async fn fenced_offer(
     app: &App,
     account: &str,
@@ -217,16 +219,21 @@ pub(crate) async fn fenced_offer(
     } else {
         guard.insert("version", doc! {"$exists":false});
     }
+    let delivery_id = Uuid::new_v4().to_string();
+    let expires = doc! {"$add":[7200_i64,{"$toLong":{"$divide":[{"$toLong":"$$NOW"},1000]}}]};
     let delivery = doc! {
         "candidate":{"$literal":serialize_to_document(candidate).map_err(|_| DATA)?},
-        "deliveryId":Uuid::new_v4().to_string(), "state":"offered",
-        "expiresAt":{"$add":[7200_i64,{"$toLong":{"$divide":[{"$toLong":"$$NOW"},1000]}}]}
+        "deliveryId":&delivery_id, "state":"offered", "expiresAt":&expires
     };
+    let offered = doc! {"id":delivery_id, "task":&candidate.task, "kind":"offered",
+    "at":"$$NOW", "due":{"$multiply":[expires,1000_i64]}};
     // An upsert cannot put $expr in its filter. Require an object replacement
     // even for the initial insert: a stale lease aborts the entire write.
     let update = vec![doc! {"$replaceWith":{"$cond":[
         {"$lt":["$$NOW",until]},
         {"$mergeObjects":["$$ROOT",{"delivery":delivery,"version":ObjectId::new(),
+            "dispatchEvents":{"$slice":[{"$concatArrays":[
+                {"$ifNull":["$dispatchEvents",[]]}, [offered]]},-super::history::LIMIT]},
             "cursor":{"$mergeObjects":["$cursor",{task:{"$literal":&candidate.event_id}}]}}]},
         null
     ]}}];
@@ -247,7 +254,7 @@ pub(crate) async fn fenced_offer(
     }
 }
 
-// verus-boundary feec2c1f8c10d394a3eec931f712586d561cc9bf605a270de7cb9caca7add343 Reconcile a stored request receipt or atomically write the research_transition result and receipt under MongoDB version and time guards.
+// verus-boundary fc71669f048ff82ac72e973651b3e7251cf31a93b0f9ef52f402d8469c8e189f Reconcile a stored request receipt or atomically write the research_transition result and receipt under MongoDB version and time guards.
 pub(crate) async fn apply(
     app: &App,
     account: &str,
@@ -299,6 +306,12 @@ pub(crate) async fn apply(
         let receipt = doc! {"request":request,"action":action,"result":serialize_to_document(&result).map_err(|_| DATA)?};
         let mut set = doc! {"delivery.state":&result.state,"version":ObjectId::new()};
         let mut push = doc! {"receipts":{"$each":[receipt],"$slice":-RECEIPTS}};
+        push.insert(
+            "dispatchEvents",
+            super::history::push(doc! {
+                "id":delivery,"task":&result.candidate.task,"kind":&result.state,"at":row.now
+            }),
+        );
         if matches!(action, "skip" | "complete") {
             set.insert("last", &result.candidate.task);
             push.insert(
