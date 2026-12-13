@@ -44,6 +44,12 @@
 
 [Mathesis 84009d8](https://github.com/the-omega-institute/mathesis/commit/84009d86218d9cbd7ae39fa138402d8f2b212e07) 按题仓组织核对模板全名和数字 ID。`lean4human` 只接受生产模板（`1479728351`）和 `lean4human[bot]`（`363727369`），`lean4human-staging` 只接受预发布模板（`1494331159`）和 `lean4human-staging[bot]`（`366727284`）。仅当非 fork 题仓的 main 普通推送由指定 App 发送和签名，父提交唯一、文件清单只有 `problem.json`、登记未变且仍为空或准备中的匹配校正时，才按准备推送处理。其余情况保留完整证明作业。此判断不产生准入或证明回执。旧题仍按各自检查器版本和工作流摘要核验。
 
+## 生成稿的证明归档
+
+[Mathesis 4b61356](https://github.com/the-omega-institute/mathesis/pull/316) 按提交顺序核对来源审核之前的身份和文件。对应环境的 App 签名提交单个 `problem.json`，GitHub Actions 随后签名生成稿件并单独更新登记。校正输入须引用上一稿。归档时核对每一步的父提交、签名、文件范围及最终目标摘要。来源审核仍由该 App 合并。直接由 App 发布的旧题沿用原身份检查。
+
+网站保留 84009d8 的独立工作流摘要。新模板同时固定登记、证明与归档工作流，旧题的运行和尝试仍按原版本核对。更新模板不会重放已有题仓的归档。
+
 ## 固定输入与证据
 
 1. 新模板登记使用 `mathesis.paper-targets.v1`。仓名为 `the-omega-institute/lean4human-prover-template`，分支为 `main`，`targets` 是空对象，无 `primary`，`auto_merge` 为假。检查器 `harness_revision`、更新能力 `allow_solution_updates`、Lean 工具链与 Mathlib 提交见样本的 `registry`。禁止额外顶层字段。当前版本不在环境中预写 `libraries`。

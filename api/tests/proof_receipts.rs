@@ -959,7 +959,7 @@ fn latest_official_registry_keeps_historical_binding_and_approved_checker() {
     official["targets"] = json!({});
     official["repository"] = json!(SOURCE);
     official["allow_solution_updates"] = json!(true);
-    let pin = "84009d86218d9cbd7ae39fa138402d8f2b212e07";
+    let pin = "4b61356bc65d05ed90cee2f342db5cae1e8c2381";
     official["harness_revision"] = json!(pin);
     let mut candidate = original.clone();
     candidate["allow_solution_updates"] = json!(true);
@@ -1034,7 +1034,7 @@ fn maintenance_archives_require_an_admitted_checker_in_both_sources() {
         assert_eq!(check(revision, CHECKER), Some(INVALID_UPGRADE));
         assert_eq!(check(CHECKER, revision), Some(INVALID_UPGRADE));
     }
-    let current = "84009d86218d9cbd7ae39fa138402d8f2b212e07";
+    let current = "4b61356bc65d05ed90cee2f342db5cae1e8c2381";
     assert_eq!(check(current, current), Some(INVALID_UPGRADE));
     run.head_branch = Some(format!("chore/template-{HEAD}"));
     let mut identity = original_identity();
