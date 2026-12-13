@@ -14,6 +14,10 @@ use tokio::sync::Semaphore;
 use tokio::{sync::watch, time};
 use uuid::Uuid;
 
+pub(crate) mod binding;
+mod dispatch;
+mod ledger;
+
 const UNAVAILABLE: &str = r#"{"type":"unavailable"}"#;
 pub(super) const MAX_CONNECTIONS: usize = 4096;
 const HOT_PUSH_INTERVAL: Duration = Duration::from_secs(5);
@@ -166,10 +170,19 @@ pub(super) struct Research {
     driver: tokio::sync::Mutex<()>,
 }
 
-// verus-boundary b6ed43a61a65da780585064d8dae8d579652ee5b55a306df0880e0ae1ee4afa4 Attach an upgraded socket to the current watch channel and drive it while connected.
+// verus-boundary d8343ac2b69dac636632f677427cf2a3c071c57c2f4361ab666afcd0c2bca13a Forward the anonymous upgrade through open_research.
 pub(super) async fn research(
     State(app): State<App>,
     upgrade: WebSocketUpgrade,
+) -> super::Result<Response> {
+    open_research(app, upgrade, None)
+}
+
+// verus-boundary 388985c4ec5d9096ccad2116f4b076668379894ec85e398a5a537cb16ae40da8 Attach the shared watch feed and release the connection and Redis leases at shutdown.
+fn open_research(
+    app: App,
+    upgrade: WebSocketUpgrade,
+    binding: Option<binding::Binding>,
 ) -> super::Result<Response> {
     let slots = app.live_slots.clone();
     connect(upgrade, &slots, move |socket| async move {
@@ -191,9 +204,23 @@ pub(super) async fn research(
             owner: Uuid::new_v4(),
             current: None,
         };
+        let consumer = async {
+            if let Some(identity) = &binding {
+                let _ = time::timeout(
+                    Duration::from_secs(900),
+                    dispatch::serve(socket, updates, &mut observer, &app, identity),
+                )
+                .await;
+            } else {
+                stream(socket, updates, Duration::ZERO, Some(&mut observer)).await;
+            }
+        };
         tokio::select! {
-            _ = stream(socket, updates, Duration::ZERO, Some(&mut observer)) => (),
+            _ = consumer => (),
             _ = session.publish(&app) => (),
+        }
+        if let Some(identity) = binding {
+            identity.release().await;
         }
         observer.write(ResearchLease::Release).await;
     })
