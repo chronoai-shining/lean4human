@@ -223,6 +223,8 @@
 
 ## 浏览热点问题并投票
 
+登录用户可通过 research-watch 订阅四类定向候选，查询在办任务，确认收到、接受、跳过或反馈处理结束。按[双向分发契约 v1](../docs/research-dispatch.zh.md)绑定连接、核对投递与恢复未决请求。冻结后的跨端契约调整须另获用户明确授权。
+
 `lean4human/hot-problem-voting`
 
 - 首页订阅 `/api/v1/problems/hot/live?locale=zh` 或英文流。首帧直接给出最近已发布的匿名榜单，每条连接每五秒最多收到一次变化后的榜单。匿名访客通过正常的 WebSocket 首帧展示榜单。登录用户首次加载用一次热门题 HTTP 读取校准个人选票。浏览器为断线重连及 HTTP 回退加入随机延迟。每个副本的四个公开 WebSocket 端点共享 4096 个连接名额，满载时返回 HTTP 503。[首页读写改造 #594](https://github.com/the-omega-institute/lean4human/issues/594)

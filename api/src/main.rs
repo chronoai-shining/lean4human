@@ -307,7 +307,7 @@ impl Application {
         }))
     }
 }
-// verus-boundary 3581f0eb2b013e0841635d76b6a01ebb428849045e8ffb167ca0fc4942a9de94 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
+// verus-boundary 25edf6ac8698687b5136b2bd0a3f788f5c15308b6e2e92d6440503c00fdc70e3 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
 fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
     let routes = catalog::routes()
         .route("/api/auth/nyxid/login", get(auth::login))
@@ -335,6 +335,8 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
         .route("/api/v1/contributors/{githubId}", get(contributors::read))
         .route("/api/v1/leaderboard/live", get(live::leaderboard))
         .route("/api/v1/research/live", get(live::research))
+        .route("/api/v1/research/access", get(live::binding::access))
+        .route("/api/v1/research/dispatch", get(live::binding::upgrade))
         .route("/api/v1/research/presence", get(live::research_presence))
         .route("/api/v1/problems/overview/live", get(live::overview))
         .route("/api/v1/problems/hot/live", get(live::hot))

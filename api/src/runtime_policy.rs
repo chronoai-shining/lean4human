@@ -205,6 +205,39 @@ pub fn valid_research_update(registered: bool, same_session: bool, same_family: 
     !registered || (same_session && same_family)
 }
 
+/// Offered, received and accepted are the only non-terminal delivery states.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == ((offered && receive)
+        || (received && (accept || skip))
+        || (accepted && (skip || complete))),
+))]
+pub fn research_transition(
+    offered: bool,
+    received: bool,
+    accepted: bool,
+    receive: bool,
+    accept: bool,
+    skip: bool,
+    complete: bool,
+) -> bool {
+    (offered && receive) || (received && (accept || skip)) || (accepted && (skip || complete))
+}
+
+/// Circular scheduling across four task categories, starting after the last one.
+#[cfg_attr(verus_keep_ghost, verus_spec(rank => requires
+    index < 4, previous < 4,
+    ensures rank < 4, (rank == 3) == (index == previous),
+        index > previous ==> rank as int == index as int - previous as int - 1,
+        index <= previous ==> rank as int == index as int + 3 - previous as int,
+))]
+pub fn research_rank(index: usize, previous: usize) -> usize {
+    if index > previous {
+        index - previous - 1
+    } else {
+        index + 3 - previous
+    }
+}
+
 pub enum SocketEvent {
     Pong,
     Ping,
