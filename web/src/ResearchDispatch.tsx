@@ -11,6 +11,7 @@ type Units = { copy: Record<string, string>; stamp: (iso: string | null) => Reac
 
 const deliveryEvents = ['offered', 'received', 'accepted', 'completed', 'skipped', 'expired'] as const
 const reviewEvents = ['requests', 'empty', 'issued', 'resumed', 'reports', 'expired', 'cancelled'] as const
+const recentEvents = ['requests', 'empty', 'issued', 'resumed', 'reports'] as const
 
 function Current({ data, units }: { data: Data; units: Units }) {
   const { copy, stamp, number } = units
@@ -51,9 +52,27 @@ function Current({ data, units }: { data: Data; units: Units }) {
     <div className="research-nodes">
       <span>{copy.scheduler} <b>{scheduler ? copy[scheduler.state] : copy.unknown}</b>
         {scheduler?.leaseUntil && <> ({copy.leaseUntil} {stamp(scheduler.leaseUntil)})</>}</span>
-      <span>{copy.reviewNode} <b>{reviewActor ? copy[reviewActor.state] : copy.unknown}</b></span>
+      <span>{copy.reviewNode} <b>{reviewActor ? copy[reviewActor.state] : copy.unknown}</b>
+        {reviewActor?.leaseUntil && <> ({copy.leaseUntil} {stamp(reviewActor.leaseUntil)})</>}</span>
       <span>{copy.redispatch} <b>{data.redispatchEnabled ? copy.enabled : copy.disabled}</b></span>
     </div>
+    <p className="admin-sampled">{copy.nodeRoles}</p>
+    {reviewActor?.load && <p className="admin-sampled">
+      {copy.workers} {number(reviewActor.load.busyWorkers)} / {number(reviewActor.load.totalWorkers)}　
+      {copy.pendingAccounts} {number(reviewActor.load.pendingAccounts)} / {number(reviewActor.load.accountLimit)}
+    </p>}
+    {data.history && <>
+      <h4>{copy.latestReview}</h4>
+      <p className="admin-sampled">{!data.history.complete && <strong>{copy.partialHistory}　</strong>}
+        {copy.since} {stamp(data.history.since)}　{copy.through} {stamp(data.history.observedAt)}</p>
+      <dl className="admin-load research-latest">{recentEvents.map(key => {
+        const last = data.history?.lastReviewAt?.[key]
+        return <div key={key}><dt>{copy['claims_' + key]}</dt>
+          <dd>{number(data.history?.review[key].events)}
+            <small>{last === null ? copy.noRecentEvent : stamp(last ?? null)}</small>
+          </dd></div>
+      })}</dl>
+    </>}
   </>
 }
 

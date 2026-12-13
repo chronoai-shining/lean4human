@@ -640,6 +640,17 @@ pub(super) async fn update_service_account_grant(
     }))
 }
 
+// verus-boundary ea5974980e7d838feed7415ac4df16709a86210f2eb47d8ee994bb6af8723711 Require live personal administrator membership through the signed service delegation or the pinned browser session.
+pub(crate) async fn read_administrator(a: &App, h: &HeaderMap) -> Result<String> {
+    if auth::proxy_request(h) {
+        let org = a.organization_id.as_deref().ok_or(MISSING)?;
+        return auth::monitoring_administrator(a, h, org).await;
+    }
+    let (_, actor) = administrator(a, h, &Method::GET).await?;
+    auth::expected_subject(h, Some(&actor.user.subject), false, true)?;
+    Ok(actor.user.subject)
+}
+
 // verus-boundary f7a717284f915993a8e3cbd8dc2d2216ef082e9b6de7070d5cb48937e8676ca7 Obtains an actor and its live organization role through NyxID, and maps browser_administrator to the HTTP authorization result.
 pub(crate) async fn administrator<'a>(
     a: &'a App,

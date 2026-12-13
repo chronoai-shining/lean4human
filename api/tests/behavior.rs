@@ -295,6 +295,14 @@ async fn nyxid_discovery_describes_proxy_calls() {
     let paths = &doc["paths"];
     let policy = "/api/v1/admin/permissions";
     assert!(paths.get(policy).is_none());
+    for route in PAPER_ADMIN_READS {
+        assert_eq!(
+            paths[route]["get"]["security"],
+            json!([{"NyxIDProxy":[],"NyxIDDelegation":[]}]),
+            "{route}"
+        );
+    }
+    assert!(paths["/api/v1/admin/papers/settings"].get("put").is_none());
     let full = expect(
         &app,
         M::GET,
@@ -4627,6 +4635,14 @@ async fn public_review_activity_distinguishes_unavailable_sources_from_zero() {
     db.drop().await.unwrap();
 }
 
+const PAPER_ADMIN_READS: [&str; 5] = [
+    "/api/v1/admin/papers/overview",
+    "/api/v1/admin/papers/dispatch",
+    "/api/v1/admin/research/dispatch",
+    "/api/v1/admin/presence",
+    "/api/v1/admin/papers/settings",
+];
+
 async fn check_admin_dispatch(
     app: &App,
     admin: &HeaderMap,
@@ -5652,6 +5668,29 @@ async fn organization_proxy_admin_changes_only_one_verified_service_account_gran
     }
     *membership.lock().unwrap() = ("admin", Value::Null);
 
+    for route in PAPER_ADMIN_READS {
+        *membership.lock().unwrap() = ("member", Value::Null);
+        expect(&app, M::GET, route, &proxy(), Value::Null, 403).await;
+        *membership.lock().unwrap() = ("admin", Value::Null);
+        let mut unsigned = proxy();
+        unsigned.remove("x-nyxid-delegation-token");
+        expect(&app, M::GET, route, &unsigned, Value::Null, 401).await;
+        let mismatch = proof(CUSTOM, PERSON, ORG, "account:read");
+        expect(&app, M::GET, route, &mismatch, Value::Null, 403).await;
+        let code = if route.ends_with("/presence") {
+            503
+        } else {
+            200
+        };
+        let result = expect(&app, M::GET, route, &proxy(), Value::Null, code).await;
+        if code == 503 {
+            assert_eq!(result["error"], "presence_unavailable");
+        } else if route.ends_with("/settings") {
+            assert_eq!(result["approvalThreshold"], 3);
+        } else {
+            assert_eq!(result["subject"], PERSON);
+        }
+    }
     let backup_path = "/api/v1/admin/backups/catalog";
     let public_id = "L4H-20261209-120525-28C7-Backup";
     let problems = app.store.durable_collection(crate::store::PROBLEMS);
