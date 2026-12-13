@@ -9,7 +9,7 @@
     {"path": ".chrono-harness/FILEMAP.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:rust-contract-inventory"}], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/USAGE.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/USAGE.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
-    {"path": ".chrono-harness/ci/app-jobs.sh", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "runtime-input", "to": "project:api"}, {"kind": "runtime-input", "to": "project:deploy-spec"}, {"kind": "test-execution", "to": "test:web-tests"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "test-execution", "to": "test:deploy-spec-tests"}]},
+    {"path": ".chrono-harness/ci/app-jobs.sh", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "runtime-input", "to": "project:api"}, {"kind": "runtime-input", "to": "project:deploy-spec"}, {"kind": "test-execution", "to": "test:web-tests"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "test-execution", "to": "test:deploy-spec-tests"}, {"kind": "runtime-input", "to": "project:transparency-source"}, {"kind": "test-execution", "to": "test:transparency-source-tests"}]},
     {"path": ".chrono-harness/ci/bootstrap.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": []},
     {"path": ".chrono-harness/ci/check.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:rust-contract-inventory"}], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/ci/github.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
@@ -53,7 +53,8 @@
     {"path": ".github/workflows/file-checks.yml", "owner": "host", "surface": "membership", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
     {"path": ".github/workflows/issue-roadmap.yml", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": []},
     {"path": ".github/workflows/template-contract.yml", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "file:.github/template-contract.cjs"}, {"kind": "runtime-input", "to": "file:.github/template-contract.test.cjs"}]},
-    {"path": ".github/workflows/publish.yml", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "runtime-input", "to": "project:api"}, {"kind": "runtime-input", "to": "project:deploy-spec"}, {"kind": "test-execution", "to": "test:web-tests"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "test-execution", "to": "test:deploy-spec-tests"}]},
+    {"path": ".github/workflows/publish.yml", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "runtime-input", "to": "project:api"}, {"kind": "runtime-input", "to": "project:deploy-spec"}, {"kind": "test-execution", "to": "test:web-tests"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "test-execution", "to": "test:deploy-spec-tests"}, {"kind": "runtime-input", "to": "project:transparency-source"}, {"kind": "test-execution", "to": "test:transparency-source-tests"}]},
+    {"path": ".github/workflows/transparency.yml", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:transparency-source"}, {"kind": "test-execution", "to": "test:transparency-source-tests"}]},
     {"path": ".github/workflows/web.yml", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
     {"path": ".gitignore", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": []},
     {"path": "AGENTS.md", "owner": "host", "surface": "instruction-policy", "cost": "unmeasured", "edges": [], "symlink": "CLAUDE.md"},
@@ -219,6 +220,7 @@
     {"path": "docs/PRD-paper-dispatch-monitor.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "docs/PRD-research-presence.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "docs/research-dispatch.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
+    {"path": "docs/transparency.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "docs/PRD-agent-disclosure.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "docs/PRD-community-honors.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "docs/PRD-paper-progress.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
@@ -250,10 +252,23 @@
     {"path": "infra/chrono-cd/tests/release.rs", "owner": "deploy-spec-tests", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:deploy-spec-tests"}]},
     {"path": "infra/chrono-cd/tests/scope.rs", "owner": "deploy-spec-tests", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:deploy-spec-tests"}]},
     {"path": "infra/chrono-cd/fixtures/staging-run.json", "owner": "deploy-spec-tests", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:deploy-spec-tests"}]},
+    {"path": "integrations/lean4human-transparency/Dockerfile", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:transparency-source"}, {"kind": "test-execution", "to": "test:transparency-source-tests"}]},
+    {"path": "integrations/lean4human-transparency/Dockerfile.dockerignore", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:transparency-source"}, {"kind": "test-execution", "to": "test:transparency-source-tests"}]},
+    {"path": "integrations/lean4human-transparency/main.test.ts", "owner": "transparency-source-tests", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:transparency-source-tests"}]},
+    {"path": "integrations/lean4human-transparency/main.ts", "owner": "transparency-source", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:transparency-source"}, {"kind": "test-execution", "to": "test:transparency-source-tests"}]},
+    {"path": "integrations/lean4human-transparency/source.test.ts", "owner": "transparency-source-tests", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:transparency-source-tests"}]},
+    {"path": "integrations/lean4human-transparency/source.ts", "owner": "transparency-source", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:transparency-source"}, {"kind": "test-execution", "to": "test:transparency-source-tests"}]},
     {"path": "locales.json", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:web-tests"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "file:web/src/locale.ts"}]},
     {"path": "spec/catalog.json", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
     {"path": "spec/catalog.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "spec/template-contract.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
+    {"path": "transparency/ledger.test.ts", "owner": "transparency-tests", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:transparency-tests"}]},
+    {"path": "transparency/ledger.ts", "owner": "transparency", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:transparency"}, {"kind": "test-execution", "to": "test:transparency-tests"}]},
+    {"path": "transparency/merkle.test.ts", "owner": "transparency-tests", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:transparency-tests"}]},
+    {"path": "transparency/merkle.ts", "owner": "transparency", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:transparency"}, {"kind": "test-execution", "to": "test:transparency-tests"}]},
+    {"path": "transparency/server.test.ts", "owner": "transparency-tests", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:transparency-tests"}]},
+    {"path": "transparency/server.ts", "owner": "transparency", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:transparency"}, {"kind": "test-execution", "to": "test:transparency-tests"}]},
+    {"path": "transparency/verify.ts", "owner": "transparency", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:transparency"}, {"kind": "test-execution", "to": "test:transparency-tests"}]},
     {"path": "web/Dockerfile", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
     {"path": "web/index.html", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}, {"kind": "runtime-input", "to": "file:web/src/locale.test.ts"}]},
     {"path": "web/nginx.conf", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
@@ -399,8 +414,25 @@
     {"path": "web/vite.config.ts", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
     {"path": "web/vite.config.test.ts", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]}
   ],
-  "project_edges": [],
+  "project_edges": [
+    {"from": "project:transparency", "kind": "runtime-input", "to": "project:transparency-source"},
+    {"from": "project:transparency-source", "kind": "test-execution", "to": "test:transparency-source-tests"}
+  ],
   "execution_plans": {
+    "test:transparency-tests": {
+      "operations": [
+        "test.transparency"
+      ],
+      "timeout_seconds": 60,
+      "output_limit_bytes": 2097152
+    },
+    "test:transparency-source-tests": {
+      "operations": [
+        "test.transparency-source"
+      ],
+      "timeout_seconds": 60,
+      "output_limit_bytes": 2097152
+    },
     "test:api-tests": {
       "operations": [
         "validate.api-rust-contracts",
@@ -460,6 +492,14 @@
     }
   },
   "test_costs": [
+    {
+      "test": "transparency-tests",
+      "cost": "unmeasured"
+    },
+    {
+      "test": "transparency-source-tests",
+      "cost": "unmeasured"
+    },
     {
       "test": "api-tests",
       "cost": "unmeasured"

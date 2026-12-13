@@ -3,6 +3,10 @@
   "status": "active",
   "owners": [
     "host",
+    "transparency",
+    "transparency-tests",
+    "transparency-source",
+    "transparency-source-tests",
     "web",
     "web-tests",
     "api",
@@ -11,6 +15,89 @@
     "deploy-spec-tests"
   ],
   "projects": [
+    {
+      "id": "transparency",
+      "kind": "production",
+      "root": "transparency",
+      "language": "typescript",
+      "test_project": "transparency-tests",
+      "actions": {
+        "start": {
+          "operation": "start.transparency",
+          "tool": "mise",
+          "argv": [
+            "exec",
+            "node@24",
+            "--",
+            "node",
+            "transparency/server.ts"
+          ]
+        }
+      }
+    },
+    {
+      "id": "transparency-tests",
+      "kind": "test",
+      "language": "typescript",
+      "tests_for": "transparency",
+      "actions": {
+        "execute": {
+          "operation": "test.transparency",
+          "tool": "mise",
+          "argv": [
+            "exec",
+            "node@24",
+            "--",
+            "node",
+            "--test",
+            "transparency/merkle.test.ts",
+            "transparency/ledger.test.ts",
+            "transparency/server.test.ts"
+          ]
+        }
+      }
+    },
+    {
+      "id": "transparency-source",
+      "kind": "production",
+      "root": "integrations/lean4human-transparency",
+      "language": "typescript",
+      "test_project": "transparency-source-tests",
+      "actions": {
+        "start": {
+          "operation": "start.transparency-source",
+          "tool": "mise",
+          "argv": [
+            "exec",
+            "node@24",
+            "--",
+            "node",
+            "integrations/lean4human-transparency/main.ts"
+          ]
+        }
+      }
+    },
+    {
+      "id": "transparency-source-tests",
+      "kind": "test",
+      "language": "typescript",
+      "tests_for": "transparency-source",
+      "actions": {
+        "execute": {
+          "operation": "test.transparency-source",
+          "tool": "mise",
+          "argv": [
+            "exec",
+            "node@24",
+            "--",
+            "node",
+            "--test",
+            "integrations/lean4human-transparency/source.test.ts",
+            "integrations/lean4human-transparency/main.test.ts"
+          ]
+        }
+      }
+    },
     {
       "id": "web",
       "kind": "production",
