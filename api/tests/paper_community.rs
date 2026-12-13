@@ -456,6 +456,60 @@ async fn tree_reviewed_leaves_reuse_an_existing_problem_without_a_parent_plan() 
     assert_eq!(problems.count_documents(doc! {}).await.unwrap(), 1);
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn private_tree_same_batch_race_recovers_the_original_receipt_after_restart() {
+    let config = mongo_settings();
+    let base = "/api/v1/account/paper-trees";
+    let key = uuid::Uuid::new_v4().to_string();
+    let owner = || agent("batch-owner");
+    let mut point = serde_json::from_str::<Value>(include_str!("../../spec/paper-tree-cases.json"))
+        .unwrap()["point"]
+        .clone();
+    point["key"] = json!("only");
+    let mut batch = json!({"requestId":key,"expectedRevision":1,"node":"root","contentLicense":"CC-BY-4.0","points":[point]});
+    let (tree, path, first) = {
+        let (a, _s) = fixture_on(config.clone()).await;
+        let (b, _t) = fixture_on(config.clone()).await;
+        let draft = json!({"requestId":uuid::Uuid::new_v4().to_string(),"expectedRevision":0,"nodes":[{"key":"root","title":"Author draft"}]});
+        let created = expect(&a, M::POST, base, &owner(), draft, 200).await;
+        let tree = format!("{base}/{}", created["treeId"].as_str().unwrap());
+        let path = format!("{tree}/points");
+        let (left, right) = tokio::join!(
+            call(&a, M::POST, &path, owner(), batch.clone()),
+            call(&b, M::POST, &path, owner(), batch.clone())
+        );
+        assert_eq!(left.0, StatusCode::OK);
+        assert_eq!(right.0, StatusCode::OK);
+        assert_eq!(left.2, right.2);
+        assert_eq!(left.2["revision"], 2);
+        (tree, path, left.2)
+    };
+    let (fresh, _s) = fixture_on(config).await;
+    // Neither a client's cached reply nor an original in-memory application
+    // instance participates in receipt lookup, replay or conflict detection.
+    let recovered = expect(
+        &fresh,
+        M::GET,
+        &format!("{base}/requests/{key}"),
+        &owner(),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(first, recovered);
+    assert_eq!(
+        expect(&fresh, M::POST, &path, &owner(), batch.clone(), 200).await,
+        recovered
+    );
+    batch["points"][0]["locator"] = json!("Other location");
+    let conflict = expect(&fresh, M::POST, &path, &owner(), batch, 409).await;
+    assert_eq!(conflict["error"], "idempotency_conflict");
+    let current = expect(&fresh, M::GET, &tree, &owner(), Value::Null, 200).await;
+    assert_eq!(current["revision"], 2);
+    assert_eq!(current["pointPins"]["root"]["count"], 1);
+}
+
 fn agent(name: &str) -> HeaderMap {
     let claims = json!({"iss":"https://issuer.test","aud":"portal","sub":name,"nyx_service_id":"service",
         "iat":now(),"exp":now()+60,"jti":ObjectId::new().to_hex()});
