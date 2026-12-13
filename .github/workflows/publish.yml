@@ -230,7 +230,11 @@ jobs:
           ' <<< "$RESULTS"
   publish-transparency:
     needs: [check, transparency]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    # Unrelated web/API jobs may be skipped upstream of the aggregate check.
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' &&
+      needs.check.result == 'success' && needs.transparency.result == 'success' &&
+      needs.transparency.outputs.artifact != ''
     permissions:
       contents: read
       packages: write
