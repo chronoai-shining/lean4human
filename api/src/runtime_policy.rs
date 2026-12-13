@@ -205,6 +205,61 @@ pub fn valid_research_update(registered: bool, same_session: bool, same_family: 
     !registered || (same_session && same_family)
 }
 
+/// Only a verified Pong for the same active collaborative offer allows a
+/// reduction in recommendation weight. Neither threshold cancels a ticket.
+#[cfg_attr(verus_keep_ghost, verus_spec(res => ensures
+    res.0 == (age_ms >= 60_000),
+    res.1 == (enabled && confirmed && collaborative && age_ms >= 120_000),
+    res.1 ==> res.0,
+))]
+pub fn research_heartbeat(
+    age_ms: i64,
+    confirmed: bool,
+    collaborative: bool,
+    enabled: bool,
+) -> (bool, bool) {
+    (
+        age_ms >= 60_000,
+        enabled && confirmed && collaborative && age_ms >= 120_000,
+    )
+}
+
+pub enum ResearchWait {
+    Daily,
+    Recent,
+    Ineligible,
+    NotSubscribed,
+    Empty,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(reason => ensures
+    (reason is Daily) == (choices && only_discovery),
+    (reason is Recent) == (choices && !only_discovery),
+    (reason is Ineligible) == (!choices && filtered_review),
+    (reason is NotSubscribed) == (!choices && !filtered_review && other_work),
+    (reason is Empty) == (!choices && !filtered_review && !other_work),
+))]
+pub fn research_wait(
+    choices: bool,
+    only_discovery: bool,
+    filtered_review: bool,
+    other_work: bool,
+) -> ResearchWait {
+    if choices {
+        if only_discovery {
+            ResearchWait::Daily
+        } else {
+            ResearchWait::Recent
+        }
+    } else if filtered_review {
+        ResearchWait::Ineligible
+    } else if other_work {
+        ResearchWait::NotSubscribed
+    } else {
+        ResearchWait::Empty
+    }
+}
+
 /// Offered, received and accepted are the only non-terminal delivery states.
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
     allowed == ((offered && receive)
@@ -251,6 +306,14 @@ pub fn research_position(active: u64, index: usize, previous: Option<usize>) -> 
         matches!(previous, Some(last) if index <= last),
         index,
     )
+}
+
+/// Match events in the half-open accounting window, including the observed instant.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == (after < at && at <= observed)
+))]
+pub fn history_window(after: i64, at: i64, observed: i64) -> bool {
+    after < at && at <= observed
 }
 
 pub enum SocketEvent {

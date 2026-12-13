@@ -106,16 +106,17 @@ pub(super) fn incomplete_archive() -> Document {
     "status":{"$in":["verified","materializing","completed","blocked","returned"]}}
 }
 
-// verus-boundary 79054fa28aab7345f833b221e5faf40fd5f752b22cbccd3d10bd761884344aa6 Builds the conditional retirement update, keeping votes and credits and preserving the origin of a public revision finding.
+// verus-boundary 321842728d970e32ff28c7e666b74d609327e337c404f66159a664e2f4672904 Builds the conditional retirement update, keeping votes and credits and preserving the origin of a public revision finding.
 fn supersede_update(from: Option<&str>) -> Document {
+    let now = mongodb::bson::DateTime::now();
     let mut event = milestone("superseded");
     if let Some(from) = from {
         event.insert("from", from);
     }
     doc! {
         "$set":{"status":"superseded","active":false},
-        "$pull":{"tickets":community::cancellable_tickets(mongodb::bson::DateTime::now())},
-        "$push":{"milestones":event}, "$unset":{"qualifiedCredits":"","decisionWork":""},
+        "$pull":{"tickets":community::cancellable_tickets(now)},
+        "$push":{"milestones":event,"dispatchEvents":crate::live::history::cancel(None,now)}, "$unset":{"qualifiedCredits":"","decisionWork":""},
         "$inc":{"reviewRevision":1_i64}
     }
 }

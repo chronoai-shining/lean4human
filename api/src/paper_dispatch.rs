@@ -248,8 +248,19 @@ pub(crate) async fn snapshot(app: &App) -> Result<Value> {
     Ok(serde_json::json!({"state":state,"leaseUntil":until,"load":load}))
 }
 
-// verus-boundary c796219fb9e8312a35a129e114cf4eb65adac96c1cdb7d74d9c79861f67b1ffc Reads or starts the dispatch node, conditionally takes ownership of an expired MongoDB lease and applies takeover_owner before forwarding a losing writer's request.
+// verus-boundary feb0ad81267e55d391f4115dcdb3fd52d3b4d3076c9cb2259887fc98539d5a03 Observe the completed dispatch request separately from assignment decisions and return the original reply.
 pub(crate) async fn claim(app: &App, account: &str) -> Result<Value> {
+    let answer = request(app, account).await;
+    let kind = match &answer {
+        Ok(v) if v.get("assignmentId").is_none() => "empty",
+        _ => "requests",
+    };
+    crate::live::history::notice(app, account, kind).await;
+    answer
+}
+
+// verus-boundary 408585a27c6d1ccf3a9bcff8ff636e6f02e7fc1214dd01fdc4583d42e0960933 Read or start the dispatch node and route a request to the lease holder.
+async fn request(app: &App, account: &str) -> Result<Value> {
     // Complete the existing index initialization before publishing or calling a host.
     // Index building on a fresh deployment must not consume message or lease time.
     papers::collection(app).await?;
