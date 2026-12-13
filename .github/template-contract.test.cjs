@@ -38,20 +38,37 @@ function request(repo, change, authorization) {
   return { checks, context, pull, run: () => guard(github, context, authorization) }
 }
 
-test('manual site hotfix authorization requires its own coordinates and repository', async () => {
+test('production hotfixes and batch releases require their own contract check', async () => {
   const grant = site + '#12@' + base + '..' + head
-  const hotfix = (authorization, name = 'hotfix/1121', source = site) => {
+  const production = (authorization, name, source = site, manual = false) => {
     const req = request(site, data => data.tree.pop(), authorization)
-    req.context.payload = { inputs: { pr: '12' } }
+    if (manual) req.context.payload = { inputs: { pr: '12' } }
     req.pull.base.ref = 'main'
     req.pull.head.ref = name
     req.pull.head.repo.full_name = source
-    return req.run
+    return req
   }
-  await hotfix(grant)()
-  await assert.rejects(hotfix(grant.replace('#12', '#11')), /authorization/)
-  await assert.rejects(hotfix(grant, 'release/current'), /one open PR/)
-  await assert.rejects(hotfix(grant, 'hotfix/1121', 'fork/site'), /one open PR/)
+  for (const name of ['hotfix/1121', 'release/current']) {
+    for (const manual of [false, true]) {
+      const req = production(grant, name, site, manual)
+      await req.run()
+      assert.equal(req.checks[0].name, 'Template contract authorization (main)')
+      assert.equal(req.checks[0].conclusion, 'success')
+      await assert.rejects(production('', name, site, manual).run, /authorization/)
+    }
+  }
+  await assert.rejects(production(grant, 'release/custom').run, /one open PR/)
+  await assert.rejects(production(grant, 'hotfix/1121', 'fork/site').run, /one open PR/)
+})
+
+test('a workflow run attached to another pull request cannot authorize this pull request', async () => {
+  const req = request(site, () => {})
+  req.context.payload.workflow_run.pull_requests = [{ number: 11 }]
+  await assert.rejects(req.run, /one open PR/)
+  assert.equal(req.checks.length, 0)
+  req.context.payload.workflow_run.pull_requests = [{ number: 12 }]
+  await req.run()
+  assert.equal(req.checks[0].name, 'Template contract authorization')
 })
 
 test('stale events cannot select a different PR, manual recovery uses the current PR', async () => {
