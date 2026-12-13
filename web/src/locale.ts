@@ -29,6 +29,11 @@ export function pageHref(locale: Locale, page: Page | 'admin/papers'): string {
   return '/' + locale + '/' + (page === 'home' ? '' : page)
 }
 
+export function transparencyHref(hostname: string): string {
+  const production = ['lean4human.org', 'www.lean4human.org', 'lean4human-lean4human.apps.nyxid.ai'].includes(hostname)
+  return production ? 'https://transparency.lean4human.org/explorer/' : 'https://transparency-staging.lean4human.org/explorer/'
+}
+
 const contributorPath = /^contributors\/([^/]+)$/
 
 export function validGitHubId(value: string): boolean {
