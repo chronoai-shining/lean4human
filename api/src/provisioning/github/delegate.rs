@@ -118,7 +118,7 @@ fn now() -> u64 {
         .as_secs()
 }
 
-// verus-boundary 9b0d9743ec0a1d2c28f3eb2771f3e55cdfde6936a7a3f21054e1cfd11b63ad18 Replaces the authorization header on a clone of the admitted GET only. Uses delegate_read for admission.
+// verus-boundary 492d95c100383671908c26f299a2c7cd5234131a4378615687199f07dad75021 Replaces the authorization header on a clone of the admitted GET only. Uses delegate_read for admission.
 fn delegated_request(request: &Request, grant: &Grant, scoped: bool) -> Option<Request> {
     let url = request.url();
     let github = url.origin() == url::Url::parse("https://api.github.com").ok()?.origin();
@@ -141,7 +141,7 @@ fn delegated_request(request: &Request, grant: &Grant, scoped: bool) -> Option<R
     Some(request)
 }
 
-// verus-boundary b52fe59af50deb3c083b076c349f19daf72742674ddc341c1c49ba2b96740d28 Sends an approved personal GET, consumes rate-limit headers, and applies personal_pause and installation_fallback.
+// verus-boundary f6533629c59ba66146e2990b00b00d9e763b096f94fdb7cf1e5e3570bc8412b9 Sends an approved personal GET, consumes rate-limit headers, and applies personal_pause and installation_fallback.
 pub(crate) async fn send(
     client: &Client,
     original: &mut Request,
