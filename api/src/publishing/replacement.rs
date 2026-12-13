@@ -27,19 +27,30 @@ fn provider(error: Failure) -> ApiError {
     }
 }
 
-// verus-boundary 98ede1d3e1509a26dd05dc8cf624b8d8b284248eaff9290609e4061448e58726 Checks durable MongoDB proof citations, verification attempts and pending pull work by repository ID.
+// verus-boundary 95fb4b4d375d73e1e02c361a468c3a6eff18c487bb3751e74988f428e6678f4e Checks durable MongoDB proof citations, verification attempts and pending pull work by repository ID.
 async fn submissions(a: &App, repository: &str) -> Result<bool> {
-    let filter = doc! {"repositoryId":repository};
     let records = a.store.proof_records().await?.clone_with_type::<Document>();
+    // store_attempt also persists unrelated successful workflow notifications.
+    // Ignore only the bare intake shape. Unknown fields still block retirement.
+    let bare = doc! {
+        "required":["workflowId","runId","runAttempt"],
+        "properties":{
+            "_id":{}, "problemId":{}, "repositoryId":{}, "installationId":{},
+            "targetId":{}, "targetDigest":{}, "baselineSha":{},
+            "workflowId":{"bsonType":"string"}, "runId":{"bsonType":"string"},
+            "runAttempt":{"bsonType":["int","long"]}, "receivedAt":{}, "expiresAt":{}
+        },
+        "additionalProperties":false,
+    };
     Ok(records
-        .find_one(filter.clone())
+        .find_one(doc! {"repositoryId":repository})
         .projection(doc! {"_id":1})
         .await?
         .is_some()
         || a.store
             .proof_attempts()
             .await?
-            .find_one(filter)
+            .find_one(doc! {"repositoryId":repository,"$nor":[{"$jsonSchema":bare}]})
             .projection(doc! {"_id":1})
             .await?
             .is_some()

@@ -2101,15 +2101,25 @@ async fn admin_publication(scenario: PublicationPath) {
             expect(&app, M::POST, &endpoint, &h, other, 409).await;
         }
         let attempts = app.store.proof_attempts().await.unwrap();
-        let receipt = attempts
-            .insert_one(doc! {"repositoryId":"77","status":"failed"})
-            .await
-            .unwrap();
-        assert_eq!(replace(409).await["error"], "repository_has_submissions");
-        attempts
-            .delete_one(doc! {"_id":receipt.inserted_id})
-            .await
-            .unwrap();
+        // Ordinary successful workflows also reach store_attempt, without
+        // entering proof processing. Keep one such row through the whole swap.
+        let notification = doc! {"repositoryId":"77","workflowId":"18","runId":"21","runAttempt":1};
+        attempts.insert_one(notification.clone()).await.unwrap();
+        for (field, value) in [
+            ("receiptStatus", bson::Bson::from("unverified")),
+            ("receiptDueAt", bson::Bson::from(DateTime::now())),
+            ("workflowSource", bson::Bson::from(doc! {})),
+            ("verifiedReceipt", bson::Bson::from(doc! {})),
+        ] {
+            let mut proof = notification.clone();
+            proof.insert(field, value);
+            let receipt = attempts.insert_one(proof).await.unwrap();
+            assert_eq!(replace(409).await["error"], "repository_has_submissions");
+            attempts
+                .delete_one(doc! {"_id":receipt.inserted_id})
+                .await
+                .unwrap();
+        }
         {
             let mut mock = github_state.lock().await;
             mock.legacy = Some(legacy.clone());
