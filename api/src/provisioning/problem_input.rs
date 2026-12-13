@@ -116,7 +116,7 @@ impl ProblemProvisioner {
         Ok(true)
     }
 
-    // verus-boundary 7050a50d0deb7fcaa001ac16b4e67f22f9e81b4914ed89f2c21efb0b070ebc52 Verifies a GitHub run and conditionally stores its exact manuscript, receipt and MongoDB revision.
+    // verus-boundary c4f0b8bf93c7623e87336acdecfe69d49e1d4bece11f5097aa842438516d0d5a Verifies a GitHub run and conditionally stores its exact manuscript, receipt and MongoDB revision.
     pub(in crate::provisioning) async fn complete_problem_input(
         &self,
         app: &crate::App,
@@ -189,21 +189,11 @@ impl ProblemProvisioner {
             .await
             .map_err(|_| Failure::from(READ));
         }
-        let mut fields = doc! {"repository.publicationCommitSha":&manuscript, "problemGeneration":receipt, "stage":"provisioning"};
-        if row.contains_key("retiredRepository") && frozen.target_replacement.is_some() {
-            fields.insert("frozen.targetReplacement.sourceRevision", manuscript);
-        }
-        let applied = collection
-            .update_one(
-                pending.attempt.filter,
-                doc! {
-                    "$set":fields,
-                    "$inc":{"provisioning.revision":1_i64},
-                    "$unset":{"problemInput":"", "provisioning.error":""}
-                },
-            )
-            .await
-            .map_err(|_| READ)?;
+        let applied = collection.update_one(pending.attempt.filter,doc!{
+            "$set":{"repository.publicationCommitSha":manuscript, "problemGeneration":receipt, "stage":"provisioning"},
+            "$inc":{"provisioning.revision":1_i64},
+            "$unset":{"problemInput":"", "provisioning.error":""}
+        }).await.map_err(|_| READ)?;
         require(applied.matched_count == 1, READ)
     }
 

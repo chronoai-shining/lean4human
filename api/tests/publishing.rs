@@ -1880,7 +1880,6 @@ async fn shared_stats_follow_publication_vote_metadata_and_withdrawal() {
 
 #[derive(PartialEq)]
 enum PublicationPath {
-    Replacement,
     Realtime,
     InterruptedCreation,
     PublisherCallback,
@@ -1891,12 +1890,6 @@ enum PublicationPath {
     TargetCorrectionRecovery,
     ChineseAssumptionsCorrection,
     TitleCorrection,
-}
-
-#[tokio::test]
-#[ignore = "requires TEST_MONGODB_URI"]
-async fn admin_replaces_only_an_untouched_legacy_repository() {
-    admin_publication(PublicationPath::Replacement).await;
 }
 
 async fn admin_publication(scenario: PublicationPath) {
@@ -2057,136 +2050,6 @@ async fn admin_publication(scenario: PublicationPath) {
     content["statementSlug"] = json!("AddingZeroPreservesN");
     content["leanInputKind"] = json!("proposition");
     content["leanStatement"] = json!("∀ n : Nat, n + 0 = n");
-    if scenario == PublicationPath::Replacement {
-        let draft = expect(&app, M::POST, PROBLEMS, &h, content, 201).await;
-        let id = ObjectId::parse_str(draft["id"].as_str().unwrap()).unwrap();
-        let endpoint = format!("{PROBLEMS}/{id}/replace-repository");
-        let request = json!({"revision":draft["revision"],"repositoryId":"77"});
-        *reviewer_role.lock().unwrap() = "member";
-        expect(&app, M::POST, &endpoint, &h, request.clone(), 403).await;
-        *reviewer_role.lock().unwrap() = "admin";
-        expect(&app, M::POST, &endpoint, &h, request.clone(), 409).await;
-        let problems = app.store.problems().await.unwrap();
-        let key = doc! {"_id":id};
-        let name = github::NAME;
-        let full = format!("lean4human/{name}");
-        let frozen = doc! {"title":"Add zero","statement":STATEMENT,"source":"Original formulation.",
-        "assumptions":"n is a natural number.","leanStatement":github::target_tests::LEAN};
-        let tree = "d".repeat(40);
-        let marker = "Lean4Human publication legacy";
-        let legacy = json!({"id":77, "owner":{"id":42,"login":"lean4human"},
-            "full_name":full, "private":false,"visibility":"public","archived":false,
-            "description":marker,"default_branch":"main"});
-        let digest = mathesis_verifier::digest(github::target_tests::LEAN);
-        problems.update_one(key.clone(),doc!{"$set":{
-            "problemId":name,"stage":"ready","publishedRevision":1_i64,"frozen":&frozen,
-            "repository":{"id":"77","url":format!("https://github.com/{full}"),"defaultBranch":"main",
-                "installationId":"20","initialCommitSha":"b".repeat(40),"initialTreeSha":&tree,"publicationCommitSha":BOUND},
-            "target":{"digest":digest,"admissionPullRequest":1_i64},
-            "provisioning":{"revision":8_i64,"step":"ready","workflowHookId":"81",
-                "intent":{"ownerId":"42","description":marker,
-                    "template":{"id":"1479728351","commitSha":"a".repeat(40),"treeSha":&tree}}},
-            "proofDecision":ObjectId::new(),
-        }}).await.unwrap();
-        let replace = |status| expect(&app, M::POST, &endpoint, &h, request.clone(), status);
-        replace(409).await;
-        problems
-            .update_one(key.clone(), doc! {"$unset":{"proofDecision":""}})
-            .await
-            .unwrap();
-        for other in [
-            json!({"revision":1,"repositoryId":"78"}),
-            json!({"revision":2,"repositoryId":"77"}),
-        ] {
-            expect(&app, M::POST, &endpoint, &h, other, 409).await;
-        }
-        let attempts = app.store.proof_attempts().await.unwrap();
-        // Ordinary successful workflows also reach store_attempt, without
-        // entering proof processing. Keep one such row through the whole swap.
-        let notification = doc! {"repositoryId":"77","workflowId":"18","runId":"21","runAttempt":1};
-        attempts.insert_one(notification.clone()).await.unwrap();
-        for (field, value) in [
-            ("receiptStatus", bson::Bson::from("unverified")),
-            ("receiptDueAt", bson::Bson::from(DateTime::now())),
-            ("workflowSource", bson::Bson::from(doc! {})),
-            ("verifiedReceipt", bson::Bson::from(doc! {})),
-        ] {
-            let mut proof = notification.clone();
-            proof.insert(field, value);
-            let receipt = attempts.insert_one(proof).await.unwrap();
-            assert_eq!(replace(409).await["error"], "repository_has_submissions");
-            attempts
-                .delete_one(doc! {"_id":receipt.inserted_id})
-                .await
-                .unwrap();
-        }
-        {
-            let mut mock = github_state.lock().await;
-            mock.legacy = Some(legacy.clone());
-            mock.submitted = true;
-        }
-        for (pin, reason) in [
-            ("c".repeat(40), "repository_replacement_conflict"),
-            (tree, "repository_has_submissions"),
-        ] {
-            problems.update_one(key.clone(),doc!{"$set":{
-                "repository.initialTreeSha": &pin, "provisioning.intent.template.treeSha": &pin,
-                "problemGeneration":{"manuscript":BOUND}
-            }}).await.unwrap();
-            assert_eq!(replace(409).await["error"], reason);
-        }
-        {
-            let mut mock = github_state.lock().await;
-            assert_eq!(mock.archive_calls, 0);
-            mock.submitted = false;
-            mock.concurrent_pull = true;
-            mock.lose_restore_response = true;
-        }
-        replace(503).await;
-        assert_eq!(replace(409).await["error"], "repository_has_submissions");
-        {
-            let mut mock = github_state.lock().await;
-            assert_eq!(mock.legacy, Some(legacy));
-            assert_eq!(mock.generate_calls, 0);
-            mock.concurrent_pull = false;
-            mock.lose_archive_response = true;
-        }
-        replace(503).await;
-        let held = problems.find_one(key.clone()).await.unwrap().unwrap();
-        assert_eq!(held.get_str("stage").unwrap(), "replacing");
-        let replaced = replace(200).await;
-        assert_eq!(replaced["problemId"], name);
-        assert_eq!(replaced["stage"], "provisioning");
-        assert_eq!(replaced["provisioning"]["step"], "awaiting_target");
-        assert_eq!(replaced["repository"]["id"], github::REPOSITORY.to_string());
-        assert_eq!(
-            replaced["retiredRepository"],
-            json!({"id":"77","url":"https://github.com/lean4human/retired-77"})
-        );
-        assert_eq!(replace(200).await, replaced);
-        let row = problems.find_one(key).await.unwrap().unwrap();
-        assert_eq!(row.get_document("frozen").unwrap(), &frozen);
-        assert!(!row.contains_key("problemGeneration"));
-        assert!(!row.contains_key("target"));
-        assert_eq!(
-            row.get_document("retiredRepository")
-                .unwrap()
-                .get_document("target")
-                .unwrap()
-                .get_i64("admissionPullRequest")
-                .unwrap(),
-            1
-        );
-        let mock = github_state.lock().await;
-        assert_eq!(mock.archive_calls, 2);
-        assert_eq!(mock.generate_calls, 1);
-        assert_eq!(mock.input_puts.len(), 1);
-        let payload: Value = serde_json::from_slice(&mock.input_puts[0]).unwrap();
-        assert_eq!(payload["repository"], full);
-        drop(mock);
-        app.store.db.drop().await.unwrap();
-        return;
-    }
     if interrupt_creation {
         content["references"] = json!([]);
     }
