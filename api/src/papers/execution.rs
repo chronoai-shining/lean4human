@@ -31,7 +31,7 @@ struct Item {
     external: Option<workflow::ExternalEvidence>,
 }
 
-// verus-boundary fce6ade977df91ca6d4fabb3e172e33314c0ce1cf8942fac48868761ca35e82c Decodes the frozen BSON points, validates statement uniqueness and dependency resolution, obtains reviewed targets and constructs the stored plan and receipts.
+// verus-boundary 030566ecb0f5f28c2fa694d7940c4bad5c5688fdf4478727e704527db49dfbbc Decodes the frozen BSON points, validates statement uniqueness and dependency resolution, obtains reviewed targets and constructs the stored plan and receipts.
 fn prepare(round: &Document) -> Result<Vec<Item>> {
     let round_id = round.get_object_id("_id").map_err(|_| INVALID)?;
     let tree = round.get_document("treeScope").ok();
@@ -110,6 +110,18 @@ fn prepare(round: &Document) -> Result<Vec<Item>> {
                         "sourceUrl":url,"locator":locator,"quote":field(point,"quote")?,"statement":statement,
                         "form":field(point,"form")?, "disposition":decision}});
                 if let Some(scope) = tree {
+                    let statements = point.get_document("statements").map_err(|_| INVALID)?;
+                    let evidence = serde_json::json!([
+                        field(statements, "en")?,
+                        field(statements, "zh")?,
+                        point.get("assumptions"),
+                        point.get("derive"),
+                        field(point, "form")?
+                    ]);
+                    row.insert(
+                        "paperPointDigest",
+                        crate::auth::sha256(&evidence.to_string()),
+                    );
                     let origin = row.get_document_mut("paperOrigin").map_err(|_| INVALID)?;
                     origin.extend(doc!{"treeId":field(scope,"treeId")?,"node":field(scope,"node")?,
                         "revision":scope.get_i64("revision").map_err(|_|INVALID)?,"key":field(point,"key")?});
@@ -167,7 +179,7 @@ fn prepare(round: &Document) -> Result<Vec<Item>> {
 
 // An existing draft may already have been edited or published since the initial
 // insertion. Compare the stored origin and return its real ID without editing it.
-// verus-boundary 4e8d9d418fef44a3241b06fd7366d288f439c51d90c4b18e8a8f22605c487e92 Reads the numbered MongoDB record for the frozen draft and checks its origin and frozen content before reuse.
+// verus-boundary 11818a4f3e42017c8c2c2f1e82c75e23b35e9b1c19d6f358a9200ec25fab66fd Reads numbered rows and projects their BSON provenance, point, review and frozen content into share_number or exact request replay.
 async fn inspect_draft(c: &Collection<Document>, draft: &Document) -> Result<Option<Document>> {
     let request = field(draft, "publicationRequest")?;
     if let Some(own) = c
@@ -196,17 +208,67 @@ async fn inspect_draft(c: &Collection<Document>, draft: &Document) -> Result<Opt
         .iter()
         .filter_map(|k| origin.get_str(k).ok())
         .collect();
-    let other = c.find_one(doc!{"publicationRequest":{"$ne":request}, "$or":[
+    let mut location =
+        doc! {"references":{"$elemMatch":{"url":{"$in":urls},"locator":field(origin,"locator")?}}};
+    // A locator such as "Theorem 1" is chapter-local in a tree.
+    if let Ok(tree) = origin.get_str("treeId") {
+        location.insert(
+            "$or",
+            vec![
+                doc! {"paperOrigin.treeId":{"$ne":tree}},
+                doc! {"paperOrigin.node":field(origin,"node")?},
+            ],
+        );
+    }
+    let mut matches = c.find(doc!{"publicationRequest":{"$ne":request}, "$or":[
         {"paperStatementKey":field(draft,"paperStatementKey")?},
         {"statement":statement}, {"frozen.statement":statement},
         {"paperPreReview.targetDigest":target},{"sourceReview.targetDigest":target},{"target.digest":target},
         {"frozen.leanStatement":lean, "frozen.leanInputKind":draft.get_document("frozen").map_err(|_|INVALID)?.get("leanInputKind")},
-        {"references":{"$elemMatch":{"url":{"$in":urls},"locator":field(origin,"locator")?}}}
-    ]}).projection(doc!{"_id":1}).await?;
-    if other.is_some() {
+        location
+    ]}).projection(doc!{"paperOrigin.treeId":1,"paperOrigin.node":1,"paperPointDigest":1,
+            "paperPreReview.targetDigest":1,"problemId":1,"stage":1,"frozen":1})
+        .limit(2).await?;
+    let Some(other) = matches.try_next().await? else {
+        return Ok(None);
+    };
+    let sibling = origin.get_str("treeId").is_ok_and(|tree| {
+        other.get_document("paperOrigin").is_ok_and(|stored| {
+            stored.get_str("treeId").ok() == Some(tree)
+                && stored
+                    .get_str("node")
+                    .is_ok_and(|node| Some(node) != origin.get_str("node").ok())
+        })
+    });
+    let mut content = draft.get_document("frozen").map_err(|_| INVALID)?.clone();
+    let mut saved = other.get_document("frozen").map_err(|_| DUPLICATE)?.clone();
+    // Each independent review binds its own citation and chapter locator.
+    for frozen in [&mut content, &mut saved] {
+        frozen.remove("paperCitation");
+        frozen
+            .get_document_mut("targetRegistration")
+            .map_err(|_| DUPLICATE)?
+            .get_document_mut("registration")
+            .map_err(|_| DUPLICATE)?
+            .remove("locator");
+    }
+    if !policy::share_number(
+        sibling,
+        other.get_str("stage").is_ok_and(|s| s != "deleted")
+            && other
+                .get_str("problemId")
+                .is_ok_and(crate::problem_ids::valid),
+        draft.contains_key("paperPointDigest")
+            && draft.get("paperPointDigest") == other.get("paperPointDigest"),
+        other
+            .get_document("paperPreReview")
+            .is_ok_and(|r| r.get_str("targetDigest").ok() == Some(target)),
+        content == saved,
+        matches.try_next().await?.is_none(),
+    ) {
         return Err(DUPLICATE);
     }
-    Ok(None)
+    Ok(Some(other))
 }
 
 // verus-boundary 6de9d5f05138b559dab9770173cb19a05d0778e68a05209bf78e538ebe9ae5e8 Writes a numbered draft using the candidate IDs, reconciles a duplicate-key result against its stored origin and retries supported prefix collisions.
@@ -233,7 +295,7 @@ async fn insert_numbered(c: &Collection<Document>, source: &Document) -> Result<
     ))
 }
 
-// verus-boundary 49644b270d09f8eae9cebc85792030a33e72866e8ac3da08c4eb325f6e9ca475 Looks up an existing numbered publication before applying valid_new_slug and the verified draft insertion decision to its MongoDB write.
+// verus-boundary 13aef1a8e917308f16f82e60855c11f490b37fc6653cb6ce6f9ab8bbe4fa67d7 Resolves MongoDB drafts through the insertion decision and writes a local receipt for a separately owned publication.
 async fn handle_item(c: &Collection<Document>, item: &Item, commit: bool) -> Result<Document> {
     if item
         .external
@@ -256,11 +318,15 @@ async fn handle_item(c: &Collection<Document>, item: &Item, commit: bool) -> Res
             policy::Draft::Skip => None,
         };
         if let Some(row) = row {
+            receipt.insert("problemId", field(&row, "problemId")?);
+            if row.get("paperOrigin") != draft.get("paperOrigin") {
+                receipt.insert("kind", "local");
+                return Ok(receipt);
+            }
             receipt.insert(
                 "draftId",
                 row.get_object_id("_id").map_err(|_| INVALID)?.to_hex(),
             );
-            receipt.insert("problemId", field(&row, "problemId")?);
             receipt.insert("publicationStage", field(&row, "stage")?);
         }
     } else if let Ok(id) = receipt.get_str("problemId") {
@@ -309,7 +375,7 @@ fn executable_rounds() -> Document {
     ]}
 }
 
-// verus-boundary 4a0c376685be48b42f6c7c589454103d718f3416cd493977dc380cd5b6890e85 Loads the durable round and election, applies admitted, step and pending_item, and persists each materialization receipt with a guarded cursor advance.
+// verus-boundary 3a00146274649d1205eed5d193e928ea15ccc10300180c8240f9726ef81e2810 Loads the durable round and election, applies admitted, step and pending_item, and persists each materialization receipt with a guarded cursor advance.
 pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
     let papers = super::collection(a).await?;
     let mut selection = executable_rounds();
@@ -379,7 +445,7 @@ pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
         let changed = papers
             .update_one(
                 base,
-                doc! {"$set":{"status":"materializing","planResults":[],"planCursor":0},"$push":{"milestones":milestone("materializing")}},
+                doc! {"$set":{"status":"materializing","planResults":[],"planCursor":0,"deliveryPending":false},"$push":{"milestones":milestone("materializing")}},
             )
             .await?;
         if changed.matched_count == 0 {
@@ -425,7 +491,7 @@ pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
             }
             policy::Step::Complete => {
                 progress.insert("pauseRequested", doc! {"$ne":true});
-                let completed=papers.update_one(progress, doc! {"$set":{"status":"completed","deliveryPending":items.iter().any(|item|item.draft.is_some())},"$push":{"milestones":milestone("completed")}}).await?;
+                let completed=papers.update_one(progress, doc! {"$set":{"status":"completed"},"$push":{"milestones":milestone("completed")}}).await?;
                 if completed.modified_count == 1 {
                     tracing::info!(event="paper_plan_state", round_id=%id, status="completed");
                 }
@@ -462,12 +528,13 @@ pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
         };
         let problem = receipt.get_str("problemId").ok().map(str::to_owned);
         let mut saved = doc! {"planCursor":next};
-        if item.draft.is_some() {
+        let created = receipt.contains_key("draftId");
+        if created {
             saved.insert("deliveryPending", true);
         }
         let update =
             doc! {"$push":{"planResults":receipt},"$set":saved,"$unset":{"writingPoint":""}};
-        if papers.update_one(progress, update).await?.modified_count == 1 && item.draft.is_some() {
+        if papers.update_one(progress, update).await?.modified_count == 1 && created {
             if let Some(name) = problem {
                 tracing::info!(event="paper_problem_recorded", round_id=%id, problem_id=%name);
             }
