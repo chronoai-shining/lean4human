@@ -257,6 +257,10 @@ AI <-> research-watch 0.6.0 <-> 核对代次后投递 <--- researchDeliveries
 
 ### 管理员调度监控
 
+[现场诊断 #1340](https://github.com/the-omega-institute/lean4human/issues/1340) 复用管理员浏览器会话或本人 NyxID 委托。读 `subscriptions.intake` 时先判断是否有在线认证订阅（online），没有在线且有未知记录时显示 unknown，其余有失联记录时显示 lost，无记录才显示 none。来源不可用保留 null。六种状态的 `stateCounts` 和仅计等待者的 `waitingReasons` 在分页筛选前计算。自报工作、认证接收方和持有正式票的账号不能互相认定，零订阅时先核对是否预期启用交互模式。
+
+历史的 `windowStart` 是统计窗口下界，`since` 是开始采集时间。未满 26 小时或起点未知、已知记录缺口、记录可能截断分别在 `coverage` 中标出，可以同时发生。四类任务按事件分别展示 `lastEventAt`。核验的 `lastReviewAt` 包含到期及撤销。时间取窗口内已观测事件的最大值，无记录为 null。同一时刻保留并列事件，不用不同任务的时间拼接一次执行。客户端报告完成与正式交回独立核对。
+
 [路线图 #1260](https://github.com/the-omega-institute/lean4human/issues/1260) 在现有论文管理页提供只读监控。浏览器管理员使用 `GET /api/v1/admin/research/dispatch`，校验当前组织权限与预期主体。接口不缓存，不获取调度权、领取、延长或撤销任务。可选参数 `task` 按四类订阅筛选，`state` 取 waiting、offered、received、accepted、lost 或 unknown，`page` 从 1 开始，每页 20 行。筛选只影响明细和匹配数。用连接期随机代号排序，不披露其他账号、票据、操作凭证或原始消息。
 
 | 来源 | 管理员可以核对的结果 | 边界 |

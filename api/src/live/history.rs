@@ -139,34 +139,40 @@ impl Totals {
         c.last_at = c.last_at.max(Some(at));
     }
 
-    // verus-boundary 89b41a40170d05f6eca97c50b85c6c6d79cfd6651bb068df405dbef9917de682 Serialize anonymous event and distinct-account totals as JSON.
-    fn fields(&self, names: &[&str]) -> Value {
+    // verus-boundary 57951b3b8fa6d58f12e4e6dd511ee3a58d5b55c7ada99de42b722568a1946a73 Serialize anonymous event counts, distinct accounts and optional BSON timestamps.
+    fn fields(&self, names: &[&str]) -> Result<(Value, Value)> {
         let mut fields = json!({});
+        let mut latest = json!({});
         for name in names {
             let n = self.counts.get(*name);
+            latest[*name] = json!(n
+                .and_then(|c| c.last_at)
+                .map(|at| DateTime::from_millis(at).try_to_rfc3339_string())
+                .transpose()
+                .map_err(|_| DATA)?);
             fields[*name] = json!({
                 "events": n.map_or(0, |c| c.events),
                 "accounts": n.map_or(0, |c| c.accounts.len())
             });
         }
-        fields
+        Ok((fields, latest))
     }
 }
 
 struct Summary {
     now: i64,
-    complete: bool,
+    truncated: bool,
     tasks: HashMap<String, Totals>,
 }
 
 impl Summary {
     // A document is one delivery account, one paper round or one HTTP account.
     // Markers are kept in commit order even when calls had overlapping start times.
-    // verus-boundary a7a3d7056267ec5e39fae6f8d2bc1732c08998850c5609c2731b8d077fd27ae9 Decode commit-ordered MongoDB markers, applying history_window to events, acceptance cohorts and unclosed deadlines.
+    // verus-boundary 03fe7273220e1d69f9a9699f0e430bd49384dbd407d95530c5b77b9171589151 Decode commit-ordered MongoDB markers, applying history_window to events, acceptance cohorts and unclosed deadlines.
     fn fold(&mut self, row: Row) -> Result<()> {
         let now = self.now;
         let within = |at| history_window(now - DAY, at, now);
-        self.complete &= !row.truncated;
+        self.truncated |= row.truncated;
         let mut open = HashMap::<&str, (&str, &str, i64, i64)>::new();
         for event in &row.events {
             let at = event.at.timestamp_millis();
@@ -229,19 +235,22 @@ impl Summary {
         Ok(())
     }
 
-    // verus-boundary 111eabf6fbbe9fda07794e2de8c14f1a8b4edc9adc0c030fd4806d12febf327f Serialize the coverage marker, four task summaries and ticket counts without account identifiers.
-    fn render(mut self, since: Option<DateTime>) -> Result<Value> {
+    // verus-boundary 9dedebcc355bc5dedd62b8c767c8e36516d238552b9caba97bf856ef31fefa18 Serialize four task summaries and ticket outcomes using history_complete and MongoDB coverage fields.
+    fn render(mut self, since: Option<DateTime>, gap: bool) -> Result<Value> {
+        let warmup = since.is_none_or(|d| d.timestamp_millis() > self.now - LOOKBACK);
+        let complete = crate::runtime_policy::history_complete(warmup, gap, self.truncated);
         let mut tasks = vec![];
         for task in ["review", "revision", "discovery", "proof"] {
             let totals = self.tasks.remove(task).unwrap_or_default();
-            let mut summary = totals.fields(&[
+            let (mut summary, latest) = totals.fields(&[
                 "offered",
                 "received",
                 "accepted",
                 "completed",
                 "skipped",
                 "expired",
-            ]);
+            ])?;
+            summary["lastEventAt"] = latest;
             let issued = totals.counts.get("offered").map_or(0, |c| c.events);
             summary["task"] = json!(task);
             summary["acceptedOffers"] = json!(totals.accepted_offers);
@@ -250,7 +259,7 @@ impl Summary {
             tasks.push(summary);
         }
         let tickets = self.tasks.remove("tickets").unwrap_or_default();
-        let review = tickets.fields(&[
+        let (review, latest) = tickets.fields(&[
             "requests",
             "empty",
             "issued",
@@ -258,27 +267,19 @@ impl Summary {
             "reports",
             "expired",
             "cancelled",
-        ]);
-        let mut latest = json!({});
-        for name in ["requests", "empty", "issued", "resumed", "reports"] {
-            latest[name] = json!(tickets
-                .counts
-                .get(name)
-                .and_then(|c| c.last_at)
-                .map(|at| DateTime::from_millis(at).try_to_rfc3339_string())
-                .transpose()
-                .map_err(|_| DATA)?);
-        }
+        ])?;
         Ok(json!({
             "lastReviewAt":latest,
+            "windowStart": DateTime::from_millis(self.now - DAY).try_to_rfc3339_string().map_err(|_|DATA)?,
+            "coverage":{"warmup":warmup,"gap":gap,"truncated":self.truncated},
             "since": since.map(|d|d.try_to_rfc3339_string()).transpose().map_err(|_|DATA)?,
             "observedAt": DateTime::from_millis(self.now).try_to_rfc3339_string().map_err(|_|DATA)?,
-            "windowSeconds": DAY / 1000, "complete":self.complete, "tasks":tasks,"review":review
+            "windowSeconds": DAY / 1000, "complete":complete, "tasks":tasks,"review":review
         }))
     }
 }
 
-// verus-boundary 85c6db5678457612cd9e99066ee45d4154367a95896992379a44e61d5632d10f Read projected MongoDB events and coverage data with an indexed horizon and an operation deadline.
+// verus-boundary f3fc8991a043dc900af325dc3cf01bc1bbd8e7d5bf163cb25bad2c21430e87fa Read projected MongoDB events and coverage data with an indexed horizon and an operation deadline.
 pub(crate) async fn read(app: &App) -> Result<Value> {
     let meta = app
         .store
@@ -295,10 +296,7 @@ pub(crate) async fn read(app: &App) -> Result<Value> {
     let since = meta.get_datetime("since").copied().ok();
     let mut summary = Summary {
         now,
-        complete: since.is_some_and(|d| d.timestamp_millis() <= now - LOOKBACK)
-            && !meta
-                .get_datetime("gap")
-                .is_ok_and(|d| d.timestamp_millis() > now - DAY),
+        truncated: false,
         tasks: HashMap::new(),
     };
     for name in [super::ledger::COLLECTION, "papers", REQUESTS] {
@@ -318,7 +316,10 @@ pub(crate) async fn read(app: &App) -> Result<Value> {
             summary.fold(row)?;
         }
     }
-    summary.render(since)
+    let gap = meta
+        .get_datetime("gap")
+        .is_ok_and(|d| d.timestamp_millis() > now - DAY);
+    summary.render(since, gap)
 }
 
 #[cfg(test)]
@@ -335,7 +336,7 @@ mod tests {
         let date = DateTime::from_millis;
         let mut summary = Summary {
             now,
-            complete: true,
+            truncated: false,
             tasks: HashMap::new(),
         };
         let events = vec![
@@ -384,7 +385,7 @@ mod tests {
                 })
                 .unwrap();
         }
-        let value = summary.render(None).unwrap();
+        let value = summary.render(None, false).unwrap();
         assert_eq!(value["review"]["empty"]["events"], 2);
         assert_eq!(
             value["lastReviewAt"]["requests"],
@@ -405,6 +406,28 @@ mod tests {
         assert_eq!(proof["acceptedOffers"], 1);
         assert_eq!(proof["acceptanceRate"], 0.5);
         assert_eq!(proof["expired"]["events"], 2);
+        assert_eq!(
+            proof["lastEventAt"]["expired"],
+            date(now).try_to_rfc3339_string().unwrap()
+        );
+        assert_eq!(
+            proof["lastEventAt"]["accepted"],
+            date(DAY + 4).try_to_rfc3339_string().unwrap()
+        );
+        assert_eq!(value["tasks"][1]["lastEventAt"]["offered"], Value::Null);
+        assert_eq!(
+            value["lastReviewAt"]["expired"],
+            date(DAY + 2).try_to_rfc3339_string().unwrap()
+        );
+        assert_eq!(
+            value["lastReviewAt"]["cancelled"],
+            date(DAY + 3).try_to_rfc3339_string().unwrap()
+        );
+        assert_eq!(
+            value["windowStart"],
+            date(DAY).try_to_rfc3339_string().unwrap()
+        );
+        assert_eq!(value["coverage"]["truncated"], true);
         assert_eq!(value["tasks"][1]["offered"]["events"], 0);
         assert_eq!(value["tasks"][1]["expired"]["events"], 1);
         assert!(value["tasks"][0]["acceptanceRate"].is_null());
@@ -412,6 +435,32 @@ mod tests {
             assert_eq!(value["review"][key], json!({"events":1,"accounts":1}));
         }
         assert_eq!(value["complete"], false);
+    }
+
+    #[test]
+    fn complete_history_needs_the_expiry_lookback_and_no_other_gaps() {
+        let now = 2 * DAY;
+        for (age, gap, truncated, complete) in [
+            (LOOKBACK, false, false, true),
+            (LOOKBACK - 1, false, false, false),
+            (LOOKBACK, true, false, false),
+            (LOOKBACK, false, true, false),
+        ] {
+            let summary = Summary {
+                now,
+                truncated,
+                tasks: HashMap::new(),
+            };
+            let value = summary
+                .render(Some(DateTime::from_millis(now - age)), gap)
+                .unwrap();
+            assert_eq!(value["complete"], complete);
+            assert_eq!(
+                value["coverage"],
+                json!({"warmup":age < LOOKBACK,"gap":gap,"truncated":truncated})
+            );
+            assert_eq!(value["tasks"][0]["lastEventAt"]["completed"], Value::Null);
+        }
     }
 
     #[tokio::test]
