@@ -4,7 +4,52 @@ import { outsideBoardCounts, proofTotals, representativeTitle, watchLeaderboard,
 import { edgeSummaryText, shownEdges } from './knowledgeEdges.ts'
 import enEdges from './messages/en/knowledgeEdges.json' with { type: 'json' }
 import zhEdges from './messages/zh/knowledgeEdges.json' with { type: 'json' }
-import { paperList } from './papers.ts'
+import { paperList, readPaperBoard, readPaperProfile } from './papers.ts'
+
+const alias = 'a'.repeat(43)
+const accepted = { roundId: 'a'.repeat(24), title: 'A chart without new claims' }
+const correction = { ...accepted, previousRoundId: 'b'.repeat(24), commentId: 'abc_-123' }
+const totals = { contributor: alias, acceptedRounds: 2, adoptedCorrections: 1, edgeCounts: { create: 0, local: 0, external: 10, derived: 4 } }
+
+test('paper boards and profiles read fresh anonymous pages and keep tied ranks and both correction links', async t => {
+  const entries = [alias, 'b'.repeat(43)].map(contributor => ({ ...totals, contributor, rank: 21, representative: correction }))
+  const board = { sort: 'corrections', totalContributors: 22, entries, nextOffset: null }
+  const profile = { ...totals, contributions: [{ ...accepted, edgeCounts: totals.edgeCounts }, correction], nextOffset: null }
+  const responses = [board, profile]
+  const fetch = t.mock.method(globalThis, 'fetch', async (_url: RequestInfo | URL, _init?: RequestInit) =>
+    Response.json(responses.shift()))
+  const signal = new AbortController().signal
+  assert.deepEqual(await readPaperBoard('corrections', 20, signal), board)
+  assert.deepEqual(await readPaperProfile(alias, 0, signal), profile)
+  assert.deepEqual(fetch.mock.calls.map(call => call.arguments[0]), [
+    '/api/v1/paper-contributors?sort=corrections&offset=20', '/api/v1/paper-contributors/' + alias + '?offset=0',
+  ])
+  for (const { arguments: [, init] } of fetch.mock.calls) {
+    assert.equal(init?.credentials, 'omit')
+    assert.equal(init?.cache, 'no-store')
+    assert.equal(init?.signal, signal)
+    assert.equal(new Headers(init?.headers).has('X-Chrono-Expected-Subject'), false)
+  }
+})
+
+test('paper pages reject mismatched evidence, private fields and invalid pagination', async t => {
+  const profile = { ...totals, contributions: [correction], nextOffset: null }
+  const signal = new AbortController().signal
+  const bad = [
+    { ...profile, contributor: 'c'.repeat(43) },
+    { ...profile, contributions: [{ ...correction, previousRoundId: undefined }] },
+    { ...profile, credits: 8 },
+    { ...profile, nextOffset: 0 },
+  ]
+  const responses = [...bad.map(row => Response.json(row)), new Response(null, { status: 404 }),
+    Response.json({ sort: 'accepted', entries: [], nextOffset: null, totalContributors: 0 })]
+  const fetch = t.mock.method(globalThis, 'fetch', async () => responses.shift()!)
+  assert.equal(await readPaperProfile('bad/alias', 0, signal), null)
+  assert.equal(fetch.mock.callCount(), 0)
+  for (const row of bad) await assert.rejects(readPaperProfile(alias, 0, signal), undefined, JSON.stringify(row))
+  assert.equal(await readPaperProfile(alias, 0, signal), null)
+  await assert.rejects(readPaperBoard('edges', 0, signal))
+})
 
 test('the paper pillar reads charted edges from new replicas and falls back to item counts on old ones', () => {
   const enriched = { id: 'r1', title: 'Zero new problems', status: 'completed', pointCount: 14,

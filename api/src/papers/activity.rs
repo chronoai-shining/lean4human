@@ -318,8 +318,8 @@ impl FirstReceipt {
     }
 }
 
-// verus-boundary ee860b7c9dfb97eccc6f2dd4a18b78ffd75dea86b191c9d986d0f9051e43105a Sums projected BSON counts from qualifying rounds and returns an error if the total is unrepresentable.
-fn accumulate_edges(total: &mut PaperEdgeCounts, counts: PaperEdgeCounts) -> Result<()> {
+// verus-boundary d4389d0e1d6cd5d0ffb233c2388114540ef72e28bef02dc7da9a1ab8d8238943 Sums projected BSON counts from qualifying rounds and returns an error if the total is unrepresentable.
+pub(super) fn accumulate_edges(total: &mut PaperEdgeCounts, counts: PaperEdgeCounts) -> Result<()> {
     let result = PaperEdgeCounts {
         create: total.create.checked_add(counts.create).ok_or(DATA)?,
         local: total.local.checked_add(counts.local).ok_or(DATA)?,

@@ -24,6 +24,42 @@ const point = z.object({
 })
 // Confirmed plan results by knowledge-edge kind. Older API replicas omit it.
 const edgeCounts = z.object({ create: count, local: count, external: count, derived: count })
+
+const alias = text.regex(/^[A-Za-z0-9_-]{43}$/)
+const roundId = text.regex(/^[0-9a-f]{24}$/)
+const contribution = z.strictObject({
+  roundId, title: text.min(1), edgeCounts: edgeCounts.optional(),
+  commentId: text.regex(/^[A-Za-z0-9_-]+$/).optional(), previousRoundId: roundId.optional(),
+}).refine(row => Boolean(row.commentId) === Boolean(row.previousRoundId))
+const paperTotals = z.strictObject({ contributor: alias, acceptedRounds: count, edgeCounts, adoptedCorrections: count })
+const paperBoard = z.strictObject({
+  sort: z.enum(['accepted', 'edges', 'corrections']), totalContributors: count, nextOffset: count.nullable(),
+  entries: z.array(paperTotals.extend({ rank: count.positive(), representative: contribution })),
+})
+const paperProfile = paperTotals.extend({ contributions: z.array(contribution), nextOffset: count.nullable() })
+export type PaperBoard = z.infer<typeof paperBoard>
+export type PaperProfile = z.infer<typeof paperProfile>
+
+export async function readPaperBoard(sort: PaperBoard['sort'], offset: number, signal: AbortSignal) {
+  const path = '/api/v1/paper-contributors?sort=' + sort + '&offset=' + offset
+  const page = paperBoard.parse(await paperRequest(path, null, { signal }))
+  if (page.sort !== sort || (page.nextOffset !== null && page.nextOffset <= offset)) throw new Error('Invalid ranking page')
+  return page
+}
+
+export async function readPaperProfile(id: string, offset: number, signal: AbortSignal) {
+  if (!alias.safeParse(id).success) return null
+  const path = '/api/v1/paper-contributors/' + encodeURIComponent(id) + '?offset=' + offset
+  try {
+    const page = paperProfile.parse(await paperRequest(path, null, { signal }))
+    if (page.contributor !== id || (page.nextOffset !== null && page.nextOffset <= offset)) throw new Error('Invalid profile page')
+    return page
+  } catch (error) {
+    if (error && typeof error === 'object' && 'status' in error && error.status === 404) return null
+    throw error
+  }
+}
+
 const summary = z.object({
   id: text, title: text, status: text, pointCount: count,
   edgeCounts: edgeCounts.optional(), contributor: optionalText, addressedCommentCount: count.optional(),

@@ -5,6 +5,7 @@ use crate::publishing::reading_field;
 pub(crate) mod activity;
 pub(crate) mod assignment_io;
 mod community;
+mod contributors;
 mod corrections;
 pub(crate) mod decision;
 mod dispatch_monitor;
@@ -1524,6 +1525,8 @@ async fn withdraw(
 #[derive(OpenApi)]
 #[openapi(
     paths(
+        contributors::list,
+        contributors::read,
         list,
         read,
         mine,
@@ -1590,7 +1593,7 @@ pub(crate) struct PaperCatalog;
 pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
     PaperCatalog::openapi().merge_from(community::CommunityCatalog::openapi())
 }
-// verus-boundary 0f80d513a8b668ba0073cd65f68b06e7228c84d10cf7ae9688394f4bce56c177 Register the paper and administrator observation routes in Axum.
+// verus-boundary 8d568fb5fe0e6c33726b7f1220e3536efcc616595805af5c901f693dcea91139 Register the paper and administrator observation routes in Axum.
 pub(crate) fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/admin/papers/overview", get(overview::read))
@@ -1616,6 +1619,11 @@ pub(crate) fn routes() -> Router<App> {
             get(governance_policy::preview),
         )
         .route("/api/v1/paper-works", get(works::list))
+        .route("/api/v1/paper-contributors", get(contributors::list))
+        .route(
+            "/api/v1/paper-contributors/{alias}",
+            get(contributors::read),
+        )
         .route("/api/v1/paper-works/{id}", get(works::read))
         .route(
             "/api/v1/paper-works/{id}/trees/{treeId}/{revision}",
