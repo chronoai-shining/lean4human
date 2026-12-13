@@ -500,11 +500,21 @@ pub(crate) struct Archive<'a> {
     installation: String,
     name: String,
     admission: Option<u64>,
+    review_branch: Option<String>,
     archived: bool,
 }
 
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct TemplateFailure {
+    pub(crate) pull_request: u64,
+    pub(crate) head_sha: String,
+    pub(crate) run_id: String,
+    pub(crate) run_attempt: u32,
+}
+
 impl super::ProblemProvisioner {
-    // verus-boundary 2d60fe0985056d04be6208c389dcfb503e7895db0c3737b2b60542b314652714 Checks the saved installation and GitHub repository against own_repository, including the original name and numeric ID.
+    // verus-boundary 3521948c95929b9dbec9585f6a82114696e6cd5c0d2b16f148eea57f8b60c32d Checks the saved installation and GitHub repository against own_repository, including the original name and numeric ID.
     pub(crate) async fn archive_access(
         &self,
         row: &mongodb::bson::Document,
@@ -567,12 +577,115 @@ impl super::ProblemProvisioner {
             installation: old.installation_id,
             name: saved.problem_id,
             admission,
+            review_branch: if admission.is_none() {
+                saved
+                    .source_review
+                    .as_ref()
+                    .map(super::target::source_review_branch)
+                    .transpose()?
+            } else {
+                None
+            },
             archived: state.archived,
         })
     }
 }
 
 impl Archive<'_> {
+    // verus-boundary 9270481e54c434c011e23e2644576f52dc27efea088083500ecc49736f9be845 Reads the latest GitHub attempt and all PR pages, and binds repository, workflow and head identities for template_blocked.
+    pub(crate) async fn can_retire(
+        &self,
+        failure: Option<&TemplateFailure>,
+    ) -> Result<bool, Failure> {
+        let Some(failure) = failure else {
+            return self.only_admission().await;
+        };
+        if !valid_id(&failure.run_id)
+            || !valid_sha(&failure.head_sha)
+            || failure.pull_request == 0
+            || failure.run_attempt == 0
+        {
+            return Ok(false);
+        }
+        let id = self.access.repository;
+        let error = FailureCode::RepositoryUnavailable;
+        let path = format!("repositories/{id}/actions/workflows/paper-proof.yml/runs?head_sha={}&event=pull_request_target&per_page=100",failure.head_sha);
+        let listing: Value = read(
+            self.access.request(Method::GET, &path),
+            StatusCode::OK,
+            error,
+        )
+        .await?;
+        let runs = listing["workflow_runs"].as_array().ok_or(error)?;
+        if listing["total_count"] != runs.len()
+            || runs
+                .iter()
+                .any(|r| r["status"] != "completed" || r["conclusion"] != "failure")
+        {
+            return Ok(false);
+        }
+        let Some(run) = runs.iter().max_by_key(|r| r["id"].as_u64()) else {
+            return Ok(false);
+        };
+        let current = run["id"].as_u64().map(|id| id.to_string()).as_ref() == Some(&failure.run_id)
+            && run["repository"]["id"] == id
+            && run["run_attempt"] == failure.run_attempt
+            && run["status"] == "completed"
+            && run["conclusion"] == "failure"
+            && run["path"] == super::target::PROOF_WORKFLOW
+            && run["event"] == "pull_request_target"
+            && run["head_sha"] == failure.head_sha
+            && run["pull_requests"].as_array().is_some_and(|pulls| {
+                pulls.is_empty()
+                    || matches!(pulls.as_slice(),[pull] if pull["number"] == failure.pull_request)
+            });
+        let mut base = self.review_branch.is_some();
+        let mut failed = false;
+        let mut competing = false;
+        let mut page = 1;
+        loop {
+            let path = format!("repositories/{id}/pulls?state=all&per_page=100&page={page}");
+            let response = send(self.access.request(Method::GET, &path), error).await?;
+            let more = has_next_page(response.headers()).ok_or(error)?;
+            let pulls: Vec<Value> = decode(response, StatusCode::OK, error).await?;
+            if pulls.is_empty() {
+                return Ok(false);
+            }
+            for pull in pulls {
+                let Some(number) = pull["number"].as_u64() else {
+                    return Ok(false);
+                };
+                let same = pull["base"]["repo"]["id"] == id && pull["base"]["ref"] == "main";
+                let unmerged = pull.get("merged_at").is_some_and(Value::is_null);
+                if Some(number) == self.admission {
+                    base = same && pull["state"] == "closed" && pull["merged_at"].is_string();
+                } else if number == failure.pull_request {
+                    let head = &pull["head"];
+                    failed = same
+                        && unmerged
+                        && matches!(pull["state"].as_str(), Some("open" | "closed"))
+                        && head["sha"] == failure.head_sha
+                        && head["repo"]["id"].is_u64()
+                        && head["repo"]["id"] == run["head_repository"]["id"]
+                        && head["ref"].is_string()
+                        && head["ref"] == run["head_branch"]
+                        && self.review_branch.as_ref().is_none_or(|branch| {
+                            head["repo"]["id"] == id && head["ref"] == *branch
+                        });
+                } else if !unmerged || pull["state"] != "closed" {
+                    competing = true;
+                }
+            }
+            if !more {
+                break;
+            }
+            page += 1;
+        }
+        Ok(crate::repository_policy::template_blocked(
+            base, failed, current, competing,
+        ))
+    }
+
     // verus-boundary 5dcd6e468993fd26b5bd1b189b523818f9f41dada020179ff38987a352cec642 Decodes the complete GitHub PR list and applies only_admission to the registered admission.
     pub(crate) async fn only_admission(&self) -> Result<bool, Failure> {
         let id = self.access.repository;
@@ -630,6 +743,38 @@ impl Archive<'_> {
 }
 
 impl ProofAccess<'_> {
+    // verus-boundary bfb67c9dbeb7c3d8c2e3ea6e985098a866f11ecf53f3f3775a4fedb83357f2d3 Reads the configured owner's official template identity and its default branch with the same resolver as topic creation.
+    pub(crate) async fn official_template(&self) -> Result<TemplatePin, Failure> {
+        ReadSession {
+            github: self.github,
+            token: self.token.clone(),
+            scope: ReadScope::Proof(self.repository),
+            files: Mutex::default(),
+        }
+        .template_pin()
+        .await
+    }
+
+    // verus-boundary 9389e2fda254fce6a8c51cd808c1a177869dd2d739c39a5c8978abce4ecfc952 Requests an installation token scoped to one topic after verifying the official template delta.
+    pub(crate) async fn template_writer(
+        &self,
+        installation: &str,
+    ) -> Result<ProofAccess<'_>, Failure> {
+        let token = self
+            .github
+            .repository_token(
+                installation,
+                self.repository,
+                json!({"contents":"write", "workflows":"write", "pull_requests":"write"}),
+            )
+            .await?;
+        Ok(ProofAccess {
+            repository: self.repository,
+            github: self.github,
+            token,
+        })
+    }
+
     // verus-boundary 7534895187cf1ab7bd131905b4a4277592efc3f9774c7afb26d5aed26d4e32d4 Routes the authorized fixed raw GET through the file mailbox after checking its repository binding and Git object ID.
     pub(crate) async fn pinned_file(
         &self,
@@ -712,16 +857,17 @@ impl ProofAccess<'_> {
         expect_status(response, StatusCode::CREATED, code).await
     }
 
-    // verus-boundary 17ab57c4c13eb209642aeebb67e84e9a184a4c276259ed353d0f763c882d6c34 Rechecks the live rulesets before constructing the merge request pinned to its expected proof head.
+    // verus-boundary 9c9071593105236b15b4328ac2d8fa0fc7a3af68beb37ed39a112732e040c25e Rechecks the live rulesets before constructing the merge request pinned to its expected proof head.
     pub(crate) async fn prepare_guarded_merge(
         &self,
         installation: &str,
-        repository: u64,
-        slug: &str,
+        topic: (u64, &str),
         number: u64,
         revisions: (&str, &str),
         status_url: &str,
+        official_upgrade: bool,
     ) -> Result<RequestBuilder, Failure> {
+        let (repository, slug) = topic;
         let (base, head) = revisions;
         let conflict = FailureCode::ProofRulesetConflict;
         let unavailable = FailureCode::ProofRulesetUnavailable;
@@ -751,9 +897,14 @@ impl ProofAccess<'_> {
             status_url,
         )
         .await?;
+        let permissions = if official_upgrade {
+            json!({"contents":"write","workflows":"write"})
+        } else {
+            json!({"contents":"write"})
+        };
         let token = self
             .github
-            .repository_token(installation, repository, json!({"contents": "write"}))
+            .repository_token(installation, repository, permissions)
             .await?;
         let pull: Value = read(
             self.request(Method::GET, &pull_path),

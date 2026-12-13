@@ -311,6 +311,180 @@ struct Entry<'a> {
 
 type Entries<'a> = BTreeMap<&'a str, Entry<'a>>;
 
+// verus-boundary 51075b881e5bd3b3de2c369acc107ef146ba97d7ea6d958c1cbaa82bf8c20e64 Resolves the configured template repository and its current main before reading only immutable Git trees and blobs.
+pub(super) async fn latest(
+    access: &ProofAccess<'_>,
+    slug: &str,
+    base: &str,
+    head: &str,
+    requested: &str,
+) -> Verification<&'static str> {
+    let pin = access
+        .official_template()
+        .await
+        .map_err(|_| "topic_workflow_unavailable")?;
+    if requested != pin.commit_sha || !sha(requested) {
+        return Err("official_template_revision_changed");
+    }
+    let source = format!("repositories/{}", pin.id);
+    let topic = format!("repos/{slug}");
+    let tree = |prefix: &str, rev: &str| {
+        json::<Value>(access.request(
+            Method::GET,
+            &format!("{prefix}/git/trees/{rev}?recursive=1"),
+        ))
+    };
+    let (before, after, official) = tokio::try_join!(
+        tree(&topic, base),
+        tree(&topic, head),
+        tree(&source, &pin.tree_sha)
+    )?;
+    if official["sha"] != pin.tree_sha {
+        return Err(INVALID);
+    }
+    latest_tree(&before, &after, &official)?;
+    let (registry, original, candidate, proof, publish, filemap, mapped) = tokio::try_join!(
+        super::raw_file(access, &source, super::TARGET_REGISTRY, requested),
+        super::raw_file(access, &topic, super::TARGET_REGISTRY, base),
+        super::raw_file(access, &topic, super::TARGET_REGISTRY, head),
+        super::raw_file(access, &source, PROOF_WORKFLOW, requested),
+        super::raw_file(access, &source, PUBLISH_WORKFLOW, requested),
+        super::raw_file(access, &source, FILEMAP, requested),
+        super::raw_file(access, &topic, FILEMAP, head),
+    )?;
+    let next = latest_registry(slug, &registry, &original, &candidate, &filemap, &mapped)?;
+    let policy = super::paper_policy(next).ok_or(INVALID)?;
+    if super::hash(&proof) != policy.proof_digest || super::hash(&publish) != policy.publish_digest
+    {
+        return Err(INVALID);
+    }
+    Ok(next)
+}
+
+// verus-boundary d1d8718f22fac6f1fc1767f8598a48b8d17bbd71acf0504ffc7450622c5d200c Compares Git objects and modes for every path in the three complete trees. Only the registry and projected FILEMAP are decoded separately.
+pub(super) fn latest_tree(base: &Value, candidate: &Value, release: &Value) -> Verification<()> {
+    let (before, after, official) = (entries(base)?, entries(candidate)?, entries(release)?);
+    let owns = |path: &str| {
+        matches!(
+            path,
+            "README.md"
+                | "PROJECT.md"
+                | "site.toml"
+                | "LICENSE"
+                | "problem.json"
+                | ".chrono-harness/template-answers.yml"
+                | "lean/engineering/.chrono-harness/template-answers.yml"
+        ) || [
+            "lean/targets/",
+            "lean/proofs/",
+            "lean/preparation/",
+            "lean/environment/",
+        ]
+        .iter()
+        .any(|folder| path.starts_with(folder))
+    };
+    for path in [
+        PROOF_WORKFLOW,
+        PUBLISH_WORKFLOW,
+        super::TARGET_REGISTRY,
+        FILEMAP,
+    ] {
+        if ![&before, &after, &official]
+            .iter()
+            .all(|tree| tree.get(path).is_some_and(regular_file))
+        {
+            return Err(INVALID);
+        }
+    }
+    // Only leaf objects are compared. Git tree OIDs change with their children.
+    let mut changed = false;
+    for &path in before.keys().chain(official.keys()).chain(after.keys()) {
+        let leaf = |entry: &&Entry<'_>| entry.kind != "tree";
+        let old = before.get(path).filter(leaf);
+        let new = after.get(path).filter(leaf);
+        let source = official.get(path).filter(leaf);
+        if !policy::official_file(
+            matches!(path, super::TARGET_REGISTRY | FILEMAP),
+            owns(path),
+            source.is_some(),
+            new == old,
+            new == source,
+        ) {
+            return Err(INVALID);
+        }
+        changed |= new != old;
+    }
+    if !changed {
+        return Err(INVALID);
+    }
+    Ok(())
+}
+
+// verus-boundary 49414a1824ed922727e1a01a1ef2e60d25e949d2bcd4a70735298ca0d458b87a Decodes the official and topic registries and projects the official FILEMAP reservations onto the admitted target ID.
+pub(super) fn latest_registry(
+    slug: &str,
+    registry: &[u8],
+    original: &[u8],
+    candidate: &[u8],
+    filemap: &[u8],
+    mapped: &[u8],
+) -> Verification<&'static str> {
+    let mut expected: Value = serde_json::from_slice(original).map_err(|_| INVALID)?;
+    let installed: Value = serde_json::from_slice(candidate).map_err(|_| INVALID)?;
+    let official: Value = serde_json::from_slice(registry).map_err(|_| INVALID)?;
+    let next = official["harness_revision"]
+        .as_str()
+        .and_then(super::paper_policy)
+        .ok_or(INVALID)?;
+    if official["schema"] != "mathesis.paper-targets.v1"
+        || official["branch"] != "main"
+        || official["repository"] != SOURCE
+        || official["targets"] != json!({})
+        || official["allow_solution_updates"] != true
+        || official["auto_merge"] != false
+        || expected["repository"] != slug
+        || expected["branch"] != "main"
+        || expected["schema"] != official["schema"]
+        || expected["environment"] != official["environment"]
+        || expected["harness_revision"]
+            .as_str()
+            .and_then(super::paper_policy)
+            .is_none()
+    {
+        return Err(INVALID);
+    }
+    expected["harness_revision"] = json!(next.checker);
+    expected["allow_solution_updates"] = json!(true);
+    if installed != expected {
+        return Err(INVALID);
+    }
+    let targets = expected["targets"]
+        .as_object()
+        .filter(|targets| targets.len() == 1)
+        .ok_or(INVALID)?;
+    let id = targets.keys().next().ok_or(INVALID)?;
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'-'))
+    {
+        return Err(INVALID);
+    }
+    let mut expected_map = std::str::from_utf8(filemap)
+        .map_err(|_| INVALID)?
+        .to_owned();
+    for group in ["preparation", "targets", "proofs"] {
+        expected_map = expected_map.replace(
+            &format!("lean/{group}/proposition/"),
+            &format!("lean/{group}/{id}/"),
+        );
+    }
+    if expected_map.as_bytes() != mapped {
+        return Err(INVALID);
+    }
+    Ok(next.checker)
+}
+
 // verus-boundary e0826be2735a361d28b10534382dad326aa20d2526f54c51e6eb96037ffdd3d9 Renders the official FILEMAP bytes with the same canonical publication rows as provisioning.
 pub(super) fn publication_filemap(official: &[u8], installed: &[u8]) -> bool {
     crate::provisioning::register_publication(official, true)
