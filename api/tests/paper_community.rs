@@ -819,10 +819,22 @@ async fn tree_rechecks_changed_premises_and_ancestors_but_keeps_a_citing_sibling
         expect(&app, M::GET, &path, &HeaderMap::new(), Value::Null, 200).await
     };
     freeze(4).await;
+    assert_eq!(personal_balance(&app, "local-revision-owner").await, (0, 1));
+    assert_eq!(submit(5, "three", 200).await["status"], "pending");
+    assert_eq!(
+        submit(5, "eight", 429).await["error"],
+        "paper_pending_limit"
+    );
     let mut first = json!({});
     for node in ["three", "eight", "eleven", "root"] {
         first[node] = verify(5, node).await;
     }
+    let balances = async |expected: i64| {
+        for who in ["local-revision-owner", "alice", "bob", "charlie"] {
+            assert_eq!(personal_balance(&app, who).await, (expected, 2), "{who}");
+        }
+    };
+    balances(4).await;
     let before = read(5, "three").await;
     assert_eq!(before["points"][0]["assumptions"], "n is natural");
     premise["assumptions"] = json!("n is a positive natural");
@@ -834,10 +846,12 @@ async fn tree_rechecks_changed_premises_and_ancestors_but_keeps_a_citing_sibling
     assert_eq!(submit(7, "root", 409).await["error"], "paper_child_pending");
     assert_eq!(get(7, "eight", 200).await["id"], first["eight"]);
     assert_eq!(submit(7, "eight", 200).await["id"], first["eight"]);
+    balances(4).await;
     assert_ne!(verify(7, "three").await, first["three"]);
     assert_eq!(submit(7, "root", 409).await["error"], "paper_child_pending");
     assert_ne!(verify(7, "eleven").await, first["eleven"]);
     assert_ne!(verify(7, "root").await, first["root"]);
+    balances(7).await;
     assert_eq!(read(5, "three").await, before);
     assert_eq!(
         read(7, "three").await["points"][0]["assumptions"],
