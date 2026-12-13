@@ -199,6 +199,8 @@
 - 首次发布在冻结草稿、分配题号及请求建仓之前，使用固定版本的 Mathesis 检查实际要写入 GitHub 的 `Target.lean` 字节。检查失败时返回 HTTP 400，包含 `invalid_lean_target` 和验证器的原始诊断。管理员可以编辑草稿后重新提交。[发布前检查 #68](https://github.com/the-omega-institute/lean4human/issues/68)
 - 各学科共用命题仓名格式。首次发布时，服务端从草稿 ObjectId 生成 UTC 日期时间与至少四位的十六进制短尾码，冻结英文命题短句和完整题号。新短句采用 PascalCase，以大写英文字母开头，仅含 ASCII 字母和数字，长 1 至 63 个字符。例如 `AddingZeroPreservesEveryNat`。题名过长时由发布者用完整英文单词改写，既有题号和原请求重放沿用原拼写。发生碰撞时原子延长尾码。并发发起或重启后重送同一草稿版本，均读取该草稿原来的题号。公开查询仅接受正式题号。
 - 管理员可用 `POST /api/v1/admin/problems/{id}/recover` 按原 BSON ObjectId 从已编号发布记录的检查点继续建仓。请求无需提交编辑版本。
+- 有 `problem.publish` 权限的部署组织管理员可按原题号逐题换仓。先从管理员详情取内部 ObjectId、版本和仓库数字 ID，再发 `POST /api/v1/admin/problems/{id}/replace-repository`，例如 `{"revision":3,"repositoryId":"1234567"}`。仅接受已就绪、初始树未采用单文件初始化的旧仓。GitHub 全部历史中只能有登记的已合并准入 PR。其他 PR、证明或否证尝试、待处理通知、合入中和无法核实的记录都阻止切换。
+- 换仓期间题目暂离公开目录。门户把旧仓改名为 `retired-<仓库数字 ID>` 并归档，再核对投稿。发现并发投稿时恢复原仓。状态仍为 `replacing` 时重送原请求。出现 `retiredRepository` 后可按其 URL 查阅旧仓，建仓故障用原 `recover` 接口恢复。新仓用当前官方模板和原冻结内容，须重新审核和准入才能公开。重复原请求只返回当前进度。[验收 #1183](https://github.com/the-omega-institute/lean4human/issues/1183)
 - 录入者可按原论文批量收录问题及猜想，保留原文分类、已知解答及作者，复用已收录的同一命题。独立评审核对完整证明或否证与本站精确命题及引文角色，读者在「未收录解答」下可排除已登记完整解答的题。管理员在题仓 PR 引用 trureturing 对应声明，读者可分别核对文献与本站回执。[录入技能](../.agents/skills/import-open-problems/SKILL.md)
 - 每个标签持久保存小写英文稳定键、类别、英文名和中文名。支持学科与主题、题目出处、原文表述和专题。出处与表述描述本题采用的原文条目，文献定位和经验证的证明结论各自保留。来源可用原创说明或自由文本。结构化文献可保存书目信息、DOI、带版本的 arXiv ID、公开链接和原文位置。
 - 旧客户端通过 `subjects` 新增词表外的主题时，须提供中英文名。用明确提供的英文名生成稳定键，重名或无法生成时可改用 `tags` 指定键。已有题目的标签及旧链接仍可继续使用。
