@@ -14,6 +14,14 @@ pub(crate) fn window_delay(millis: i64) -> u64 {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(wait => ensures
+    wait as int == 600000 - (millis as int % 600000) + (if hot { 5000 } else { 0 }),
+    0 < wait <= 605000,
+))]
+pub(crate) fn calibration_delay(millis: i64, hot: bool) -> u64 {
+    window_delay(millis) + if hot { 5_000 } else { 0 }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (stored == Some(observed) && observed >= expected && unavailable),
 ))]
