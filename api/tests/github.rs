@@ -252,6 +252,9 @@ async fn github_app() -> (App, MockServer, Arc<ProviderCalls>) {
             format!("github_test_{}", ObjectId::new()),
         ),
     ]);
+    if let Ok(redis) = std::env::var("TEST_REDIS_URL") {
+        env.insert("REDIS_URL".into(), redis);
+    }
     let mut app = Application::new(defaults(), &env).await.unwrap();
     Arc::get_mut(&mut app)
         .unwrap()
@@ -412,6 +415,65 @@ async fn github_read_grants_are_private_bound_rotatable_and_revocable() {
     authorize("final").await;
     expect(&app, M::DELETE, IDENTITY, &signed_in, Value::Null, 204).await;
     assert!(app.github.grant(issuer, "one").await.is_none());
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
+async fn personal_read_exhaustion_is_shared_without_leaking_a_grant() {
+    use crate::provisioning::github::{delegate, FailureCode};
+    let (app, _provider, calls) = github_app().await;
+    let session = browser(&app, "one", None);
+    let state = github_start_at(
+        &app,
+        &session,
+        &calls,
+        "first",
+        "/api/auth/github/start?lang=zh&delegate=true",
+    )
+    .await;
+    github_callback(&app, &session, &state, "code=first").await;
+    let origin = MockServer::start(Router::new().route(
+        "/repositories/42/commits/main",
+        get(|headers: HeaderMap| async move {
+            assert_eq!(headers["authorization"], "Bearer fixture-first");
+            (
+                StatusCode::OK,
+                [
+                    ("x-ratelimit-remaining", "0".to_owned()),
+                    ("x-ratelimit-reset", (now() + 300).to_string()),
+                ],
+            )
+        }),
+    ))
+    .await;
+    let url = origin.url.join("/repositories/42/commits/main").unwrap();
+    let client = reqwest::Client::new();
+    for (subject, should_delegate) in [("two", false), ("one", true), ("one", false)] {
+        delegate::scope(async {
+            delegate::authorize(&app, "https://issuer.test", subject, "problem.review").await;
+            let mut request = client.get(url.clone()).bearer_auth("app").build().unwrap();
+            let response = delegate::send(
+                &client,
+                &mut request,
+                FailureCode::RepositoryUnavailable,
+                true,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                response.map(|r| r.status()),
+                should_delegate.then_some(StatusCode::OK)
+            );
+            assert_eq!(request.headers()["authorization"], "Bearer app");
+        })
+        .await;
+    }
+    assert!(app
+        .github
+        .grant("https://issuer.test", "one")
+        .await
+        .is_some());
     app.store.db.drop().await.unwrap();
 }
 
