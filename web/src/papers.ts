@@ -133,6 +133,7 @@ const pointTarget = z.union([treeKey, text.regex(/^[A-Za-z0-9_-]{1,96}:[a-f0-9]{
 const pages = z.tuple([count, count])
 export const treePage = versionRef.extend({
   rootStatus: text, node: treeKey, text: text.nullish(),
+  revisionLocations: z.array(text).optional(),
   source: z.object({ sourceUrl: sourceLink, sourceSha256: text, edition: text.nullish() }).nullish(),
   nodes: z.array(z.object({
     key: treeKey, title: text, children: z.array(treeKey), pages: pages.nullish(), status: text, pointCount: count,

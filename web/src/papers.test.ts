@@ -38,6 +38,9 @@ test('one public page preserves a long relation list and unknown coverage withou
       problems: { proved: 2, disproved: 1, unknown: 0, unproved: 10 },
     } }
   assert.deepEqual(treePage.parse(page), page)
+  const returned = { ...page, rootStatus: 'changes-requested', revisionLocations: ['Appendix A, Lemma 231'] }
+  assert.deepEqual(treePage.parse(returned), returned)
+  assert.equal(treePage.safeParse({ ...returned, revisionLocations: [{ raisedBy: 'private' }] }).success, false)
   assert.equal(treePage.safeParse({ ...page, nodes: rows.slice(0, 1) }).success, false)
   assert.equal(treePage.safeParse({ ...page, node: 'root' }).success, false)
   assert.equal(treePage.safeParse({ ...page, nodes: [rows[0], { ...rows[1], children: ['root'] }] }).success, false)

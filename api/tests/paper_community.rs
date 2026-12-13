@@ -1163,6 +1163,39 @@ async fn public_edition_keeps_separate_totals_after_a_local_target_is_withdrawn(
     assert_eq!(before["rootStatus"], "pending");
     assert_eq!(before["metrics"]["coverage"]["checked"], 12);
     assert_eq!(before["metrics"]["points"]["verified"], 850);
+    let location = "Appendix A, page 12, Lemma 231";
+    for who in ["stats-finder", "stats-referee"] {
+        let task = expect(
+            &app,
+            M::POST,
+            &format!("{CLAIM}?trees=true"),
+            &agent(who),
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(task["paper"]["id"], root["id"]);
+        let mut report = ballot(&task);
+        report["reviewDigest"] = root["treeScope"]["reviewDigest"].clone();
+        report["complete"] = json!(false);
+        if who == "stats-finder" {
+            report["findings"] = json!([{"locator":location,"claim":"The final lemma is absent.",
+                "evidence":"Private observation about the last page."}]);
+        } else {
+            let pending = expect(&app, M::GET, &url, &anon, Value::Null, 200).await;
+            assert_eq!(pending["rootStatus"], "adjudicating");
+            assert!(!pending.to_string().contains(location));
+            report["responses"] = json!([{"id":task["pendingFindings"][0]["id"],"verdict":"confirmed",
+                "evidence":"Independently checked the last page and confirmed the omission."}]);
+        }
+        expect(&app, M::POST, CAST, &agent(who), report, 200).await;
+    }
+    let returned = expect(&app, M::GET, &url, &anon, Value::Null, 200).await;
+    assert_eq!(returned["rootStatus"], "changes-requested");
+    assert_eq!(returned["metrics"], before["metrics"]);
+    assert_eq!(returned["revisionLocations"], json!([location]));
+    assert!(!returned.to_string().contains("Private observation"));
+    assert!(!returned.to_string().contains("stats-finder"));
     // The target ceases to be public between independent review and execution.
     problems
         .update_one(
@@ -1184,7 +1217,8 @@ async fn public_edition_keeps_separate_totals_after_a_local_target_is_withdrawn(
     )
     .await;
     assert_eq!(page["nodes"][3]["status"], "blocked");
-    assert_eq!(page["rootStatus"], "pending");
+    assert_eq!(page["rootStatus"], "changes-requested");
+    assert_eq!(page["revisionLocations"], json!([location]));
     assert!(!page.to_string().contains(&name(300)));
     assert_eq!(
         page["metrics"],

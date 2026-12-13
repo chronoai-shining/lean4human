@@ -325,6 +325,11 @@ function TreeSection({ data, route, locale, copy }: Props & { data: TreePage; ro
     <header>
       <h1>{root.title}</h1>
       <p>{copy.draftPinned} {route.revision} · <PaperStatus status={data.rootStatus} copy={copy} /></p>
+      {data.rootStatus === 'changes-requested' && Boolean(data.revisionLocations?.length) &&
+        <details className="reader-gaps" open>
+          <summary>{copy.revisionFindings}</summary>
+          <ul>{data.revisionLocations?.map((location, i) => <li key={i}>{location}</li>)}</ul>
+        </details>}
       <p>{copy.sourceUnconfirmed}</p>
       <h2>{copy.treeTotals}</h2>
       <dl className="reader-totals">

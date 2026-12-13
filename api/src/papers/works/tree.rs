@@ -4,7 +4,7 @@ use super::*;
 use crate::papers::tree as manuscript;
 use crate::publication_policy::work_tree as policy;
 
-// verus-boundary 5b2eafbfb67ea2083b0fc1d9d95c161043bbfdb46f33e7e65bd1f81cbb2086ce Applies channel-specific root consent and joins pinned reviews and ready catalog receipts in the public MongoDB aggregation.
+// verus-boundary 663b2241f8fa63f27288effc79ae33f5afb4daa6b8546e77384064aa3287b66c Applies root consent, projects only confirmed revision locations for returned editions and joins pinned rounds and ready problems.
 pub(in crate::papers) fn roots(
     work: Option<&str>,
     edition: Option<(&str, i64)>,
@@ -31,10 +31,20 @@ pub(in crate::papers) fn roots(
     if let Some((id, revision)) = edition {
         filter.extend(doc! {"treeScope.treeId":id, "treeScope.revision":revision});
     }
+    let mut root = doc! {"owner":1, "workSource":1,"status":1,"treeId":"$treeScope.treeId","revision":"$treeScope.revision",
+    "pins":{"$concatArrays":[["$_id"],"$treeScope.pinnedRoundIds"]}};
+    if edition.is_some() {
+        root.insert(
+            "revisionLocations",
+            doc! {"$cond":[{"$eq":["$status","changes-requested"]},
+            {"$map":{"input":{"$filter":{"input":{"$ifNull":["$findings",[]]},"as":"f",
+                "cond":{"$eq":["$$f.status","confirmed"]}}},"as":"f","in":"$$f.locator"}},
+            "$$REMOVE"]},
+        );
+    }
     vec![
         doc! {"$match":filter},
-        doc! {"$project":{"owner":1, "workSource":1,"status":1,"treeId":"$treeScope.treeId","revision":"$treeScope.revision",
-        "pins":{"$concatArrays":[["$_id"],"$treeScope.pinnedRoundIds"]}}},
+        doc! {"$project":root},
         doc! {"$lookup":{"from":"papers","localField":"pins","foreignField":"_id",
         "pipeline":[{"$match":visible},{"$project":{"_id":0,"node":"$treeScope.node","digest":"$treeScope.reviewDigest","status":1,
             "roundId":{"$toString":"$_id"},
@@ -107,7 +117,7 @@ pub(in crate::papers) struct Selection {
     pending: Option<bool>,
 }
 
-// verus-boundary 193087db349c2711377e4a5943e6c321bcf33612c79366add7e1b9d0d7067dbc Encodes the chosen immutable edition, authorized point columns, grouped ready IDs and review status of the exact node pins.
+// verus-boundary 8a218320f7eaffe19e7df80701ad7bb1f5f1952bc489ba9bee9f54ecbde9b8b8 Encodes the selected edition, authorized revision locations, point columns, proof outcomes and review status of its pinned nodes.
 fn render(root: &Value, view: &Value, node: &str, query: &Selection) -> Result<Value> {
     let chapters: BTreeMap<_, _> = root["chapters"]
         .as_array()
@@ -254,6 +264,9 @@ fn render(root: &Value, view: &Value, node: &str, query: &Selection) -> Result<V
         "metrics":{"coverage":coverage(scope,spans)?,"points":{"verified":verified,"total":total},"problems":counts}});
     if let Some(text) = view["material"]["text"].as_str() {
         output["text"] = json!(text);
+    }
+    if let Some(locations) = root.get("revisionLocations") {
+        output["revisionLocations"] = locations.clone();
     }
     if let Some(source) = view["source"].as_object() {
         output["source"] = json!({"sourceUrl":source.get("sourceUrl"),"sourceSha256":source.get("sourceSha256"),"edition":source.get("edition")});
