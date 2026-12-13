@@ -256,6 +256,7 @@ async fn private_tree_two_thousand_points_in_order_and_recoverable_batches() {
     let endpoint = format!("{path}/{id}/points");
     let mut revision = 1;
     let mut sequence = 0;
+    let evidence = inventory('a')["points"][0]["disposition"].clone();
     for (i, size) in cases["large"]["leafSizes"]
         .as_array()
         .unwrap()
@@ -267,6 +268,13 @@ async fn private_tree_two_thousand_points_in_order_and_recoverable_batches() {
         for j in 1..=size.as_u64().unwrap() {
             sequence += 1;
             let mut point = cases["point"].clone();
+            point["disposition"] = json!("external");
+            point["evidence"] = json!({"target":evidence["target"],
+                "leanDeclaration":evidence["leanDeclaration"],"searchEvidence":evidence["searchEvidence"]});
+            if i > 0 {
+                point["derive"] = json!(["p1"]);
+                point["cite"] = json!(["p2"]);
+            }
             let k = if sequence == 2000 { 1 } else { sequence }.to_string();
             point["key"] = json!(format!("p{sequence}"));
             point["locator"] = json!(format!("p. {} Q{j}", i + 1));
@@ -339,6 +347,131 @@ async fn private_tree_two_thousand_points_in_order_and_recoverable_batches() {
         }
     }
     assert_eq!(read, 2000);
+    let reviews = format!("{path}/{id}/reviews");
+    let work = auth::sha256(&format!("paper-tree/{id}"));
+    let url = format!("/api/v1/paper-works/{work}/trees/{id}/{}", revision + 1);
+    let anon = HeaderMap::new();
+    expect(&a, M::GET, &url, &anon, Value::Null, 404).await;
+    let approve = async |node: &str| {
+        let round = expect(
+            &a,
+            M::POST,
+            &reviews,
+            &h,
+            json!({"revision":revision+1,"node":node,"public":node=="root"}),
+            200,
+        )
+        .await;
+        for reader in ["first-reviewer", "second-reviewer", "third-reviewer"] {
+            let task = expect(
+                &a,
+                M::POST,
+                &format!("{CLAIM}?trees=true"),
+                &agent(reader),
+                Value::Null,
+                200,
+            )
+            .await;
+            assert_eq!(task["paper"]["id"], round["id"]);
+            let mut report = ballot(&task);
+            report["reviewDigest"] = round["treeScope"]["reviewDigest"].clone();
+            expect(&a, M::POST, CAST, &agent(reader), report, 200).await;
+        }
+    };
+    for node in 1..=11 {
+        approve(&node.to_string()).await;
+    }
+    for node in ["I", "II"] {
+        approve(node).await;
+    }
+    let missing = expect(
+        &a,
+        M::POST,
+        &reviews,
+        &h,
+        json!({"revision":revision+1,"node":"root","public":true}),
+        409,
+    )
+    .await;
+    assert_eq!(missing["error"], "paper_child_pending");
+    expect(&a, M::GET, &url, &anon, Value::Null, 404).await;
+    for node in ["12", "appendix", "root"] {
+        approve(node).await;
+    }
+    let mut count = 0;
+    let mut pages = 0;
+    let mut totals = Value::Null;
+    for node in 1..=12 {
+        let mut offset = 0;
+        loop {
+            let page = expect(
+                &b,
+                M::GET,
+                &format!("{url}?node={node}&after={offset}&locale=zh"),
+                &anon,
+                Value::Null,
+                200,
+            )
+            .await;
+            if totals.is_null() {
+                totals = page["metrics"].clone();
+                assert_eq!(totals["points"], json!({"verified":2000,"total":2000}));
+                assert!(totals["coverage"]["total"].is_null());
+            }
+            assert_eq!(page["metrics"], totals);
+            let items = page["points"].as_array().unwrap();
+            assert!(!items.is_empty() && items.len() <= 20);
+            pages += 1;
+            for (j, point) in items.iter().enumerate() {
+                count += 1;
+                assert_eq!(point["key"], format!("p{count}"));
+                assert_eq!(point["locator"], format!("p. {node} Q{}", offset + j + 1));
+                if node > 1 {
+                    assert_eq!(point["derive"], json!(["p1"]));
+                    assert_eq!(point["cite"], json!(["p2"]));
+                }
+                if count == 1 || count == 2 {
+                    let field = if count == 1 { "usedBy" } else { "citedBy" };
+                    let targets = point[field].as_array().unwrap();
+                    assert_eq!(targets.len(), 1833);
+                    for (k, target) in targets.iter().enumerate() {
+                        assert_eq!(target, &format!("p{}", k + 168));
+                    }
+                }
+            }
+            let Some(next) = page["nextCursor"].as_u64() else {
+                break;
+            };
+            assert_eq!(next as usize, offset + items.len());
+            offset = next as usize;
+        }
+    }
+    assert_eq!((count, pages), (2000, 108));
+    let last = expect(
+        &a,
+        M::GET,
+        &format!("{url}?point=p2000&locale=en"),
+        &anon,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(
+        last["points"].as_array().unwrap().last().unwrap()["key"],
+        "p2000"
+    );
+    assert_eq!(last["metrics"], totals);
+    let empty = expect(
+        &a,
+        M::GET,
+        &format!("{url}?node=12&disposition=local&locale=en"),
+        &anon,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(empty["points"], json!([]));
+    assert_eq!(empty["metrics"], totals);
 }
 
 #[tokio::test]
