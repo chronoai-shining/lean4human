@@ -281,6 +281,8 @@ pub(crate) fn returned_for_materials(
 pub(crate) mod assignment;
 #[path = "papers/execution_policy.rs"]
 pub(crate) mod paper_execution;
+#[path = "publication_policy/paper_tree.rs"]
+pub(crate) mod paper_tree;
 #[path = "publication_policy/paper_workflow.rs"]
 pub(crate) mod paper_workflow;
 #[path = "publication_policy/revisions.rs"]

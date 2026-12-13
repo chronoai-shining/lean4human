@@ -10,6 +10,64 @@ const CLAIM: &str = "/api/v1/papers/review-task";
 const CAST: &str = "/api/v1/papers/reviews";
 const PAPERS: &str = "/api/v1/papers";
 const MINE: &str = "/api/v1/account/papers";
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn private_tree_writes_replay_and_compete_across_replicas() {
+    let env = mongo_settings();
+    let (app, _server) = fixture_on(env.clone()).await;
+    let (peer, _other) = fixture_on(env).await;
+    let path = "/api/v1/account/paper-trees";
+    let author = || agent("author");
+    let other = browser(&app, "other", None);
+    let mut create = json!({"requestId":uuid::Uuid::new_v4().to_string(),"expectedRevision":0,
+        "nodes":[{"key":"root","title":"Private"}],"contentLicense":"CC-BY-4.0",
+        "edit":{"node":"root","text":"设 $n$ 为自然数。"},"freeze":true});
+    let saved = expect(&app, M::POST, path, &author(), create.clone(), 200).await;
+    let replay = expect(&peer, M::POST, path, &author(), create.clone(), 200).await;
+    assert_eq!(saved, replay);
+    let id = saved["treeId"].as_str().unwrap();
+    let url = format!("{path}/{id}");
+    expect(&app, M::GET, &url, &HeaderMap::new(), Value::Null, 401).await;
+    expect(&peer, M::GET, &url, &other, Value::Null, 404).await;
+    assert_eq!(
+        expect(&app, M::GET, path, &other, Value::Null, 200).await["trees"],
+        json!([])
+    );
+    assert_eq!(
+        expect(&peer, M::GET, path, &author(), Value::Null, 200).await["trees"][0]["treeId"],
+        id
+    );
+    create["treeId"] = json!(id);
+    create["expectedRevision"] = json!(1);
+    create["edit"]["text"] = json!("v2");
+    expect(&app, M::POST, path, &author(), create.clone(), 409).await;
+    create["requestId"] = json!(uuid::Uuid::new_v4().to_string());
+    let mut concurrent = create.clone();
+    concurrent["requestId"] = json!(uuid::Uuid::new_v4().to_string());
+    concurrent["edit"]["text"] = json!("other v2");
+    let (left, right) = tokio::join!(
+        call(&app, M::POST, path, author(), create),
+        call(&peer, M::POST, path, author(), concurrent)
+    );
+    let mut statuses = [left.0.as_u16(), right.0.as_u16()];
+    statuses.sort();
+    assert_eq!(statuses, [200, 409]);
+    let frozen = expect(
+        &app,
+        M::GET,
+        &format!("{url}?revision=1&node=root"),
+        &author(),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(frozen["material"]["text"], "设 $n$ 为自然数。");
+    assert_eq!(
+        expect(&peer, M::GET, &url, &author(), Value::Null, 200).await["revision"],
+        2
+    );
+}
 const POLICY_ADMIN: &str = "c22978dc-3e07-4261-9f09-37de3752d92a";
 fn agent(name: &str) -> HeaderMap {
     let claims = json!({"iss":"https://issuer.test","aud":"portal","sub":name,"nyx_service_id":"service",

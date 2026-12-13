@@ -1,0 +1,45 @@
+//! Limits and decisions for private paper revisions.
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (first > 0 && first <= last && parent_first <= first && last <= parent_last),
+))]
+pub(crate) fn in_range(first: u32, last: u32, parent_first: u32, parent_last: u32) -> bool {
+    first > 0 && first <= last && parent_first <= first && last <= parent_last
+}
+
+/// Traverse from the designated root only. Accept each node once, then require
+/// an exact count so even a disconnected cycle cannot escape validation.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (first_visit && depth <= 32 && fanout <= 256),
+))]
+pub(crate) fn visit(first_visit: bool, depth: usize, fanout: usize) -> bool {
+    first_visit && fanout <= 256 && depth <= 32
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (declared > 0 && declared == visited && declared <= 2048),
+))]
+pub(crate) fn complete(declared: usize, visited: usize) -> bool {
+    declared > 0 && declared <= 2048 && declared == visited
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (text || source || points || children),
+))]
+pub(crate) fn has_material(text: bool, source: bool, points: bool, children: bool) -> bool {
+    text || source || points || children
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r is Some <==> expected == current && 0 <= current < i64::MAX,
+    r matches Some(next) ==> next == current + 1,
+))]
+pub(crate) fn next_revision(expected: i64, current: i64) -> Option<i64> {
+    if expected != current || current < 0 {
+        None
+    } else {
+        current.checked_add(1)
+    }
+}

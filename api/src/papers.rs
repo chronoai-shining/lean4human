@@ -11,6 +11,7 @@ mod dispatch_monitor;
 pub(crate) mod governance_policy;
 mod overview;
 mod settings;
+mod tree;
 pub(crate) mod work_sources;
 mod works;
 pub(crate) use community::{threshold as review_threshold, HonorRestriction};
@@ -1519,6 +1520,9 @@ async fn withdraw(
         governance_policy::publish,
         works::list,
         works::read,
+        tree::save,
+        tree::read,
+        tree::mine,
         corrections::list,
         corrections::post_comment,
         corrections::read_comment,
@@ -1526,6 +1530,10 @@ async fn withdraw(
     ),
     components(schemas(
         Inventory,
+        tree::TreeNode,
+        tree::TreeWrite,
+        tree::TreeMaterial,
+        tree::TreeSource,
         PaperPoint,
         SourceForm,
         Disposition,
@@ -1549,7 +1557,7 @@ pub(crate) struct PaperCatalog;
 pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
     PaperCatalog::openapi().merge_from(community::CommunityCatalog::openapi())
 }
-// verus-boundary 5b6210b48dc0f8a4de6d3abcea6f6d329a60f4651a8b11e4e6b08423fe021467 Register the paper and administrator observation routes in Axum.
+// verus-boundary 58c32553e00b86f359d1d7119a5bf63e636aa75e82af4efd09c0675f33e103e6 Register the paper and administrator observation routes in Axum.
 pub(crate) fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/admin/papers/overview", get(overview::read))
@@ -1579,6 +1587,11 @@ pub(crate) fn routes() -> Router<App> {
         .route("/api/v1/papers", get(list).post(submit))
         .route("/api/v1/papers/{id}", get(read))
         .route("/api/v1/account/papers", get(mine))
+        .route(
+            "/api/v1/account/paper-trees",
+            get(tree::mine).post(tree::save),
+        )
+        .route("/api/v1/account/paper-trees/{id}", get(tree::read))
         .route(
             "/api/v1/account/paper-assignments",
             get(activity::assignments),
