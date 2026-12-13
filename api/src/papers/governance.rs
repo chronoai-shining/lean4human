@@ -700,7 +700,7 @@ pub(super) async fn evidence(
     security(("BrowserSession"=[]),("NyxIDProxy"=[],"NyxIDDelegation"=[]),("NyxIDProxy"=[],"NyxIDForwardedBearer"=[]),("NyxIDServiceAccount"=[])),
     responses((status=200,description="Requires paper.moderate. Returns reports from the same authenticated account, with frozen paper ID, source, and scientific evidence, newest round first. Continue with nextCursor."),
         (status=403,description="Paper moderation permission required"),(status=404,description="Unknown round, report or invalid cursor")))]
-// verus-boundary e16ccabd9a912751d0b5e314b03abff44ec737c3220167b0b1776cb326b91225 Authenticates the moderator, scopes MongoDB reads to the anchor report's reviewer, projects scientific evidence and paginates through retain_page.
+// verus-boundary 4a42e44c12c9a8ec539143666b37123467949444a2c591929e7dc5d27ae67aa2 Authenticates the moderator, scopes MongoDB reads to the anchor report's reviewer, projects scientific evidence and paginates through retain_page.
 pub(super) async fn reviewer_history(
     State(a): State<App>,
     h: HeaderMap,
@@ -746,6 +746,7 @@ pub(super) async fn reviewer_history(
                 "report.checks.locator":1, "report.checks.faithful":1, "report.checks.evidence":1,
                 "report.checks.sourceDigest":1, "report.checks.targetDigest":1,
                 "report.checks.disposition.kind":1, "report.checks.disposition.target":1,
+                "report.checks.disposition.leanDeclaration":1,
                 "report.checks.disposition.reason":1, "report.checks.disposition.searchEvidence":1,
                 "report.findings.locator":1, "report.findings.claim":1, "report.findings.evidence":1,
                 "report.responses.id":1, "report.responses.verdict":1, "report.responses.evidence":1,

@@ -109,7 +109,7 @@ async fn browser_and_agent_observations_share_accounts_across_replicas() {
 }
 
 fn inventory(digit: char) -> Value {
-    let external = json!({"kind":"external","target":"https://paper.example/repository/commit/abc",
+    let external = json!({"kind":"external","target":"https://github.com/example/library/blob/900ec6ff98a3e6cd0511f378495b8fc8023bd06c/Counting.lean#L4-L12","leanDeclaration":"Example.count",
         "reason":"The existing theorem covers every natural number.","searchEvidence":"Repository A, theorem Count."});
     let derived = json!({"kind":"derived","target":"Prop. 1","reason":"Instantiate n = 2.","searchEvidence":"Compare Prop. 1 and Cor. 2."});
     json!({"title":"Example","contentLicense":"CC-BY-4.0","paperIdentity":"https://paper.example/work","sourceUrl":"https://paper.example/v1.pdf","sourceSha256":digit.to_string().repeat(64),
@@ -140,6 +140,76 @@ async fn create(app: &App, owner: &str, digit: char) -> Value {
     )
     .await
 }
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn external_reuse_requires_pinned_lean_source_and_declaration() {
+    let (app, _server) = fixture().await;
+    let owner = browser(&app, "owner", None);
+    let mut draft = inventory('a');
+    let mut paper = draft.clone();
+    paper["points"][0]["disposition"]
+        .as_object_mut()
+        .unwrap()
+        .remove("leanDeclaration");
+    paper["points"][0]["disposition"]["target"] =
+        json!("https://arxiv.org/pdf/2104.09406v1#page=2");
+    expect(&app, M::POST, PAPERS, &owner, paper, 400).await;
+    let url = draft["points"][0]["disposition"]["target"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for invalid in [
+        "https://doi.org/10.1016/0012-365X(92)00474-6".into(),
+        url.replace("900ec6ff98a3e6cd0511f378495b8fc8023bd06c", "main"),
+        url.replace("github.com", "github.com.example"),
+        url.replace("github.com", "git@github.com"),
+        url.replace(".lean", ".pdf"),
+        url.replace("Counting", "../Counting"),
+        url.replace("Counting", "%2E%2E/Counting"),
+        url.replace("#L4-L12", ""),
+        url.replace("#L4-L12", "?file=code#L4"),
+        url.replace("#L4-L12", "#L0"),
+        url.replace("#L4-L12", "#L4-L2"),
+    ] {
+        let mut invalid_draft = draft.clone();
+        invalid_draft["points"][0]["disposition"]["target"] = json!(invalid);
+        expect(&app, M::POST, PAPERS, &owner, invalid_draft, 400).await;
+    }
+    for name in [
+        Value::Null,
+        json!(""),
+        json!("A..b"),
+        json!("A b"),
+        json!("https://doi.org"),
+    ] {
+        let mut invalid_draft = draft.clone();
+        invalid_draft["points"][0]["disposition"]["leanDeclaration"] = name;
+        expect(&app, M::POST, PAPERS, &owner, invalid_draft, 400).await;
+    }
+    draft["points"][0]["disposition"]["target"] = json!(url.replace("#L4-L12", "#L4"));
+    draft["points"][0]["disposition"]["leanDeclaration"] = json!("Example.count₁'");
+    expect(&app, M::POST, PAPERS, &owner, draft, 200).await;
+    let task = claim(&app, "reader").await;
+    let mut review = ballot(&task);
+    review["checks"][0]["disposition"]["target"] =
+        json!("https://arxiv.org/pdf/2104.09406v1#page=2");
+    expect(&app, M::POST, CAST, &agent("reader"), review, 400).await;
+    let mut mismatch = ballot(&task);
+    mismatch["checks"][0]["disposition"]["leanDeclaration"] = json!("Example.different");
+    expect(&app, M::POST, CAST, &agent("reader"), mismatch, 400).await;
+    expect(&app, M::POST, CAST, &agent("reader"), ballot(&task), 200).await;
+    let path = format!("{PAPERS}/{}", task["paper"]["id"].as_str().unwrap());
+    let detail = expect(&app, M::GET, &path, &HeaderMap::new(), Value::Null, 200).await;
+    assert_eq!(
+        detail["points"][0]["disposition"]["externalEvidence"],
+        "lean"
+    );
+    assert!(task["paper"]["points"][0]["disposition"]
+        .get("externalEvidence")
+        .is_none());
+    app.store.db.drop().await.unwrap();
+}
+
 #[test]
 fn history_only_publishes_round_totals_and_ordered_utc_days() {
     let oid = ObjectId::parse_str("000000000000000000000001").unwrap();
@@ -650,7 +720,13 @@ async fn public_catalogue(
         assert_eq!(listed.unwrap(), &summary);
         let detail = expect(app, M::GET, &endpoint, &anonymous, Value::Null, 200).await;
         assert_eq!(detail["status"], status);
-        assert_eq!(detail["points"], paper["points"]);
+        let mut expected_points = paper["points"].clone();
+        for point in expected_points.as_array_mut().unwrap() {
+            if point["disposition"]["kind"] == "external" {
+                point["disposition"]["externalEvidence"] = json!("lean");
+            }
+        }
+        assert_eq!(detail["points"], expected_points);
         assert_eq!(detail["contributor"], summary["contributor"]);
         assert_eq!(detail["isOwner"], false);
         assert_eq!(detail["canReportConcern"], false);

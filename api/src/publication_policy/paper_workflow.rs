@@ -68,6 +68,35 @@ pub(crate) fn source_link(
     text && !control && https && host && !credentials
 }
 
+/// A pinned source alone identifies code, without establishing which result it proves.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(verus_keep_ghost), derive(PartialEq))]
+pub(crate) enum ExternalEvidence {
+    Reference,
+    LegacyLean,
+    Lean,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    (result is Reference) == !(source && 0 < first <= last),
+    (result is LegacyLean) == (source && 0 < first <= last && !declaration),
+    (result is Lean) == (source && 0 < first <= last && declaration),
+))]
+pub(crate) fn external_evidence(
+    source: bool,
+    first: u32,
+    last: u32,
+    declaration: bool,
+) -> ExternalEvidence {
+    if !source || first == 0 || last < first {
+        ExternalEvidence::Reference
+    } else if declaration {
+        ExternalEvidence::Lean
+    } else {
+        ExternalEvidence::LegacyLean
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (title && hash && 1 <= points <= 512)))]
 pub(crate) fn inventory(title: bool, hash: bool, points: usize) -> bool {
     title && hash && (1..=512).contains(&points)

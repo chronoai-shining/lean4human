@@ -14,8 +14,8 @@ test('the paper pillar reads charted edges from new replicas and falls back to i
   const [charted, none, legacy] = paperList.parse({ papers: [enriched, empty, old], nextCursor: null }).papers
   const edges = shownEdges(charted.edgeCounts)
   assert.ok(edges)
-  assert.equal(edgeSummaryText(edges, 'zh', zhEdges), '核定 14 条知识关系：10 条外部定理锚定 · 4 条主从推导边')
-  assert.equal(edgeSummaryText(edges, 'en', enEdges), '14 verified knowledge edges: 10 external theorem anchors · 4 derivation edges')
+  assert.equal(edgeSummaryText(edges, 'zh', zhEdges), '核定 14 条知识关系：10 条外部关联 · 4 条主从推导边')
+  assert.equal(edgeSummaryText(edges, 'en', enEdges), '14 verified knowledge edges: 10 external links · 4 derivation edges')
   assert.equal(shownEdges(none.edgeCounts), undefined)
   assert.equal(shownEdges(legacy.edgeCounts), undefined)
   assert.equal(legacy.pointCount, 5)

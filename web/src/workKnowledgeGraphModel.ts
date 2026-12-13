@@ -1,5 +1,5 @@
 import { emptyEdgeCounts, graphKinds, type GraphKind } from './knowledgeEdges.ts'
-import { hasPublicProblem, type EdgeCounts, type PaperPoint, type PaperWorkDetail, type PlanResult, type TopologyEdge } from './papers.ts'
+import { externalSource, hasPublicProblem, type EdgeCounts, type PaperPoint, type PaperWorkDetail, type PlanResult, type TopologyEdge } from './papers.ts'
 
 // The local knowledge graph of one paper work: the work at the centre, one node
 // per charted item, and the four directed edge kinds of a paper inventory.
@@ -17,6 +17,7 @@ export type GraphItem = {
   kind: GraphKind
   form?: PaperPoint['form']
   target?: string
+  source?: ReturnType<typeof externalSource>
   problemId?: string
   problemTitle?: string
   // Only nodes that are Lean4Human problems carry a status.
@@ -64,6 +65,7 @@ export function itemsFromTopology(edges: readonly TopologyEdge[]): GraphItem[] {
     return {
       key: keys[index], locator: edge.locator, label: cleanLabel(edge.locatorLabel, edge.locator), kind: edge.kind,
       form: edge.form, target: edge.target, problemId, problemTitle: edge.problemTitle,
+      source: edge.kind === 'external' ? externalSource(edge) : undefined,
       status: problemStatus(edge.kind, problemId, edge.problemStatus, edge.publicationStage),
       publicProblem: Boolean(problemId) && (edge.kind === 'local' || !edge.publicationStage || edge.publicationStage === 'ready'),
     }
@@ -93,6 +95,7 @@ export function itemsFromPaper(points: readonly PaperPoint[], planResults: reado
     items.push({
       locator: point.locator, label: cleanLabel(point.locatorLabel, point.locator), kind, form: point.form,
       target: result.target, problemId, status: problemStatus(kind, problemId, undefined, result.publicationStage),
+      source: kind === 'external' && result.target ? externalSource(point.disposition, result.target) : undefined,
       publicProblem: hasPublicProblem(result), pointNumber: index + 1,
     })
   })
