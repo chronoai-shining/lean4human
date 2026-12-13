@@ -712,7 +712,7 @@ pub async fn publisher(
     Ok(publisher_with_role(a, h, method, action).await?.0)
 }
 
-// verus-boundary 12ed417f9107f85aeda8db8e0bf79f43dfb1e6e3155cd1f7ac15f681f27e99a6 Reads live organization membership or the service account grant and returns the admitted identity with its membership role.
+// verus-boundary 4be3daf282e6176706900694d41e22373f5d4e5f2c896475e4d849363ee20616 Reads live organization membership or the service account grant and returns the admitted identity with its membership role.
 pub(crate) async fn publisher_with_role(
     a: &App,
     h: &HeaderMap,
@@ -725,6 +725,39 @@ pub(crate) async fn publisher_with_role(
     ))?;
     let actor = publisher_actor(a, h, &method, action).await?;
     let (allowed, role) = publisher_permission(a, org, &actor, action).await?;
+    if crate::repository_policy::delegated_caller(
+        allowed,
+        matches!(actor.kind, "browser" | "proxy"),
+        matches!(
+            action.id,
+            "problem.publish" | "problem.review" | "proof.review"
+        ),
+        actor
+            .permission_claims
+            .as_ref()
+            .is_some_and(|claims| claims["sa"] == true),
+    ) {
+        let issuer = match actor.kind {
+            "browser" => verified_browser_session(a, h)
+                .ok()
+                .map(|(_, session)| session.issuer),
+            "proxy" => actor
+                .permission_claims
+                .as_ref()
+                .and_then(|claims| claims["iss"].as_str())
+                .map(str::to_owned),
+            _ => None,
+        };
+        if let Some(issuer) = issuer {
+            crate::provisioning::github::delegate::authorize(
+                a,
+                &issuer,
+                &actor.user.subject,
+                action.id,
+            )
+            .await;
+        }
+    }
     crate::publication_policy::admitted_publisher(allowed, (actor.user, role)).ok_or(DENIED)
 }
 

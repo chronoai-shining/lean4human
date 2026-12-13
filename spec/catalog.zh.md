@@ -98,7 +98,8 @@
 - 从 GitHub 返回或重新打开账户页时读取实际绑定。解绑移除当前账户的映射。
 - 同源请求发起授权。回调核对原浏览器会话并原子消费十分钟有效的 state，使用 S256 PKCE 交换授权码。
 - 两个 NyxID 主体并发绑定同一个 GitHub ID，或一个主体尝试绑定不同 GitHub ID 时，唯一索引保护已有归属。再次授权同一 GitHub ID 时更新展示用户名。
-- MongoDB 仅保存已验证的 NyxID 签发方和主体、十进制字符串形式的 GitHub ID，以及展示用户名。访问令牌仅用于读取本次授权的 GitHub 用户。[需求 #8](https://github.com/the-omega-institute/lean4human/issues/8)
+- 绑定保存 NyxID 签发方、主体、GitHub 数字 ID 和展示用户名。只有用户同意代查才关联独立加密的限时授权，最多八小时且不超过上游期限。解绑、到期、撤权或换绑后不得继续使用旧授权。已有绑定可重新授权。[绑定 #8](https://github.com/the-omega-institute/lean4human/issues/8) · [授权查询 #1286](https://github.com/the-omega-institute/lean4human/issues/1286)
+- 通过站内发布、来源审核或证明复核鉴权后，当前用户请求内公开提交、比较、分支、Git 对象和 PR 的受支持 GET 优先使用其本人额度。缺少可用授权或个人主额度不足时沿用原安装路径及暂停规则。禁止跨用户借用凭据、以切换身份重试二级限流。后台、服务账号、写操作与受保护读取仍用安装身份。Redis 按部署与 GitHub 数字 ID 保留个人主额度暂停，至上游重置时到期。Redis 不可用不影响站内权限判断。
 
 ## 在账户页查找自己已验证的 Lean 证明贡献
 

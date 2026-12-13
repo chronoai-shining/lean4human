@@ -142,7 +142,7 @@ test('assistant account calls bind the request to the verified subject', async (
 })
 
 test('GitHub linking and unlinking use the current subject and same-origin API', async () => {
-  const urls = { status: '/api/auth/github/identity', start: '/api/auth/github/start?lang=zh', unlink: '/api/auth/github/identity' }
+  const urls = { status: '/api/auth/github/identity', start: '/api/auth/github/start?lang=zh&delegate=true', unlink: '/api/auth/github/identity' }
   const methods = { status: 'GET', start: 'POST', unlink: 'DELETE' }
   const status = { enabled: true, identity: { githubId: '9007199254740993', login: 'ada' } }
   const authorizeUrl = 'https://github.com/login/oauth/authorize?state=fixture'

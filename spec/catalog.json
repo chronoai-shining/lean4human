@@ -168,7 +168,8 @@
         "The account page reads the current link on return from GitHub and when reopened. Unlink removes the current account's mapping.",
         "The provider callback needs the exact browser session that started same-origin authorization. Its ten-minute state is consumed once and the authorization code exchange uses S256 PKCE.",
         "Unique indexes preserve ownership when two NyxID principals try to bind one GitHub ID or one principal tries to bind two GitHub IDs. Verified reauthorization with the same ID updates the display login.",
-        "The saved mapping contains the verified NyxID issuer and subject, a decimal string GitHub ID, and the display login. The access token is used only to read the authorized GitHub user."
+        "Store the verified NyxID issuer and subject, GitHub numeric ID and display login. Explicit delegation permits a separate encrypted grant for up to eight hours or upstream expiry, whichever comes first. Unlink, expiry, revocation and replacement invalidate old authority.",
+        "After site authorization for publication, source review or proof review, prefer the requesting person's grant for eligible public commits, comparisons, branches, Git objects and pull request GETs. Absent grants or exhausted primary quota use the original installation gate. Never borrow another user's grant or retry a secondary throttle as the installation. Service accounts, workers, writes and protected reads retain installation credentials. Cache personal core pauses by deployment and GitHub ID until reset in Redis."
       ],
       "evidence": [
         "https://github.com/the-omega-institute/lean4human/issues/8"

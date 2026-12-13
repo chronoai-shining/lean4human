@@ -117,7 +117,7 @@ export function requestGitHubAccount(action: 'unlink', subject: string, options?
 export async function requestGitHubAccount(
   action: 'status' | 'start' | 'unlink', subject: string, { signal, locale, request = fetch }: GitHubAccountOptions = {},
 ): Promise<GitHubAccountStatus | string | void> {
-  const endpoint = action === 'start' ? 'start?' + new URLSearchParams({ lang: locale ?? '' }) : 'identity'
+  const endpoint = action === 'start' ? 'start?' + new URLSearchParams({ lang: locale ?? '', delegate: 'true' }) : 'identity'
   const response = await request('/api/auth/github/' + endpoint, {
     method: action === 'status' ? 'GET' : action === 'start' ? 'POST' : 'DELETE',
     credentials: 'same-origin',
