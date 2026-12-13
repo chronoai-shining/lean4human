@@ -3,6 +3,7 @@ import { SkillInvocation } from './SkillInvocation'
 import { useLayoutEffect } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { MathText } from './MathText'
+import { LeanCode } from './LeanCode'
 import type { Locale } from './locale'
 import { contributionTermsHref, dispositions, paperHref, type DispositionKind, type PaperRoute } from './paperRoutes'
 import { externalSource, hasPublicProblem, roundProblemItems, type Paper, type PaperPoint, type PlanResult } from './papers'
@@ -107,7 +108,9 @@ function ItemReading({ point, paper, locale, copy, statement, result }: {
       {d.kind === 'create' && d.publication && <details><summary>{copy.targetReview}</summary>
         {point.reviewMaterial && <>
           <details><summary>{copy.manuscript}</summary><code>{point.reviewMaterial.sourceDigest}</code><pre>{point.reviewMaterial.manuscript}</pre></details>
-          <details><summary>{copy.leanFile}</summary><code>{point.reviewMaterial.targetDigest}</code><pre>{point.reviewMaterial.lean}</pre></details>
+          <details><summary>{copy.leanFile}</summary><code>{point.reviewMaterial.targetDigest}</code>
+            <pre tabIndex={0}><LeanCode source={point.reviewMaterial.lean} /></pre>
+          </details>
         </>}
         <details><summary>{copy.publicationJson}</summary><pre>{JSON.stringify(d.publication, null, 2)}</pre></details>
         {d.proposal && <details><summary>{copy.proposalJson}</summary><pre>{JSON.stringify(d.proposal, null, 2)}</pre></details>}

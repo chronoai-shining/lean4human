@@ -167,10 +167,9 @@
 }
 .atlas-file { margin-top: 12px; border: 1px solid var(--line); background: var(--bg); }
 .atlas-file > div { padding: 7px 12px; background: var(--panel-raised); font: 600 .8125rem/1.4 var(--mono); }
-.atlas-file span { color: var(--muted); font-family: var(--font); font-weight: 450; }
+.atlas-file > div span { color: var(--muted); font-family: var(--font); font-weight: 450; }
 .atlas-file pre { margin: 0; padding: 12px; }
 .atlas-file code { font: .8125rem/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-.atlas-file b { color: var(--text-accent); font-weight: 500; }
 .atlas-assay [role="status"] { margin-top: 16px; color: var(--verdict); line-height: 1.6; text-wrap: pretty; }
 
 .atlas-graph {
