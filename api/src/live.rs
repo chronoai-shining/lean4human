@@ -216,7 +216,7 @@ impl Research {
     }
 }
 
-// verus-boundary 525ebd55be1e1910e857e97e04dd404e21de1effe2b08e6ea9511edfb18483c1 Read both public round states in one MongoDB query, apply complete_research_page, and encode the separate problem read with the round rows.
+// verus-boundary cc4e5625031aec4e58783eb5b6bc98d3c331aa9d3ee9c1226dbad3d6d7da9d75 Project public review rounds, available editions and unproved problems from MongoDB, bound both paper lists with complete_research_page and encode the UTC discovery window.
 async fn research_snapshot(app: &App) -> super::Result<serde_json::Value> {
     #[derive(serde::Deserialize)]
     struct Round {
@@ -232,10 +232,9 @@ async fn research_snapshot(app: &App) -> super::Result<serde_json::Value> {
         axum::http::StatusCode::SERVICE_UNAVAILABLE,
         "research_unavailable",
     );
-    let rounds = crate::papers::collection(app)
-        .await?
-        .clone_with_type::<Round>();
+    let rounds = crate::papers::collection(app).await?;
     let mut cursor = rounds
+        .clone_with_type::<Round>()
         .find(doc! {"status":{"$in":["adjudicating","pending"]}})
         .projection(doc! {"_id":1,"status":1})
         .sort(doc! {"status":1,"_id":-1})
@@ -248,6 +247,31 @@ async fn research_snapshot(app: &App) -> super::Result<serde_json::Value> {
             return Err(unavailable);
         }
         papers.push(json!({"id": row._id.to_hex(), "status":row.status}));
+    }
+    // A competing public plan or ongoing review blocks the entire edition,
+    // even if the most recent submission was returned for changes.
+    let mut visible = crate::papers::PUBLIC_STATES.to_vec();
+    visible.push("changes-requested");
+    let mut cursor = rounds
+        .aggregate([
+            doc! {"$match":{"decisionSlot":{"$type":"string"},"sourceSha256":{"$type":"string"},
+            "status":{"$in":visible}}},
+            doc! {"$group":{"_id":"$sourceSha256","latest":{"$max":"$_id"},
+            "busy":{"$max":{"$ne":["$status","changes-requested"]}}}},
+            doc! {"$match":{"busy":false}},
+            doc! {"$project":{"_id":"$latest"}},
+            doc! {"$sort":{"_id":-1}},
+            doc! {"$limit":4097},
+        ])
+        .max_time(Duration::from_secs(3))
+        .await?;
+    let mut revisions = Vec::new();
+    while let Some(row) = cursor.try_next().await? {
+        if !crate::runtime_policy::complete_research_page(revisions.len() + 1) {
+            return Err(unavailable);
+        }
+        let id = row.get_object_id("_id").map_err(|_| unavailable)?;
+        revisions.push(json!({"id":id.to_hex(),"status":"changes-requested"}));
     }
     let mut filter = crate::problems::published_evidence();
     filter.insert("publicEvidence.status", "unproved");
@@ -267,7 +291,10 @@ async fn research_snapshot(app: &App) -> super::Result<serde_json::Value> {
         .map_ok(|row| json!({"problemId":row.id,"status":"unproved"}))
         .try_collect()
         .await?;
-    Ok(json!({"type":"research", "presenceVersion":1, "papers":papers,"problems":problems}))
+    Ok(
+        json!({"type":"research", "presenceVersion":1, "papers":papers,"problems":problems,
+        "revisions":revisions,"discoveryDay":crate::identity::now() / 86_400}),
+    )
 }
 
 #[utoipa::path(get,path="/api/v1/research/presence",operation_id="readResearchPresence",
