@@ -301,6 +301,11 @@ impl SiteRedis {
         format!("{}:{kind:?}", self.channel)
     }
 
+    // verus-boundary 9ebca898c691d4f4552ad32e102aa9362395e363c4bea55fbac33f274f3abc9b Encode a private dispatch key in the site's Redis database and cluster hash slot.
+    pub(crate) fn dispatch_key(&self, kind: &str, id: &str) -> String {
+        format!("{}:dispatch:v1:{kind}:{id}", self.channel)
+    }
+
     // verus-boundary ce71bff8d54b13236f93f3274d3fd72ea9450221b4a974f85770e573b0840728 Samples the existing deployment-wide browser and submission activity key.
     pub(crate) async fn presence(&self, owner: Option<&str>) -> RedisResult<(u64, i64)> {
         self.recent_accounts("presence", owner).await

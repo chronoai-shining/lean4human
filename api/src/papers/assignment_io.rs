@@ -207,7 +207,7 @@ async fn collect_expired(
     Ok(())
 }
 
-// verus-boundary 9749cdb557a49b2bef081e59ef5ac1f53f6c12c1662a13a677ea0bf0d0353c8a Reads the current assignment, checks reviewer eligibility and lease evidence, samples MongoDB rounds and computes their verified remaining capacity.
+// verus-boundary 5020bd928c3a00b3c603f30842a016fed0dd369c03e1325bea99772f647548cd Read existing tickets and sample eligible MongoDB rows for the actor reservation.
 pub(crate) async fn inspect(app: &App, query: Inspect) -> Result<Inspection> {
     check_reviewer(app, &query.account).await?;
     let rounds = collection(app).await?;
@@ -217,11 +217,7 @@ pub(crate) async fn inspect(app: &App, query: Inspect) -> Result<Inspection> {
         return Ok(Inspection::Existing(task));
     }
     collect_expired(rounds, now, &lease_valid).await?;
-    let mut eligible = doc! {"status":{"$in":REVIEWABLE.to_vec()},"decisionWork":{"$ne":"select"},
-    "$or":[{"reviewProtocol":{"$exists":false}},{"reviewProtocol":FINDINGS_PROTOCOL}],
-    "owner":{"$ne":&query.account},"reviewAuthors":{"$ne":&query.account},
-    "tickets.account":{"$ne":&query.account},"votes.account":{"$ne":&query.account},
-    "$expr":{"$gt":[remaining_seats(),0]}};
+    let mut eligible = candidate_filter(&query.account);
     // One more distinct round than all outstanding requests prevents a random
     // sample made entirely of locally reserved candidates from hiding a free round.
     let limit = crate::paper_dispatch::PENDING_LIMIT + 1;
@@ -276,6 +272,53 @@ pub(crate) async fn inspect(app: &App, query: Inspect) -> Result<Inspection> {
         }
     }
     Ok(Inspection::Candidates(candidates))
+}
+
+// verus-boundary 4c5760172c3e49c693b8326b648c46325dd64dea424dc3db22aba58785ac5853 Encode the MongoDB match expression using the original remaining_seats policy.
+fn candidate_filter(account: &str) -> Document {
+    doc! {"status":{"$in":REVIEWABLE.to_vec()},"decisionWork":{"$ne":"select"},
+    "$or":[{"reviewProtocol":{"$exists":false}},{"reviewProtocol":FINDINGS_PROTOCOL}],
+    "owner":{"$ne":account},"reviewAuthors":{"$ne":account},
+    "tickets.account":{"$ne":account},"votes.account":{"$ne":account},
+    "$expr":{"$gt":[remaining_seats(),0]}}
+}
+
+// Reading a notification must never claim an invitation or settle a late ticket.
+// verus-boundary f6d11625816be5c3df1136b9ab8cc4413a0afffbc58ea8d8cfc82b9dbff3f915 Read the allowed public round IDs without settling or acquiring any MongoDB tickets.
+pub(crate) async fn review_hints(app: &App, account: &str) -> Result<Vec<(String, String)>> {
+    match check_reviewer(app, account).await {
+        Ok(()) => (),
+        Err(ApiError(StatusCode::FORBIDDEN, _)) => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    }
+    let rounds = collection(app).await?;
+    if rounds.find_one(doc!{"status":{"$in":REVIEWABLE.to_vec()},"tickets":{"$elemMatch":{"account":account,"expiresAt":{"$gt":DateTime::now()}}}})
+        .projection(doc!{"_id":1}).await?.is_some() {
+        return Ok(Vec::new());
+    }
+    let mut rows = rounds
+        .find(candidate_filter(account))
+        .projection(doc! {"status":1,"decisionSlot":1,"reviewAuthors":1,"owner":1,"supersedes":1})
+        .sort(doc! {"status":1,"_id":-1})
+        .limit(4096)
+        .await?;
+    let mut hints = Vec::new();
+    while let Some(row) = rows.try_next().await? {
+        if row.contains_key("decisionSlot")
+            && !row.contains_key("reviewAuthors")
+            && authors(rounds, &row)
+                .await?
+                .iter()
+                .any(|author| author == account)
+        {
+            continue;
+        }
+        hints.push((
+            row.get_object_id("_id").map_err(|_| DATA)?.to_hex(),
+            text_field(&row, "status")?.to_owned(),
+        ));
+    }
+    Ok(hints)
 }
 
 // verus-boundary 109bbd2339edada6841df890f358b01c11b9d570e523d002a206645b5c08f863 Attempts a lease- and revision-guarded MongoDB ticket write and calls reconcile with the result of the majority receipt lookup.
