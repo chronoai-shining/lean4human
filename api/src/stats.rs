@@ -359,6 +359,85 @@ mod namespace_tests {
 
     #[tokio::test]
     #[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
+    async fn hot_query_failure_retains_the_board_until_shared_retry() {
+        use crate::auth::tests::{defaults, mongo_fixture};
+        use crate::test_http::public_stats::{enable_redis, hot_read, Replica as Server};
+        use axum::http::{HeaderMap, Method};
+        use mongodb::bson::{doc, Document};
+        use serde_json::Value;
+
+        let (mut env, db) = mongo_fixture().await;
+        enable_redis(&mut env);
+        let app = crate::Application::new(defaults(), &env).await.unwrap();
+        let redis = app.public_stats.redis().unwrap();
+        let kind = FeedKind::Hot;
+        let catalog = db.collection::<Document>("proofProblems");
+        let id = "L4H-20261207-120000-ABCD-Retained";
+        let problem = doc! {"problemId":id,"stage":"ready","title":"Retained"};
+        catalog.insert_one(problem.clone()).await.unwrap();
+        let mut owner = Replica::default();
+        owner.sync(&app, &redis, kind).await.unwrap();
+        owner.sync(&app, &redis, kind).await.unwrap();
+
+        // Fail the actual aggregation, leaving the previously published revision intact.
+        catalog.drop().await.unwrap();
+        db.collection::<Document>("badSource")
+            .insert_one(doc! {"broken":123})
+            .await
+            .unwrap();
+        db.run_command(doc! {"create":"proofProblems", "viewOn":"badSource",
+        "pipeline":[{"$replaceWith":"$broken"}]})
+            .await
+            .unwrap();
+        redis.invalidate(kind).await.unwrap();
+        assert_eq!(
+            owner.sync(&app, &redis, kind).await.unwrap_err().1,
+            "database_unavailable"
+        );
+        assert!(matches!(
+            redis.claim(kind).await.unwrap(),
+            Claim::Busy(_, true)
+        ));
+
+        let server = Server::start(app).await;
+        let path = "/api/v1/problems/hot";
+        let guest = HeaderMap::new();
+        let before = server
+            .request(Method::GET, path, &guest, Value::Null, 200)
+            .await;
+        assert_eq!(before["problems"][0]["problemId"], id);
+        let mut socket = server.subscribe("/api/v1/problems/hot/live").await;
+        let initial = hot_read(&mut socket, |rows| rows.len() == 1).await;
+        assert_eq!(initial[0]["problemId"], id);
+
+        catalog.drop().await.unwrap();
+        catalog
+            .insert_many([
+                problem,
+                doc! {"problemId":"L4H-20261207-120001-ABCD-Recovered",
+                "stage":"ready","title":"Recovered"},
+            ])
+            .await
+            .unwrap();
+        // No explicit invalidation: only the running worker can recover this change.
+        let updated = tokio::time::timeout(
+            Duration::from_secs(30),
+            hot_read(&mut socket, |rows| rows.len() == 2),
+        )
+        .await
+        .unwrap();
+        let after = server
+            .request(Method::GET, path, &guest, Value::Null, 200)
+            .await;
+        assert_eq!(after["problems"].as_array().unwrap(), &updated);
+        socket.close(None).await.unwrap();
+        server.stop().await;
+        redis.clear_fixture(kind).await;
+        db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
     async fn busy_reader_installs_previous_publication_before_next_lease_releases() {
         use crate::auth::tests::{browser, defaults, mongo_fixture};
         use crate::test_http::{expect, public_stats::enable_redis};

@@ -3314,7 +3314,45 @@ async fn hot_snapshot_growth_matches_full_rebuild() {
         });
         catalog.insert_many(batch).await.unwrap();
     }
+    // Retained ballots for a withdrawn topic cannot occupy a seat on the board.
+    ballots
+        .insert_one(doc! {"problemId": key(rows), "voter":"retained", "voteCount":99_i64})
+        .await
+        .unwrap();
+    db.run_command(doc! {"profile":2, "filter":{"command.aggregate":"proofProblems"}})
+        .await
+        .unwrap();
     let mut previous = votes::build_shared(&app, None).await.unwrap();
+    db.run_command(doc! {"profile":0}).await.unwrap();
+    let initial: Vec<Value> = serde_json::from_slice(&previous).unwrap();
+    assert_eq!(initial.len(), 20);
+    assert_eq!(initial[0]["problem_id"], key(rows - 1));
+    assert_eq!(initial[0]["vote_count"], 0);
+    let recorded = db.collection::<Document>("system.profile")
+        .find_one(doc! {"command.aggregate":"proofProblems", "command.pipeline.$unionWith":{"$exists":true}})
+        .await.unwrap().unwrap();
+    let command = recorded.get_document("command").unwrap();
+    let plan = db
+        .run_command(doc! {"explain":{
+        "aggregate":"proofProblems", "pipeline":command.get_array("pipeline").unwrap(),
+        "collation":{"locale":"simple"}, "cursor":{}}, "verbosity":"executionStats"})
+        .await
+        .unwrap();
+    for stage in plan
+        .get_array("stages")
+        .unwrap()
+        .iter()
+        .filter_map(|s| s.as_document())
+    {
+        if let Ok(join) = stage.get_document("$lookup") {
+            // Full rebuilds may fetch display data for the winners, but no
+            // per-topic subquery should run once for every open problem.
+            assert!(
+                stage.get_i64("nReturned").unwrap() <= 20,
+                "{join:?} {stage:?}"
+            );
+        }
+    }
     let initial_bytes = previous.len();
     let mut full_times = Vec::with_capacity(samples);
     let mut point_times = Vec::with_capacity(samples);
