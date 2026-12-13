@@ -89,6 +89,13 @@ impl Default for MockRepository {
 
 #[derive(Default)]
 pub(crate) struct Mock {
+    pub(crate) legacy: Option<Value>,
+    pub(crate) submitted: bool,
+    pub(crate) concurrent_pull: bool,
+    pub(crate) no_admission: bool,
+    pub(crate) lose_archive_response: bool,
+    pub(crate) lose_restore_response: bool,
+    pub(crate) archive_calls: u32,
     pub(crate) generate_calls: u32,
     graphql_calls: u32,
     input_puts: Vec<Vec<u8>>,
@@ -205,6 +212,67 @@ pub(crate) async fn mock_github(
         mock.accept_allocated_name = false;
     }
     let MockRepository { name, id } = mock.target.repository.clone();
+    if mock.legacy.is_some() {
+        match (method.as_str(), path.as_str()) {
+            ("POST", "/app/installations/20/access_tokens") => {
+                let grant: Value = serde_json::from_slice(&body).unwrap();
+                if grant["repository_ids"] == json!([77]) {
+                    assert_app_jwt(&auth);
+                    let token = if grant["permissions"] == json!({"administration":"write"}) {
+                        "retire"
+                    } else {
+                        assert_eq!(
+                            grant["permissions"],
+                            json!({"actions":"read","checks":"read","contents":"read","pull_requests":"read"})
+                        );
+                        "inspect"
+                    };
+                    return (StatusCode::CREATED, Json(json!({"token":token}))).into_response();
+                }
+            }
+            ("GET", "/repositories/77") => {
+                assert_eq!(auth, "Bearer inspect");
+                return Json(mock.legacy.clone().unwrap()).into_response();
+            }
+            ("GET", "/repositories/77/pulls") => {
+                assert_eq!(auth, "Bearer inspect");
+                assert_eq!(request_query.as_deref(), Some("state=all&per_page=2"));
+                let mut pulls = vec![
+                    json!({"number":1,"state":"closed","merged_at":"2026-12-01T00:00:00Z","base":{"repo":{"id":77},"ref":"main"}}),
+                ];
+                if mock.no_admission {
+                    pulls.clear();
+                }
+                if mock.submitted
+                    || mock.concurrent_pull && mock.legacy.as_ref().unwrap()["archived"] == true
+                {
+                    pulls.push(json!({"number":2,"state":"closed"}));
+                }
+                return Json(pulls).into_response();
+            }
+            ("PATCH", "/repositories/77") => {
+                assert_eq!(auth, "Bearer retire");
+                let changes: Value = serde_json::from_slice(&body).unwrap();
+                let repo = mock.legacy.as_mut().unwrap();
+                assert_eq!(changes, json!({"archived":changes["archived"]}));
+                if let Some(archived) = changes["archived"].as_bool() {
+                    repo["archived"] = json!(archived);
+                }
+                if changes["archived"] == true {
+                    assert_eq!(changes, json!({"archived":true}));
+                    mock.archive_calls += 1;
+                    if std::mem::take(&mut mock.lose_archive_response) {
+                        return StatusCode::BAD_GATEWAY.into_response();
+                    }
+                }
+                if changes["archived"] == false && std::mem::take(&mut mock.lose_restore_response) {
+                    return StatusCode::BAD_GATEWAY.into_response();
+                }
+                return Json(mock.legacy.clone().unwrap()).into_response();
+            }
+            _ => {}
+        }
+    }
     if method == "PUT" && path == format!("/repos/lean4human/{name}/contents/problem.json") {
         assert_eq!(auth, "Bearer mock-target-contents-token");
         let request: Value = serde_json::from_slice(&body).unwrap();
