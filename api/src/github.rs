@@ -69,7 +69,7 @@ struct SealedGrant {
 }
 
 impl OAuth {
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Derives a dedicated ChaCha20-Poly1305 key using HMAC-SHA256 with domain separation.
+    // verus-boundary 9ee0977064f80e98b1215c4e1ebbb59683c30e6d556b19253abb82e50f94cc25 Derives a dedicated ChaCha20-Poly1305 key using HMAC-SHA256 with domain separation.
     fn grant_key(&self) -> Option<aead::LessSafeKey> {
         let key = hmac::Key::new(hmac::HMAC_SHA256, self.secret.as_bytes());
         let material = hmac::sign(&key, b"lean4human:github:delegated-read:v1");
@@ -78,7 +78,7 @@ impl OAuth {
         ))
     }
 
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Authenticates the deployment, OAuth client, linked principal and provider expiration as one JSON tuple.
+    // verus-boundary 508105811c5954ce012bf6a127cbc66906cc7dc2eac9ea6cb12d25968806f2a5 Authenticates the deployment, OAuth client, linked principal and provider expiration as one JSON tuple.
     fn grant_aad(
         &self,
         issuer: &str,
@@ -99,7 +99,7 @@ impl OAuth {
         )
     }
 
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Seals the bearer with ring using a fresh random nonce as the namespaced MongoDB grant ID.
+    // verus-boundary 8c38db46e9cfd471f1b75d5b395c56c47b53b86b37c1cd5beaa3b4b6f49489a6 Seals the bearer with ring using a fresh random nonce as the namespaced MongoDB grant ID.
     fn seal_grant(
         &self,
         issuer: &str,
@@ -125,7 +125,7 @@ impl OAuth {
         })
     }
 
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Opens the authenticated bearer for this exact binding and applies unexpired at the time of decryption.
+    // verus-boundary adbf87421bdd065ed4c8d3d026c6f4dde6780befb54db27cb450beb17114cc70 Opens the authenticated bearer for this exact binding and applies unexpired at the time of decryption.
     fn open_grant(
         &self,
         issuer: &str,
@@ -172,7 +172,7 @@ enum AuthorizationOperation {
 }
 
 impl Provider {
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Uses GitHub's app-authenticated token check after a revocation notification that may refer to an older grant.
+    // verus-boundary c376643c8eb2f91c3dcca1f75fda9d9b4e1d50f8ed46d0da02dca1d3295938ad Uses GitHub's app-authenticated token check after a revocation notification that may refer to an older grant.
     async fn valid_token(&self, oauth: &OAuth, token: &str) -> Option<bool> {
         let http = &self.http;
         let origin = Url::parse("https://api.github.com/").ok()?;
@@ -426,7 +426,7 @@ impl GitHub {
             .await?)
     }
 
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Reads the current link and its unexpired ciphertext with MongoDB, authenticating the link in open_grant.
+    // verus-boundary 0da6f87178d7d684f420c60f0b26dc19a9752622e8b42f683cc58209b6ed95ec Reads the current link and its unexpired ciphertext with MongoDB, authenticating the link in open_grant.
     pub(crate) async fn grant(&self, issuer: &str, subject: &str) -> Option<Grant> {
         let oauth = self.oauth.as_ref()?;
         let link = self
@@ -464,7 +464,7 @@ impl GitHub {
         Some(grant)
     }
 
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Verifies the sender via revocation and suspends the linked GitHub grant in MongoDB before acknowledging the callback.
+    // verus-boundary 37031f26de3c5ff9dcef9f7a84c356b2246093e9cb606c729c2a2bbdc38ccb25 Verifies the sender via revocation and suspends the linked GitHub grant in MongoDB before acknowledging the callback.
     pub(crate) async fn revoke(&self, app_signature: bool, body: &[u8]) -> Result<StatusCode> {
         #[derive(Deserialize)]
         struct Sender {
@@ -490,7 +490,7 @@ impl GitHub {
         Ok(StatusCode::NO_CONTENT)
     }
 
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Deletes only the rejected ciphertext by its unique MongoDB ID, preserving later authorizations.
+    // verus-boundary 2c2219c963a01239e45df358bb5f7ac16dd5253280cf8e202e34c80c2e02f6af Deletes only the rejected ciphertext by its unique MongoDB ID, preserving later authorizations.
     pub(crate) async fn invalidate(&self, grant: &Grant) {
         if self
             .db
@@ -510,7 +510,7 @@ impl GitHub {
         provider.mock_provider = Some((http, base.clone()));
     }
 
-    // verus-boundary cfd3410e665afbec02f36dfe01c3deec1ed06d72bc08bd9df428f38c52cded44 Upserts the exact principal/account pair and resolves a MongoDB duplicate-key race by updating the same pair.
+    // verus-boundary d7809dbcc2c1acdbd9d719ff0bbdc0a2ecefceb5ba4bdca65b84ad948a73ad9f Upserts the exact principal/account pair and resolves a MongoDB duplicate-key race by updating the same pair.
     async fn bind(
         &self,
         session: &VerifiedBrowserSession,
@@ -615,7 +615,7 @@ pub(crate) struct StartQuery {
         (status = 403, description = "Origin does not match PUBLIC_BASE_URL"),
         (status = 409, description = "Current subject does not match the expected subject"),
         (status = 503, description = "GitHub authorization or database unavailable")))]
-// verus-boundary a22e0a0ac7da6d6d7cddec56c336c684a52cdec8e1c51eb41ff005a2a6e0fcef Builds GitHub's PKCE URL and inserts its verifier, state hash, session and flow_language into MongoDB.
+// verus-boundary 46f97c3e8f28235a1733034e6ce551f67f3a6f85ff1a3ef99611f257188a065b Builds GitHub's PKCE URL and inserts its verifier, state hash, session and flow_language into MongoDB.
 pub(crate) async fn start(
     State(app): State<App>,
     headers: HeaderMap,
@@ -662,7 +662,7 @@ pub(crate) struct CallbackQuery {
 #[utoipa::path(get, path = "/api/auth/github/callback", security(("BrowserSession" = [])),
     params(("state" = String, Query), ("code" = Option<String>, Query), ("error" = Option<String>, Query)),
     responses((status = 302, description = "Redirect to the account page with the authorization outcome")))]
-// verus-boundary fb579aa316bc2b985bf80d910da5476a3a7277972484ecaef07c3aada993eb97 Atomically consumes the browser's unexpired state, exchanges the code and redirects using callback and binding_result.
+// verus-boundary d05e8848f857f0d998c52bc8bbdcaf02b575f81cb3269a09159de5b098e69de4 Atomically consumes the browser's unexpired state, exchanges the code and redirects using callback and binding_result.
 pub(crate) async fn callback(
     State(app): State<App>,
     headers: HeaderMap,
@@ -752,7 +752,7 @@ struct GitHubUser {
     login: String,
 }
 
-// verus-boundary 4ff24335e8ada82ff99b30ee603e1c61010ad32896fa657a349e4e7717e85db8 Exchanges the code over HTTPS, validates bearer bytes with oauth_token and checks the GitHub user with verified_identity.
+// verus-boundary 63ffe1b6084142543ac95d3ddc78c5ed1b7222ecdff98235bffd6b6d18778880 Exchanges the code over HTTPS, validates bearer bytes with oauth_token and checks the GitHub user with verified_identity.
 async fn fetch_identity(
     oauth: &OAuth,
     provider: &Provider,

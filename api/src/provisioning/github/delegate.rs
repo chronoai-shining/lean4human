@@ -23,18 +23,18 @@ struct Context {
     personal: OnceLock<Arc<Personal>>,
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Declares the Tokio task-local key for the current GitHub read context.
+// verus-boundary 34fa4b420c0d9fcbc1bc2ec9e60eff4d3bde892a71b34e0e33cace6654a76923 Declares the Tokio task-local key for the current GitHub read context.
 fn context() -> &'static tokio::task::LocalKey<Context> {
     tokio::task_local! { static CONTEXT: Context; }
     &CONTEXT
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Runs the Axum request in its own Tokio task-local context.
+// verus-boundary ba22f995045f6615aadfdfc642bbd6ae803be6c8ab11f01aeb532efe398e8296 Runs the Axum request in its own Tokio task-local context.
 pub(crate) async fn scope<T>(future: impl std::future::Future<Output = T>) -> T {
     context().scope(Context::default(), future).await
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Loads the verified principal's current grant and checks the deployment-scoped Redis pause.
+// verus-boundary e5548332051fad3fb1e86a65ab2b7683eb2a539f7a3dd20b7756f455eb8f0aae Loads the verified principal's current grant and checks the deployment-scoped Redis pause.
 pub(crate) async fn authorize(app: &App, issuer: &str, subject: &str, business: &'static str) {
     if context()
         .try_with(|ctx| ctx.business.set(business).is_ok())
@@ -61,7 +61,7 @@ pub(crate) async fn authorize(app: &App, issuer: &str, subject: &str, business: 
     let _ = context().try_with(|ctx| ctx.personal.set(personal));
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Encodes the Redis core quota key using a digest of the verified GitHub numeric ID.
+// verus-boundary 0dcb3eb30de5707453826a1bb929afbbcaf77c7c44840316f7792f1a88da8e2e Encodes the Redis core quota key using a digest of the verified GitHub numeric ID.
 fn key(cache: &SiteRedis, grant: &Grant) -> String {
     format!(
         "{}:user-core:{}",
@@ -70,7 +70,7 @@ fn key(cache: &SiteRedis, grant: &Grant) -> String {
     )
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Reads the admitted action name for GitHub operation telemetry.
+// verus-boundary 3378cf87b9c660215988127e3f07c8cf813e3f496c648f5fcf77665a87bafeaf Reads the admitted action name for GitHub operation telemetry.
 pub(super) fn business() -> &'static str {
     context()
         .try_with(|ctx| ctx.business.get().copied())
@@ -79,7 +79,7 @@ pub(super) fn business() -> &'static str {
         .unwrap_or("installation")
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Retrieves the active grant from the current request without propagating it to spawned tasks.
+// verus-boundary 224de1226d35d19a9e3e2074b5175886570b4a448c1c557282dcb101d0876244 Retrieves the active grant from the current request without propagating it to spawned tasks.
 fn current() -> Option<Arc<Personal>> {
     context()
         .try_with(|ctx| ctx.personal.get().cloned())
@@ -88,12 +88,12 @@ fn current() -> Option<Arc<Personal>> {
         .filter(|p| !p.blocked.load(Ordering::Acquire))
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Supplies the opaque binding revision to scoped cache keys.
+// verus-boundary d64eecf6bae50b20bd3890f7aef06c4b6789ccd1120047aca5f29a9cfce9f54d Supplies the opaque binding revision to scoped cache keys.
 pub(super) fn fingerprint() -> Option<String> {
     current().map(|p| p.grant.fingerprint.clone())
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Recognizes only the controlled GitHub repository GET routes the site uses for public Git and PR data.
+// verus-boundary 2b15ce958cad28355f842a1a19b9c2029b4d9236095bb06a01b072e64ea56300 Recognizes only the controlled GitHub repository GET routes the site uses for public Git and PR data.
 fn public_path(path: &str) -> bool {
     let parts: Vec<_> = path.trim_start_matches('/').split('/').collect();
     let suffix = match parts.as_slice() {
@@ -110,7 +110,7 @@ fn public_path(path: &str) -> bool {
     )
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Gets UNIX seconds from the host clock for verified grant and quota deadlines.
+// verus-boundary aeffede6d582cfc910ca83727c24f088cdddbb2d8f56cc588730177d655533ea Gets UNIX seconds from the host clock for verified grant and quota deadlines.
 fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -118,7 +118,7 @@ fn now() -> u64 {
         .as_secs()
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Replaces the authorization header on a clone of the admitted GET only. Uses delegate_read for admission.
+// verus-boundary 9b0d9743ec0a1d2c28f3eb2771f3e55cdfde6936a7a3f21054e1cfd11b63ad18 Replaces the authorization header on a clone of the admitted GET only. Uses delegate_read for admission.
 fn delegated_request(request: &Request, grant: &Grant, scoped: bool) -> Option<Request> {
     let url = request.url();
     if !policy::delegate_read(
@@ -138,7 +138,7 @@ fn delegated_request(request: &Request, grant: &Grant, scoped: bool) -> Option<R
     Some(request)
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Sends an approved personal GET, consumes rate-limit headers, and applies personal_pause and installation_fallback.
+// verus-boundary b52fe59af50deb3c083b076c349f19daf72742674ddc341c1c49ba2b96740d28 Sends an approved personal GET, consumes rate-limit headers, and applies personal_pause and installation_fallback.
 pub(super) async fn send(
     client: &Client,
     original: &mut Request,
