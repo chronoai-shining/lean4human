@@ -5,7 +5,7 @@ use axum::{
     extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade},
     response::Response,
 };
-use futures_util::TryStreamExt;
+use futures_util::{SinkExt, TryStreamExt};
 use mongodb::bson::{doc, oid::ObjectId};
 use serde::Serialize;
 use serde_json::json;
@@ -459,7 +459,7 @@ impl Observer {
     }
 }
 
-// verus-boundary b151d9804e3c2bbab373f0e40dffd93fc1894b05db60f2500433b1f31ca77cb0 Exchange bounded WebSocket frames and drive the verified socket_step heartbeat transitions.
+// verus-boundary a23634d83e0c48a24a3a073ed5e6d659bb7018f556150be0ff280e6016c7ff21 Exchange bounded WebSocket frames, flush peer close replies before relay teardown and drive verified socket_step heartbeats.
 async fn stream(
     mut socket: WebSocket,
     mut updates: watch::Receiver<Publication>,
@@ -494,6 +494,14 @@ async fn stream(
                 continue;
             }
             frame = socket.recv() => match frame {
+                Some(Ok(Message::Close(_))) => {
+                    // Tungstenite queued the reply on read. Flush it before dropping the socket.
+                    if matches!(time::timeout(heartbeat, socket.flush()).await, Ok(Ok(()))) {
+                        // An immediate upstream EOF can overtake the reply at the public relay.
+                        time::sleep(Duration::from_millis(250)).await;
+                    }
+                    return;
+                }
                 Some(Ok(Message::Text(text))) => {
                     let Some(presence) = observer.as_deref_mut() else { return };
                     if !presence.declare(&text).await { return; }
@@ -659,6 +667,73 @@ pub(crate) mod tests {
         let (mut next, _) = connect_async(format!("{base}/ledger")).await.unwrap();
         assert_eq!(frame(&mut next).await, rows(3));
         next.close(None).await.unwrap();
+        stop.send(()).unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn public_streams_acknowledge_only_peer_close_frames() {
+        use tokio_tungstenite::tungstenite::{
+            error::ProtocolError,
+            protocol::{frame::coding::CloseCode, CloseFrame},
+            Error, Message,
+        };
+
+        let feed = Feed::default();
+        let snapshot = json!({"type":"research", "papers":[], "problems":[]});
+        feed.publish_distinct(&snapshot);
+        let slots = Arc::new(Semaphore::new(4));
+        let permits = slots.clone();
+        let api =
+            Router::new().route(
+                "/live",
+                get(move |ws: WebSocketUpgrade| async move {
+                    feed.upgrade(ws, &permits, Duration::ZERO)
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/live", listener.local_addr().unwrap());
+        let (stop, stopped) = oneshot::channel();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, api)
+                .with_graceful_shutdown(async { stopped.await.unwrap() })
+                .await
+                .unwrap()
+        });
+        let subscribe = || async {
+            let (mut client, _) = connect_async(&url).await.unwrap();
+            assert_eq!(frame(&mut client).await, snapshot);
+            client
+        };
+        let (mut coded, mut empty, lost, mut invalid) =
+            tokio::join!(subscribe(), subscribe(), subscribe(), subscribe());
+        let done = CloseFrame {
+            code: CloseCode::Normal,
+            reason: "done".into(),
+        };
+        time::timeout(Duration::from_secs(3), async {
+            drop(lost);
+            invalid.send(Message::Binary(vec![1].into())).await.unwrap();
+            let closing = time::Instant::now();
+            coded.close(Some(done.clone())).await.unwrap();
+            empty.close(None).await.unwrap();
+            assert_eq!(
+                coded.next().await.unwrap().unwrap(),
+                Message::Close(Some(done))
+            );
+            assert_eq!(empty.next().await.unwrap().unwrap(), Message::Close(None));
+            assert!(matches!(
+                invalid.next().await,
+                Some(Err(Error::Protocol(
+                    ProtocolError::ResetWithoutClosingHandshake
+                )))
+            ));
+            drop(slots.acquire_many(4).await.unwrap());
+            assert!(closing.elapsed() >= Duration::from_millis(250));
+        })
+        .await
+        .expect("close handshake or slot release timed out");
+        subscribe().await.close(None).await.unwrap();
         stop.send(()).unwrap();
         server.await.unwrap();
     }
