@@ -437,6 +437,149 @@ async fn private_tree_native_point_grant_and_revocation() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn tree_rechecks_changed_premises_and_ancestors_but_keeps_a_citing_sibling() {
+    let (app, _server) = fixture().await;
+    let sample: Value =
+        serde_json::from_str(include_str!("../../spec/paper-tree-cases.json")).unwrap();
+    let existing = sample["observation"]["problems"][0]["id"].as_str().unwrap();
+    app.public_problems
+        .evidence_collection(&app.store)
+        .await
+        .unwrap()
+        .insert_one(
+            doc! {"problemId":existing,"stage":"ready","title":"Reusable result",
+            "publicEvidence":{"status":"unproved","version":1_i64}},
+        )
+        .await
+        .unwrap();
+    let mut local = sample["point"].clone();
+    local["disposition"] = json!("local");
+    local["problemId"] = json!(existing);
+    local["evidence"] =
+        json!({"searchEvidence":"Compared the stated identity to the existing declaration."});
+    let uuid = || uuid::Uuid::new_v4().to_string();
+    let base = "/api/v1/account/paper-trees";
+    let owner = || agent("local-revision-owner");
+    let mut draft = json!({"requestId":uuid(),"expectedRevision":0,"contentLicense":"CC-BY-4.0",
+        "nodes":[{"key":"root","title":"Atlas","children":["three","eight","eleven"]},
+            {"key":"three","title":"Premise"},{"key":"eight","title":"Citation"},
+            {"key":"eleven","title":"Consequence"}]});
+    let created = expect(&app, M::POST, base, &owner(), draft.clone(), 200).await;
+    let id = created["treeId"].as_str().unwrap();
+    let append = format!("{base}/{id}/points");
+    let reviews = format!("{base}/{id}/reviews");
+    let save = async |revision: i64, node: &str, point: Value| {
+        let body = json!({"requestId":uuid(),"expectedRevision":revision,"node":node,
+            "contentLicense":"CC-BY-4.0","points":[point]});
+        let receipt = expect(&app, M::POST, &append, &owner(), body, 200).await;
+        assert_eq!(receipt["results"][0]["status"], "saved");
+    };
+    let mut premise = local.clone();
+    premise["key"] = json!("origin");
+    premise["assumptions"] = json!("n is natural");
+    save(1, "three", premise.clone()).await;
+    for (revision, node, edge) in [(2, "eight", "cite"), (3, "eleven", "derive")] {
+        let mut item = local.clone();
+        item["key"] = json!(node);
+        item["locator"] = json!(format!("Chapter {node}, Q1"));
+        item[edge] = json!(["origin"]);
+        save(revision, node, item).await;
+    }
+    draft["treeId"] = json!(id);
+    draft["freeze"] = json!(true);
+    let freeze = async |expected: i64| {
+        let mut next = draft.clone();
+        next["requestId"] = json!(uuid());
+        next["expectedRevision"] = json!(expected);
+        expect(&app, M::POST, base, &owner(), next, 200).await
+    };
+    let get = async |revision: i64, node: &str, code: u16| {
+        expect(
+            &app,
+            M::GET,
+            &format!("{reviews}?revision={revision}&node={node}"),
+            &owner(),
+            Value::Null,
+            code,
+        )
+        .await
+    };
+    let submit = async |revision: i64, node: &str, code: u16| {
+        let body = json!({"revision":revision,"node":node,"public":node=="root"});
+        expect(&app, M::POST, &reviews, &owner(), body, code).await
+    };
+    let verify = async |revision: i64, node: &str| {
+        let round = submit(revision, node, 200).await;
+        assert_eq!(round["status"], "pending");
+        for reader in ["alice", "bob", "charlie"] {
+            let task = expect(
+                &app,
+                M::POST,
+                &format!("{CLAIM}?trees=true"),
+                &agent(reader),
+                Value::Null,
+                200,
+            )
+            .await;
+            assert_eq!(task["paper"]["id"], round["id"]);
+            let mut vote = ballot(&task);
+            vote["reviewDigest"] = task["paper"]["treeScope"]["reviewDigest"].clone();
+            expect(&app, M::POST, CAST, &agent(reader), vote.clone(), 200).await;
+            expect(&app, M::POST, CAST, &agent(reader), vote, 200).await;
+        }
+        assert_eq!(get(revision, node, 200).await["status"], "verified");
+        round["id"].clone()
+    };
+    let read = async |revision: i64, node: &str| {
+        let work = auth::sha256(&format!("paper-tree/{id}"));
+        let path =
+            format!("/api/v1/paper-works/{work}/trees/{id}/{revision}?locale=en&node={node}");
+        expect(&app, M::GET, &path, &HeaderMap::new(), Value::Null, 200).await
+    };
+    freeze(4).await;
+    let mut first = json!({});
+    for node in ["three", "eight", "eleven", "root"] {
+        first[node] = verify(5, node).await;
+    }
+    let before = read(5, "three").await;
+    assert_eq!(before["points"][0]["assumptions"], "n is natural");
+    premise["assumptions"] = json!("n is a positive natural");
+    save(5, "three", premise).await;
+    freeze(6).await;
+    for node in ["three", "eleven", "root"] {
+        get(7, node, 404).await;
+    }
+    assert_eq!(submit(7, "root", 409).await["error"], "paper_child_pending");
+    assert_eq!(get(7, "eight", 200).await["id"], first["eight"]);
+    assert_eq!(submit(7, "eight", 200).await["id"], first["eight"]);
+    assert_ne!(verify(7, "three").await, first["three"]);
+    assert_eq!(submit(7, "root", 409).await["error"], "paper_child_pending");
+    assert_ne!(verify(7, "eleven").await, first["eleven"]);
+    assert_ne!(verify(7, "root").await, first["root"]);
+    assert_eq!(read(5, "three").await, before);
+    assert_eq!(
+        read(7, "three").await["points"][0]["assumptions"],
+        "n is a positive natural"
+    );
+    assert_eq!(
+        read(7, "eight").await["points"][0]["cite"],
+        json!(["origin"])
+    );
+    let after = read(7, "eleven").await;
+    assert_eq!(after["points"][0]["derive"], json!(["origin"]));
+    assert_eq!(after["metrics"]["points"], json!({"total":3,"verified":3}));
+    let rounds = crate::papers::collection(&app).await.unwrap();
+    assert_eq!(
+        rounds
+            .count_documents(doc! {"treeScope.treeId":id})
+            .await
+            .unwrap(),
+        7
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn tree_pause_keeps_the_original_work_problem_and_request_receipt_for_recovery() {
     let env = mongo_settings();
     let (app, _server) = fixture_on(env.clone()).await;
