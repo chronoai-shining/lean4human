@@ -290,6 +290,33 @@ export function AccountHonors({ locale, subject, bindingRevision, githubIdentity
   </section>
 }
 
+export function PaperParticipation({ locale, subject, hidden }: { locale: Locale; subject: string; hidden: boolean }) {
+  const copy = messages(locale, 'account')
+  const board = messages(locale, 'leaderboard')
+  const { result, retry } = useAccountHonors(subject)
+  const number = new Intl.NumberFormat(locale)
+  const papers = result?.status === 'ok' ? result.honors.papers : null
+  return <section id="my-paper-participation" hidden={hidden} aria-labelledby="my-paper-heading" aria-busy={!result}>
+    <header>
+      <h2 id="my-paper-heading">{board.myPapers}</h2>
+      <span className="honors-visibility" data-visibility="private_only">
+        <Lock size={13} aria-hidden="true" />{copy['visibility-private_only']}
+      </span>
+      <a href={pageHref(locale, 'account/agent-activity')}>{board.paperDetails}<ArrowRight size={14} aria-hidden="true" /></a>
+    </header>
+    {!result ? <p role="status" className="honors-card-note">{copy.honorsLoading}</p>
+      : result.status !== 'ok' ? <HonorsProblem result={result} copy={copy} locale={locale} retry={retry} />
+      : papers && <dl className="honors-strip-counts">
+        <div><dt>{copy.paperCredits}</dt><dd>{number.format(papers.credits)}</dd></div>
+        <div><dt>{copy.paperSubmitted}</dt><dd>{number.format(papers.submittedRounds)}</dd></div>
+        <div><dt>{copy.paperAccepted}</dt><dd>{number.format(papers.acceptedRounds)}</dd></div>
+        <div><dt>{copy.paperCorrections}</dt><dd>{number.format(papers.creditedCorrections)}</dd></div>
+        <div><dt>{copy.paperReviews}</dt><dd>{number.format(papers.independentReviews)}</dd></div>
+        <div><dt>{copy.paperObjections}</dt><dd>{number.format(papers.confirmedObjections)}</dd></div>
+      </dl>}
+  </section>
+}
+
 // A compact paper standing summary for the activity page. Mount it with key={subject}.
 export function PaperStandingStrip({ locale, subject }: { locale: Locale; subject: string }) {
   const copy = messages(locale, 'account')
