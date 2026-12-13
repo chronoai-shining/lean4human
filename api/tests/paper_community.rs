@@ -625,6 +625,57 @@ async fn private_tree_two_thousand_points_in_order_and_recoverable_batches() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn browser_consent_only_exposes_the_approved_root_even_for_an_empty_chapter() {
+    let (app, _s) = fixture().await;
+    let base = "/api/v1/account/paper-trees";
+    let user = browser(&app, "editor", None);
+    let anon = HeaderMap::new();
+    let draft = json!({"requestId":uuid::Uuid::new_v4().to_string(),"expectedRevision":0,"freeze":true,
+        "contentLicense":"CC-BY-4.0","nodes":[{"key":"root","title":"Preface"}],
+        "edit":{"node":"root","text":"This preface contains acknowledgements only."}});
+    let saved = expect(&app, M::POST, base, &user, draft, 200).await;
+    let tree = saved["treeId"].as_str().unwrap();
+    let work = auth::sha256(&format!("paper-tree/{tree}"));
+    let directory = format!("/api/v1/paper-works/{work}");
+    let detail = format!("{directory}/trees/{tree}/1");
+    let submit = format!("{base}/{tree}/reviews");
+    let body = json!({"revision":1,"node":"root","public":true});
+    let receipt = expect(&app, M::POST, &submit, &user, body.clone(), 200).await;
+    for reviewer in ["first", "second", "third"] {
+        expect(&app, M::GET, &directory, &anon, Value::Null, 404).await;
+        expect(&app, M::GET, &detail, &anon, Value::Null, 404).await;
+        let task = expect(
+            &app,
+            M::POST,
+            &format!("{CLAIM}?trees=true"),
+            &agent(reviewer),
+            Value::Null,
+            200,
+        )
+        .await;
+        let mut report = ballot(&task);
+        report["reviewDigest"] = receipt["treeScope"]["reviewDigest"].clone();
+        report["coverage"] = json!("Reviewed the entire preface. No independent claims.");
+        expect(&app, M::POST, CAST, &agent(reviewer), report, 200).await;
+    }
+    let page = expect(&app, M::GET, &detail, &anon, Value::Null, 200).await;
+    assert_eq!(page["rootStatus"], "verified");
+    assert_eq!(page["metrics"]["points"], json!({"total":0,"verified":0}));
+    assert_eq!(
+        page["metrics"]["coverage"],
+        json!({"total":null,"checked":0,"missing":[]})
+    );
+    assert_eq!(page["points"], json!([]));
+    let revoke = format!("{submit}/{}/unpublish", receipt["id"].as_str().unwrap());
+    expect(&app, M::POST, &revoke, &user, Value::Null, 200).await;
+    expect(&app, M::POST, &submit, &user, body, 200).await;
+    expect(&app, M::GET, &detail, &anon, Value::Null, 404).await;
+    expect(&app, M::GET, &directory, &anon, Value::Null, 404).await;
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn private_tree_native_point_grant_and_revocation() {
     let (app, _s) = fixture().await;
     let base = "/api/v1/account/paper-trees";
@@ -659,7 +710,7 @@ async fn private_tree_native_point_grant_and_revocation() {
     let detail = format!("/api/v1/paper-works/{work}/trees/{id}/3?locale=zh");
     expect(&app, M::GET, &detail, &anon, Value::Null, 404).await;
     let payload = json!({"node":"root","revision":3,"public":true});
-    let receipt = expect(&app, M::POST, &url, &user, payload.clone(), 200).await;
+    let receipt = expect(&app, M::POST, &url, &agent("author"), payload.clone(), 200).await;
     let published = expect(&app, M::GET, &detail, &anon, Value::Null, 200).await;
     assert_eq!(published["points"][0]["key"], "one");
     assert_eq!(published["metrics"]["points"]["total"], 1);
@@ -698,7 +749,7 @@ async fn private_tree_native_point_grant_and_revocation() {
         &app,
         M::POST,
         &format!("{base}/{copy_id}/reviews"),
-        &linked,
+        &agent("citing-author"),
         json!({"node":"root","revision":4,"public":true}),
         200,
     )
@@ -1101,7 +1152,7 @@ async fn public_edition_keeps_separate_totals_after_a_local_target_is_withdrawn(
         &app,
         M::POST,
         &reviews,
-        &owner,
+        &agent("statistics-owner"),
         json!({"revision":rev+1,"node":"root","public":true}),
         200,
     )
