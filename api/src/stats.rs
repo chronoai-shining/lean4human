@@ -416,7 +416,7 @@ mod namespace_tests {
         let catalog = db.collection::<Document>("proofProblems");
         let id = "L4H-20261207-120000-ABCD-Retained";
         let problem = doc! {"problemId":id,"stage":"ready","title":"Retained",
-            "publicEvidence": {"version": 1_i64, "status": "unproved"}};
+        "publicEvidence": {"version": 1_i64, "status": "unproved"}};
         catalog.insert_one(problem.clone()).await.unwrap();
         let mut owner = Replica::default();
         owner.sync(&app, &redis, kind).await.unwrap();
