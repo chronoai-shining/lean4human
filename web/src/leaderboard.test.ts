@@ -5,6 +5,58 @@ import { edgeSummaryText, shownEdges } from './knowledgeEdges.ts'
 import enEdges from './messages/en/knowledgeEdges.json' with { type: 'json' }
 import zhEdges from './messages/zh/knowledgeEdges.json' with { type: 'json' }
 import { paperList, readPaperBoard, readPaperProfile } from './papers.ts'
+import { affiliationChange, readAffiliation, readOrganization, readOrganizationBoard, saveOrganizationSettings } from './researchOrganizations.ts'
+
+test('research affiliation is scoped to the current account and sharing cannot carry over to another organization', async t => {
+  const current = { version: 4, organizationId: 'A', organizationName: 'Lab', share: true, hasShared: true,
+    githubLinked: true, organizationsUnavailable: true, organizations: [] }
+  const responses = [Response.json(current), new Response(null, { status: 204 }), new Response(null, { status: 409 })]
+  const request = t.mock.method(globalThis, 'fetch', async () => responses.shift()!)
+  const signal = new AbortController().signal
+  assert.deepEqual(await readAffiliation('甲', signal), current)
+  const switched = affiliationChange(current, 'B')
+  assert.deepEqual(switched, { version: 4, organizationId: 'B', share: false, revokeHistory: false })
+  assert.equal(affiliationChange(current, null).share, false)
+  await saveOrganizationSettings('甲', switched, signal)
+  await assert.rejects(saveOrganizationSettings('甲', { id: 'B', version: 1, published: true, listed: false }, signal), /conflict/)
+  assert.deepEqual(request.mock.calls.map(c => c.arguments[0]), [
+    '/api/v1/account/research-affiliation', '/api/v1/account/research-affiliation', '/api/v1/account/research-organizations/B',
+  ])
+  for (const { arguments: [, init] } of request.mock.calls) {
+    assert.equal(init?.signal, signal)
+    assert.equal(init?.credentials, 'same-origin')
+    assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), encodeURIComponent('甲'))
+  }
+  assert.deepEqual(JSON.parse(request.mock.calls[1].arguments[1]?.body as string), switched)
+  assert.deepEqual(JSON.parse(request.mock.calls[2].arguments[1]?.body as string), { version: 1, published: true, listed: false })
+})
+
+test('organization rankings and pages stay anonymous and reject stale or private evidence', async t => {
+  const id = 'a'.repeat(24)
+  const row = { id, name: 'Math lab', rank: 1, count: 2, contributors: 1 }
+  const updatedAt = '2026-12-10T00:00:00Z'
+  const ranking = { updatedAt, formalizations: [], openResolutions: [row, { ...row, id: 'b'.repeat(24) }] }
+  const entry = { problemId: 'L4H-20261207-133000-2ABC-First-Solution', title: 'Proof', login: 'lee', githubId: '300',
+    category: 'openResolutions', verdict: 'proved', verifiedAt: updatedAt }
+  const page = { id, name: row.name, total: 2, contributors: 1, formalizations: 0, openResolutions: 2, nextOffset: null, entries: [entry] }
+  const bad = [{ ...page, id: 'f'.repeat(24) }, { ...page, nextOffset: 1 }, { ...page, entries: [{ ...entry, subject: 'private' }] }]
+  const responses = [Response.json(ranking), Response.json(page), ...bad.map(value => Response.json(value)), new Response(null, { status: 404 }),
+    new Response(null, { status: 503 })]
+  const request = t.mock.method(globalThis, 'fetch', async () => responses.shift()!)
+  const signal = new AbortController().signal
+  assert.deepEqual(await readOrganizationBoard(signal), ranking)
+  assert.equal(await readOrganization('../bad', 0, signal), null)
+  assert.deepEqual(await readOrganization(id, 1, signal), page)
+  assert.equal(request.mock.calls[1].arguments[0], '/api/v1/research-organizations/' + id + '?offset=1')
+  for (const value of bad) await assert.rejects(readOrganization(id, 1, signal), undefined, JSON.stringify(value))
+  assert.equal(await readOrganization(id, 0, signal), null)
+  await assert.rejects(readOrganizationBoard(signal))
+  for (const { arguments: [, init] } of request.mock.calls) {
+    assert.equal(init?.credentials, 'omit')
+    assert.equal(init?.cache, 'no-store')
+    assert.equal(init?.signal, signal)
+  }
+})
 
 const alias = 'a'.repeat(43)
 const accepted = { roundId: 'a'.repeat(24), title: 'A chart without new claims' }

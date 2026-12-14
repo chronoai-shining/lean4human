@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildGoalPrompt } from './agentPrompt.ts'
 import { readdirSync, readFileSync } from 'node:fs'
-import { contributorHref, formatEventTime, languageLocation, isPortalPath, pageHref, paperContributorHref, parseContributorId, portalPages, resolveRoute, transparencyHref, validGitHubId } from './locale.ts'
+import { contributorHref, formatEventTime, languageLocation, isPortalPath, organizationHref, pageHref, paperContributorHref, parseContributorId, portalPages, resolveRoute, transparencyHref, validGitHubId } from './locale.ts'
 import { addTagFilter, allProblems, browseProblems, removeTagFilter, selectedTag, catalogCollections, catalogHref, contributionEvidence, contributionHeading, contributionHref, contributionPrompt, inscriptionDate, maxTagKeyBytes, originByline, problemFormula, problemHref, problemRoute, readProblem, readTags, shortSha, tagName, tagOptions, validInscription, validLiterature } from './problems.ts'
 import enProblems from './messages/en/problems.json' with { type: 'json' }
 import zhProblems from './messages/zh/problems.json' with { type: 'json' }
@@ -24,7 +24,7 @@ function catalog(locale: string, file: string): Record<string, string> {
 
 test('knowledge graph catalogs have matching keys and placeholders in both languages', () => {
   const slots = (value: string) => (value.match(/\{[\w-]+\}/g) ?? []).sort()
-  for (const file of ['home.json', 'story.json', 'problems.json', 'papers.json', 'leaderboard.json', 'shell.json']) {
+  for (const file of ['home.json', 'story.json', 'problems.json', 'papers.json', 'leaderboard.json', 'organizations.json', 'shell.json']) {
     const en = catalog('en', file)
     const zh = catalog('zh', file)
     assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort(), file)
@@ -33,6 +33,18 @@ test('knowledge graph catalogs have matching keys and placeholders in both langu
       assert.deepEqual(slots(zh[key]), slots(en[key]), file + ':' + key)
     }
   }
+})
+
+test('the organization board and individual profiles retain their own destinations across languages', () => {
+  const id = '123456789abcdef012345678'
+  const board = new URL(pageHref('zh', 'research-organizations'), 'https://app.test/')
+  assert.equal(resolveRoute(board, null).page, 'research-organizations')
+  const profile = new URL(organizationHref('en', id), board)
+  assert.equal(resolveRoute(profile, 'zh').organizationId, id)
+  assert.equal(languageLocation(profile, 'zh'), board.pathname + '/' + id)
+  assert.equal(isPortalPath(profile.pathname), true)
+  assert.equal(isPortalPath(profile.pathname + '/extra'), false)
+  assert.equal(isPortalPath(board.pathname + '/bad%2Fid'), false)
 })
 
 test('public messages avoid stock contrasts and promotional clichés', () => {

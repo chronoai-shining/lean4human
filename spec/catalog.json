@@ -3,6 +3,17 @@
   "repository": "the-omega-institute/lean4human",
   "requirements": [
     {
+      "id": "lean4human/research-organizations",
+      "title": "Attribute accepted solutions to research organizations",
+      "behavior": "A person may choose one current NyxID organization and consent to publication. Existing NyxID membership and administrator roles govern the settings.",
+      "acceptance": [
+        "Only one verified affiliation interval may cover the full receipt second. Changing organizations leaves historical credit in place.",
+        "An independent receipt consumer repairs missing notifications and changed evidence without delaying acceptance or personal honors.",
+        "Public bilingual profiles and the independently aggregated category boards enforce current disclosure choices even on previously computed totals."
+      ],
+      "evidence": ["https://github.com/the-omega-institute/lean4human/issues/1382", "docs/PRD-research-organizations.zh.md"]
+    },
+    {
       "id": "lean4human/agent-disclosures",
       "title": "Collect agent roles with the original contribution",
       "behavior": "Each submitting agent attaches its roster to the original Lean4Human API request. GitHub contributors use the existing chrono-harness work events and describe their roles in the original body. Stop participation and submission when any participant cannot confirm its actual model.",

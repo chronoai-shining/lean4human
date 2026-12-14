@@ -131,11 +131,15 @@ async fn me(State(a): State<App>, h: HeaderMap) -> Result<Json<Identity>> {
     }))
 }
 #[derive(OpenApi)]
-#[openapi(paths(health, app_config, me, presence::read, presence::renew, live::research_presence, live::binding::access, github::status, github::unlink, github::start, github::callback, contributions::list, contributors::read, honors::read, leaderboard::read, catalog_backup::download, permissions::read, permissions::update, permissions::options, permissions::read_service_account_grant, permissions::update_service_account_grant),
+#[openapi(paths(health, app_config, me, presence::read, presence::renew, live::research_presence, live::binding::access, github::status, github::unlink, github::start, github::callback, contributions::list, contributors::read, honors::read, leaderboard::read,
+    research_org::account::get_affiliation, research_org::account::put_affiliation, research_org::account::put_profile,
+    research_org::board, research_org::profile, catalog_backup::download, permissions::read, permissions::update, permissions::options, permissions::read_service_account_grant, permissions::update_service_account_grant),
     components(schemas(stats_redis::ResearchPresence, stats_redis::FamilyCount, live::binding::ResearchAccess)),
     components(schemas(Health, AppConfig, Identity, presence::Sample, github::Status, github::Authorization, github::Identity,
         contributions::ContributionPage, contributions::Contribution, leaderboard::Leaderboard, leaderboard::Rankings, leaderboard::LeaderboardEntry, leaderboard::CategoryEntry,
         leaderboard::RepresentativeSolution, leaderboard::RecentHighlight, leaderboard::LeaderboardTotals,
+        research_org::OrganizationRank, research_org::OrganizationBoard, research_org::OrganizationWork, research_org::OrganizationProfile,
+        research_org::account::ResearchOrganizationChoice, research_org::account::AffiliationResponse, research_org::account::AffiliationUpdate, research_org::account::ProfileUpdate,
         contributors::PublicContributorProfile, contributors::ContributorWork, proofs::ProofHonorsTotals,
         catalog_policy::HonorCategory, catalog_policy::HonorClassification, catalog_policy::MilestoneKind, catalog_policy::MilestoneVisibility,
         catalog_policy::MilestoneTargetKind, honors::AccountHonors, honors::ProofHonors, honors::LatestEvidence,

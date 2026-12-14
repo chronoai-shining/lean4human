@@ -6,7 +6,7 @@ mod agent_disclosure_tests;
 #[path = "community_honors.rs"]
 mod community_honors_tests;
 #[path = "github.rs"]
-mod github_tests;
+pub(crate) mod github_tests;
 use aws_lc_rs::{
     encoding::{AsDer, Pkcs8V1Der},
     rsa::{KeyPair, KeySize},
@@ -1284,8 +1284,8 @@ async fn research_stream_registers_only_declared_sessions_across_replicas() {
     db.drop().await.unwrap();
 }
 
-struct MockServer {
-    url: Url,
+pub(crate) struct MockServer {
+    pub(crate) url: Url,
     task: tokio::task::JoinHandle<()>,
 }
 impl MockServer {
@@ -1298,7 +1298,7 @@ impl MockServer {
             .0
     }
 
-    async fn start(routes: Router) -> Self {
+    pub(crate) async fn start(routes: Router) -> Self {
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = Url::parse(&format!("http://{}/", socket.local_addr().unwrap())).unwrap();
         let task = tokio::spawn(async move { axum::serve(socket, routes).await.unwrap() });

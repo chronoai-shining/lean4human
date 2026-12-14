@@ -22,10 +22,10 @@ export function formatEventTime(locale: Locale, value?: string | null) {
 
 export const portalPages = ['home', 'problems', 'papers', 'leaderboard', 'story', 'account', 'account/agent-activity', 'admin', 'permission-guide'] as const
 export type Page = typeof portalPages[number]
-export type RoutePage = Page | 'contributor' | 'paper-contributor' | 'admin/papers'
+export type RoutePage = Page | 'contributor' | 'paper-contributor' | 'admin/papers' | 'research-organizations' | 'research-organization'
 export const agentQuickstartId = 'agent-quickstart'
 
-export function pageHref(locale: Locale, page: Page | 'admin/papers'): string {
+export function pageHref(locale: Locale, page: Page | 'admin/papers' | 'research-organizations'): string {
   return '/' + locale + '/' + (page === 'home' ? '' : page)
 }
 
@@ -35,6 +35,11 @@ export function transparencyHref(hostname: string): string {
 }
 
 const contributorPath = /^(paper-)?contributors\/([^/]+)$/
+const organizationPath = /^research-organizations\/([a-f0-9]{24})$/
+
+export function organizationHref(locale: Locale, id: string) {
+  return pageHref(locale, 'research-organizations') + '/' + encodeURIComponent(id)
+}
 
 export function validGitHubId(value: string): boolean {
   return /^[1-9][0-9]{0,19}$/.exec(value)?.[0] === value && BigInt(value) <= 18446744073709551615n
@@ -57,7 +62,8 @@ export function parseContributorId(path: string): string | undefined {
 function pageAt(path: string): RoutePage | undefined {
   if (!path) return 'home'
   if (path === 'honors') return 'leaderboard'
-  if (path === 'admin/papers') return path
+  if (path === 'admin/papers' || path === 'research-organizations') return path
+  if (organizationPath.test(path)) return 'research-organization'
   if (path.startsWith('problems/')) return 'problems'
   if (path.startsWith('papers/')) return 'papers'
   const profile = contributorPath.exec(path)
@@ -105,6 +111,7 @@ export function resolveRoute(url: URL, saved: string | null, languages = registr
     return { locale, page, suffix, paper }
   }
   const suffix = '/' + (page ? path : 'problems') + search + (page ? hash : '')
+  if (page === 'research-organization') return { locale, page, suffix, organizationId: organizationPath.exec(path)?.[1] }
   if (page === 'contributor' || page === 'paper-contributor') return { locale, page, suffix, contributorId: parseContributorId(path) }
   return { locale, page: page ?? 'problems', suffix }
 }

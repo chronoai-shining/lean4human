@@ -1383,6 +1383,23 @@ impl Actor {
         Ok(data)
     }
 
+    /// Resolve the current person's direct membership, including rejoin time.
+    // verus-boundary 01cd5a80d947094091c45c77b71b61d614a3e7d4225497052da3b53b8dc02d62 Read membership authorization evidence with the verified browser token for this exact principal.
+    pub(crate) async fn own_membership(&self, a: &App, org: &str) -> Result<Value> {
+        let subject = &self.user.subject;
+        if !org_id(org) || !org_id(subject) || org == subject {
+            return Err(DENIED);
+        }
+        let token = self.verified_token(a).await?;
+        read_org(
+            a,
+            &format!("/api/v1/orgs/{org}/members/{subject}/authorization"),
+            &token,
+            true,
+        )
+        .await
+    }
+
     // verus-boundary 5228ce878a952567ef5c3f9a41cf430823d756f84800de15680a037ff31d1d59 Checks delegated accounts with delegated_profile, loads browser grants when needed, and verifies other token subjects through provider userinfo.
     async fn verified_token(&self, a: &App) -> Result<String> {
         if let Some(ProxyCredential::Delegated(token)) = &self.token {

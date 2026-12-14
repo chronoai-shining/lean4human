@@ -9,6 +9,7 @@ import '@fontsource-variable/inter-tight/wght.css'
 import { ProblemsPage } from './ProblemsPage'
 import { catalogHref, problemRoute } from './problems'
 import { LeaderboardPage } from './LeaderboardPage'
+import { ResearchOrganizations } from './ResearchOrganizationPages'
 import { PaperContributorPage } from './PaperContributors'
 import { ContributorPage } from './ContributorPage'
 import { HomePage } from './HomePage'
@@ -46,7 +47,7 @@ function readRoute() {
 
 function Application() {
   const [route, setRoute] = useState(readRoute)
-  const { page, locale, contributorId } = route
+  const { page, locale, contributorId, organizationId } = route
   const [base, setBase] = useState<AppConfig | null>(null)
   const t = messages(locale, 'shell')
   const showService = Boolean(base && (base.agentService || location.protocol === 'https:'))
@@ -55,10 +56,12 @@ function Application() {
   const title = shell.title ?? (page === 'story' ? messages(locale, 'story').title
     : page === 'contributor' ? messages(locale, 'leaderboard').contributorTitle
     : page === 'paper-contributor' ? messages(locale, 'leaderboard').paperProfile
+    : page === 'research-organizations' ? messages(locale, 'organizations').board
+    : page === 'research-organization' ? messages(locale, 'organizations').organization
     : page === 'account/agent-activity' ? messages(locale, 'account').activityTitle : t[page])
   // Each contributor profile is its own destination for heading focus.
-  const profile = page === 'contributor' || page === 'paper-contributor'
-  const destination = profile ? page + ':' + (contributorId ?? '') : page
+  const profile = page === 'contributor' || page === 'paper-contributor' || page === 'research-organization'
+  const destination = profile ? page + ':' + (contributorId ?? organizationId ?? '') : page
   const previousDestination = useRef(destination)
 
   useEffect(() => {
@@ -85,7 +88,7 @@ function Application() {
   }, [title, base?.name])
 
   useEffect(() => {
-    if (previousDestination.current !== destination && (page === 'leaderboard' || page === 'story' || profile) && !location.hash) {
+    if (previousDestination.current !== destination && (page === 'leaderboard' || page === 'research-organizations' || page === 'story' || profile) && !location.hash) {
       document.getElementById(page + '-heading')?.focus({ preventScroll: true })
     }
     previousDestination.current = destination
@@ -163,6 +166,7 @@ function Application() {
       : page === 'account/agent-activity' ? <Suspense fallback={<main className="shell" aria-busy="true"><h1>{title}</h1></main>}>
         <AgentActivityPage locale={locale} account={account} /></Suspense>
       : page === 'leaderboard' ? <LeaderboardPage locale={locale} subject={account.confirmedSubject} />
+      : page === 'research-organizations' || page === 'research-organization' ? <ResearchOrganizations key={destination} locale={locale} id={organizationId} />
       : page === 'paper-contributor' ? <PaperContributorPage key={contributorId} locale={locale} alias={contributorId ?? ''} />
       : page === 'contributor' ? <ContributorPage key={JSON.stringify([contributorId, locale])} locale={locale} contributorId={contributorId} />
       : page === 'story' ? <StoryPage locale={locale} />

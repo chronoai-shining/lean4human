@@ -244,6 +244,7 @@ export function LeaderboardPage({ locale, subject }: { locale: Locale; subject: 
       <h1 id="leaderboard-heading" tabIndex={-1}>{copy.title}</h1>
       <p>{copy.scoring}</p>
       <nav className="leaderboard-participate" aria-label={copy.participate}>
+        <a href={pageHref(locale, 'research-organizations')}>{messages(locale, 'organizations').board}</a>
         <a href="#paper-contributors" onClick={() => setPillar('papers')}>{copy.paperRankings}</a>
         <a href={pageHref(locale, 'problems')}>{copy.solve}</a>
         <a href={pageHref(locale, 'papers')}>{copy.review}</a>

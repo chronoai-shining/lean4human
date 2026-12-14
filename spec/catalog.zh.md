@@ -335,6 +335,14 @@ AI <-> research-watch 0.6.0 <-> 核对代次后投递 <--- researchDeliveries
 - 首页和故事页的命题账本从 `/api/v1/problems/overview` 的公开快照显示待证、已证、已否证及铭刻人数，沿刻度可进入相应题库筛选。故事页另设文献账本，匿名读取公开轮次或作品的实时核定处置，沿作品和知识边可核对原始依据。[双活账本 #1004](https://github.com/the-omega-institute/lean4human/issues/1004)
 - `GET /api/v1/problems/{problemId}` 从已就绪题目的 `workSources` 与 `references` 派生可选 `chartedWorks`。每项提供 `workId`、`title` 和 `confirmed`，并在可用时提供原文 `locator` 与 `sourceUrl`。已确认来源用来源 ID，待确认来源用「来源 ID + 点号 + 题号」。题页经相同作品键一跳回到上游作品，清楚标注待确认的出处。[API #1003](https://github.com/the-omega-institute/lean4human/issues/1003) · [网页 #1004](https://github.com/the-omega-institute/lean4human/issues/1004) · [跨领域作品与 RFC #1074](https://github.com/the-omega-institute/lean4human/issues/1074)
 
+## 科研组织
+
+`lean4human/research-organizations`
+
+- 登录用户在用户中心从本人 NyxID 组织中单选、切换或解除科研归属。个人授权公开、组织主页公开、组织参加分类榜分别设置。组织设置沿用 NyxID 本组织现任管理员资格。账户可撤回历史公开。原有部署权限与个人贡献行为保持不变。
+- 独立订阅首解通知并按持久回执及已确认的归属区间增量投影，每题最多一项。回执验证时间所在整秒须在唯一有效区间内。缺证暂不统计，换组和离开不转走旧成果。窗口断档、重启、更正、撤题能校准恢复。首解写入不等待组织模块。
+- 中英文 `/{locale}/research-organizations/{id}` 展示可公开的组织统计和逐题证据。独立 `/{locale}/research-organizations` 榜按原文已证、猜想或开放问题分别比较，十分钟窗口只安排聚合。两者在读取时核对公开授权。匿名论文、私人身份和成员名单不公开。[设计与验收](../docs/PRD-research-organizations.zh.md) · [路线图 #1382](https://github.com/the-omega-institute/lean4human/issues/1382)
+
 ## 组织权限
 
 六个已登记的动作可单独设置网页角色、Agent Key 角色和服务账号授权。新动作的三类授权初始均为空。服务账号默认没有授权，每个动作显示 `<permissionNamespace>:<动作 ID>` 的令牌 scope。现有角色覆盖保留升级前对应渠道的权限，原发布授权及 scope 继续生效。当前组织管理员可以为每个动作授予或撤销经过核验的本组织活跃账号。下一次机器请求必须满足令牌范围、当前授权、附加的自动化声明条件和资源约束。
