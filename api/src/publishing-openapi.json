@@ -403,6 +403,7 @@
       "post": {
         "summary": "Resume provisioning for the original publication by its internal ID",
         "operationId": "recoverProblemPublication",
+        "parameters": [{"in":"query","name":"confirmedNoCreation","schema":{"type":"string","minLength":1},"description":"Organization administrators only. Supply the requestId from the most recent creation_unconfirmed repository lookup (404) only after independently confirming that the original generation finished without creating a repository. A timeout or 404 alone is insufficient. A stale lookup returns 409. Omit for normal reconciliation."}],
         "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}, {"NyxIDServiceAccount": []}],
         "responses": {
           "200": {"description": "The existing publication and current provisioning state, including any recorded provider failure. Recovery uses the original published revision and repository name.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
