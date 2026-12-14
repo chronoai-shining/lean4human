@@ -35,7 +35,7 @@ function WorkPlaque({ work, locale, copy }: { work: ContributorWork; locale: Loc
       <span className="contributor-plaque-id" title={work.problemId} translate="no">{stampOf(work.problemId)}</span>
     </div>
     <a className="contributor-plaque-title" id={'work-' + work.problemId} href={href}>{work.title}</a>
-    <OriginByline locale={locale} origin={work.literature?.origin} articleHref={href} />
+    <OriginByline locale={locale} literature={work.literature} articleHref={href} />
     <ProblemContext literature={work.literature} locale={locale} status={work.status} />
     {verified && <span className="contributor-plaque-time">
       {fillTemplate(copy.verifiedAt, 'date', <time dateTime={inscription.verifiedAt}>{verified}</time>)}

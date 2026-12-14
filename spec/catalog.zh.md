@@ -305,7 +305,7 @@ AI <-> research-watch 0.7.0 <-> 核对代次后投递 <--- researchDeliveries
 
 `lean4human/public-proof-catalog`
 
-- 题库列表与详情在题名下先显示有据可查的提出者和提出年份，提出年份待考时展示可核对的原文年份并标明“原文”。仅能证实姓名或一种年份时可单独展示。多人按原文顺序显示；编号指向有原文定位的相应书目。发布与修订沿用同一文献入口。[学术署名路线图 #283](https://github.com/the-omega-institute/lean4human/issues/283)
+- 题库列表与详情在题名下先显示有据可查的提出者和提出年份，提出年份待考时展示可核对的原文年份并标明“原文”。仅能证实姓名或一种年份时可单独展示。多人按原文顺序显示，编号指向有原文定位的相应书目。缺少提出者姓名时，按冻结的目标登记顺序另列完整可读的原作者名单（`literature.originalAuthors`）。题库、首页、故事、贡献者档案与引用不得用这份名单推断提出者、年份或引文编号。发布与修订沿用同一文献入口。[学术署名路线图 #283](https://github.com/the-omega-institute/lean4human/issues/283)
 - 题库列表与详情显示题目发布时记录的时间。首证、证明与否证历史、账户贡献里的 PR 显示 GitHub 记录的创建时间。界面标注事件和时区，历史记录缺少时间时仍可阅读。正文使用方括号顺序编码，如 `[2]`，链接到同号书目并保留原文定位和网址。[时间 #270](https://github.com/the-omega-institute/lean4human/issues/270) · [引用 #271](https://github.com/the-omega-institute/lean4human/issues/271)
 - 迁移完成后，公开列表从题目集合按索引一次读取一页。公开结论、已验证贡献和首解署名依同一题目版本发布。历史无决策指针的题按冻结目标核对回执。直接修改原始回执后，按题重建成功才算完成修正。[目录直读与一致性 #669](https://github.com/the-omega-institute/lean4human/issues/669)
 - 匿名访客从中英文首页进入题库，用题号或标题搜索，在单行紧凑筛选工具栏与高密度展开抽屉中组合学科、出处、原文表述、专题、文献背景、Lean 状态和经过核验的贡献，再按筛选结果分页。同类多选取并集，跨类别取交集。题库页面默认选中未收录解答的原文猜想和开放问题，清空标签可看全部题目。只有已就绪的题可被访问。[筛选条空间优化 #305](https://github.com/the-omega-institute/lean4human/issues/305)
