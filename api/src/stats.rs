@@ -331,10 +331,14 @@ async fn calibrate(redis: &SiteRedis, kind: FeedKind, wake: &Wake) {
     }
 }
 
-// verus-boundary 4e61047bae28433852dce0183c647349282d357fe8b709d261686833e48b3da9 Run the listener and per-feed calibration timers and workers under the shutdown future.
+// verus-boundary 5babbc7b4fbac687560a65b6572e644ece581c223711f99a73d0cf778b535e64 Run the listener and per-feed calibration timers and workers under the shutdown future.
 pub(crate) async fn run(app: &App) {
     let Some(redis) = app.public_stats.0.as_ref() else {
-        return app.catalog_overview.run().await;
+        tokio::join!(
+            app.catalog_overview.run(),
+            app.public_problems.receipts.run(app)
+        );
+        return;
     };
     use FeedKind::*;
     let feeds = [Hot, Honors, Ledger, Taxonomy].map(|kind| (kind, Wake::default()));
@@ -342,7 +346,11 @@ pub(crate) async fn run(app: &App) {
         entry.event.notify_one();
     }
     let listen = redis.listen(|notice| match notice {
-        Notice::Connected => feeds.iter().for_each(|(_, wake)| wake.connected()),
+        Notice::Connected => {
+            app.public_problems.receipts.wake.notify_one();
+            feeds.iter().for_each(|(_, wake)| wake.connected());
+        }
+        Notice::Receipts => app.public_problems.receipts.wake.notify_one(),
         Notice::Invalidated(kind) | Notice::Published(kind) => {
             if let Some((_, wake)) = feeds.iter().find(|(k, _)| *k == kind) {
                 wake.event.notify_one();
@@ -351,6 +359,7 @@ pub(crate) async fn run(app: &App) {
     });
     tokio::join!(
         listen,
+        app.public_problems.receipts.run(app),
         futures_util::future::join_all(
             feeds
                 .iter()

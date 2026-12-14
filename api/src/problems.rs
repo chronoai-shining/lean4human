@@ -112,6 +112,7 @@ impl IntoResponse for CatalogFailure {
 
 #[derive(Default)]
 pub struct PublicProblems {
+    pub(crate) receipts: crate::live::receipts::Changes,
     tags_prepared: OnceCell<()>,
     pub(super) evidence_prepared: OnceCell<()>,
     collection: OnceCell<Collection<Document>>,
@@ -1971,11 +1972,15 @@ async fn detail(
 )]
 pub struct ProblemCatalog;
 
-// verus-boundary cbfa84529674f6ef129cfc3689f3034a885d4e86050f5b8cffb472d357aeafe1 Register the public problem catalog, taxonomy, overview and detail routes with Axum.
+// verus-boundary dee33f129faa00aa22423b10afe52a1ec339f25714c6a4eb0c23e1050e58d8d9 Register the public problem catalog, taxonomy, overview and detail routes with Axum.
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/problems", get(list))
         .route("/api/v1/problems/overview", get(overview))
+        .route(
+            "/api/v1/problems/receipts/live",
+            get(crate::live::receipts::subscribe),
+        )
         .route("/api/v1/problems/subjects", get(subjects))
         .route("/api/v1/problems/tags", get(tags))
         .route("/api/v1/problems/{problemId}", get(detail))
