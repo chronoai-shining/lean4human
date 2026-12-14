@@ -330,3 +330,30 @@
 .work-corrections { justify-self: start; margin: 0; padding: .2rem .6rem; border: 1px solid var(--gold-border); color: var(--text-accent); font-size: .85rem; }
 .work-zero-new { margin: 0; color: var(--muted); }
 .work-citation .edge-pills { margin-top: .5rem; }
+
+.paper-reader { overflow-wrap: anywhere; }
+.paper-reader h1 { font-size: 1.8rem; line-height: 1.25; letter-spacing: 0; }
+.paper-reader h2 { font-size: 1.2rem; margin: 1.25rem 0 .7rem; letter-spacing: 0; }
+.paper-reader h3 { font-size: 1rem; line-height: 1.45; letter-spacing: 0; }
+.reader-body { display: grid; grid-template-columns: minmax(15rem, 27%) minmax(0, 1fr); gap: 2rem; align-items: start; border-top: 1px solid var(--line); }
+.reader-body > nav { position: sticky; top: 5rem; max-height: calc(100vh - 6rem); padding: 0 .25rem; overflow-y: auto; }
+.reader-body > nav ol { list-style: none; padding: 0; margin: 0; }
+.reader-body > nav > ol ol { padding-inline-start: 1rem; border-inline-start: 1px solid var(--line); }
+.reader-body > nav > ol ol ol ol ol ol { padding-inline-start: .15rem; }
+.reader-body > nav a { color: var(--muted); }
+.reader-body > nav a[aria-current], .reader-body > nav a:hover { color: var(--text-accent); text-decoration: underline; }
+.reader-body li { margin-block: .55rem; }
+.reader-body summary { cursor: pointer; }
+.reader-totals { display: flex; flex-wrap: wrap; gap: 1rem 2rem; }
+.reader-totals dt, .reader-section small { color: var(--muted); }
+.reader-totals dd { margin: .35rem 0; font-variant-numeric: tabular-nums; }
+.reader-totals dd span { display: inline-block; margin-inline-end: .65rem; }
+.reader-gaps { color: var(--danger); }
+.reader-section, .reader-point { scroll-margin-top: 6rem; min-width: 0; }
+.reader-point { margin-top: 1.5rem; padding: 1rem 0; border-top: 1px solid var(--line); }
+.reader-point:focus-visible, .reader-body :focus-visible { outline: 2px solid var(--text-accent); outline-offset: 2px; }
+.reader-point details { margin-block: .65rem; }
+@media (max-width: 760px) {
+  .reader-body { grid-template-columns: minmax(0, 1fr); gap: .5rem; }
+  .reader-body > nav { position: static; max-height: 34vh; }
+}

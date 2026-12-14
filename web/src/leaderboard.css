@@ -98,6 +98,48 @@
   #my-paper-participation header a { margin-inline-start: 0; min-height: 44px; }
 }
 
+.paper-rankings { margin-top: 24px; }
+#paper-contributors {
+  display: flex; gap: 8px; align-items: center; scroll-margin-top: 5rem;
+  margin: 0; font: 650 1.125rem/1.35 var(--heading-font, var(--font));
+}
+#paper-contributors svg { color: var(--text-accent); }
+.paper-rank-sort { display: flex; margin-block: 10px; border-bottom: 1px solid var(--line); }
+.paper-rank-sort button {
+  min-width: 0; min-height: 44px; padding: 5px 12px; border: 0; border-bottom: 2px solid transparent;
+  font: 600 .875rem/1.3 var(--font); background: transparent; color: var(--muted); cursor: pointer;
+}
+.paper-rank-sort button[aria-pressed=true] { border-color: var(--text-accent); color: var(--text-accent); }
+.paper-rankings .honors-section-note { font-size: .875rem; }
+.paper-rank-range { margin-bottom: 6px; text-align: end; color: var(--muted); font-size: .8125rem; }
+.paper-rankings th:last-child { width: 20%; }
+.paper-rankings tbody :is(td, th) { vertical-align: top; }
+.paper-rank-profile { display: inline-flex; align-items: center; gap: 6px; color: var(--text-accent); }
+.paper-rank-profile code { font: 600 .875rem/1.35 var(--mono); }
+.paper-rank-evidence { display: grid; gap: 4px; overflow-wrap: anywhere; margin-block: 4px; }
+.paper-rank-evidence a { width: fit-content; max-width: 100%; font-weight: 500; }
+.paper-rankings .paper-rank-evidence { font-size: .875rem; }
+.paper-rank-evidence a span, .paper-rank-evidence a + a { font-size: .8125rem; color: var(--muted); }
+.paper-rank-evidence a + a { color: var(--text-accent); }
+.paper-rank-profile:hover, .paper-rank-evidence a:hover { text-decoration: underline; text-underline-offset: .2em; }
+.paper-rank-pages { display: flex; gap: 10px; margin-top: 14px; }
+.paper-profile-alias { color: var(--text-accent); overflow-wrap: anywhere; user-select: all; }
+.paper-profile .honors-strip-counts { margin-block: 18px 12px; }
+.paper-profile section { margin-top: 26px; }
+.paper-profile ul { list-style: none; margin: 0; padding: 0; }
+.paper-profile li { padding-block: 12px; border-bottom: 1px solid var(--line); }
+.paper-profile li > span { color: var(--muted); font-size: .8125rem; }
+#paper-contributor-heading { scroll-margin-top: 5rem; letter-spacing: 0; }
+@media (max-width: 36rem) {
+  .paper-rank-sort button { flex: 1; padding-inline: 2px; overflow-wrap: anywhere; font-size: .8125rem; }
+  .paper-rankings :is(td, th) { padding-inline: 4px; }
+  .paper-rankings th:last-child { overflow-wrap: anywhere; width: 24%; }
+  .paper-rank-profile code { font-size: .8125rem; }
+}
+@media (pointer: coarse) {
+  .paper-rank-profile, .paper-rank-evidence a { min-height: 44px; display: inline-flex; align-items: center; }
+}
+
 /* Public paper rounds: read live, shown anonymously. */
 .honors-papers { margin-block-start: 34px; padding-top: 18px; border-top: 1px solid var(--line); }
 .honors-paper-list {

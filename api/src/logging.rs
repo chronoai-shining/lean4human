@@ -42,7 +42,7 @@ pub(crate) async fn timed_result<T, E>(
     result
 }
 
-// verus-boundary a59c236ddb3f5ce702cab3fea84df6d5b0123e15839e4fcc7cb1fbb48fa82b1c Reads matched Axum routes and credential-header presence, assigns a request ID and emits the level and diagnostic payload selected by request_log.
+// verus-boundary dc9dff082b95644c089facefbe2efc7b43318032019e68bc525fad3b22265e31 Reads matched Axum routes and credential-header presence, assigns a request ID and emits the level and diagnostic payload selected by request_log.
 pub(super) async fn request(mut request: Request, next: Next) -> Response {
     let started = Instant::now();
     let id = Uuid::new_v4();
@@ -71,7 +71,12 @@ pub(super) async fn request(mut request: Request, next: Next) -> Response {
             request.headers().contains_key(DELEGATION_HEADER),
         )
     });
-    let mut response = http_request_id().scope(id, next.run(request)).await;
+    let mut response = http_request_id()
+        .scope(
+            id,
+            crate::provisioning::github::delegate::scope(next.run(request)),
+        )
+        .await;
     response.headers_mut().insert(
         "x-request-id",
         request_id.parse().expect("UUID is an ASCII header value"),

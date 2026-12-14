@@ -1,6 +1,7 @@
 import { useId, useMemo, useRef, useState } from 'react'
 import { ArrowRight, Atom, Hash, Network, Orbit, Sigma, type LucideIcon } from 'lucide-react'
 import { agentQuickstartId, pageHref, type Locale } from './locale'
+import { LeanCode } from './LeanCode'
 import {
   logicSpectrumViewBox, nextDomainIndex, selectPopulatedRealms,
   type AssayVerdictMode, type LogicDomainKey, type LogicEdgeKind, type LogicSpectrumDomain,
@@ -22,10 +23,9 @@ const icons: Record<LogicDomainKey, LucideIcon> = {
 }
 
 function LeanFrame({ target, code, locale }: { target?: boolean; code: string; locale: Locale }) {
-  const parts = code.split(/(\b(?:def|theorem|by|intro|rintro|have|exact|decide|induction|omega|rw|rfl|simp|sorry|Prop|Nat|Int)\b|[∀∃¬∧∨→])/)
   return <div className="atlas-file" translate="no">
     <div>{target ? 'Target.lean' : 'Solution.lean'} <span>· {messages(locale, 'story')[target ? 'atlasFrozen' : 'atlasSolution']}</span></div>
-    <pre><code>{parts.map((part, i) => i % 2 ? <b key={i}>{part}</b> : part)}</code></pre>
+    <pre><LeanCode source={code} /></pre>
   </div>
 }
 

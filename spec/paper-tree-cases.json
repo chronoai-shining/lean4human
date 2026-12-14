@@ -1,0 +1,55 @@
+{
+  "observation": {
+    "doi": "10.1216/RMJ-1985-15-2-353",
+    "workId": "18gEp6XNQqka7BOgArzlAPehszRO4AHNoWjlJR9J8Js",
+    "readAt": "2026-12-13T18:20:12Z",
+    "roundCount": 0,
+    "problems": [
+      {"id": "L4H-20261211-031638-F772-ErdosConsecutiveProductSingleExponentFactorDominance", "locator": "第 361 页式 21、22 与第 362 页开头"},
+      {"id": "L4H-20261211-220445-EBCF-ErdosLengthThresholdForFactorDominance", "locator": "第 361 页式 21 后的阈值问题"}
+    ]
+  },
+  "nativeText": {
+    "zh": "设 $n$ 为自然数。\n$$n+0=n$$\n错误公式 $\\frac{n}{$ 保留源文本。",
+    "en": "Let \\(n\\) be a natural number.\n\\[n+0=n\\]\nKeep the source of $\\frac{n}{$."
+  },
+  "point": {
+    "locator": "p. 1 Q1(a)",
+    "form": "conjecture",
+    "statement": {"zh": "对每个自然数 $n$，有 $n+0=n$。", "en": "For every natural number $n$, $n+0=n$."},
+    "origin": "Original test statement",
+    "disposition": "uncertain",
+    "reason": "Verify the exact library declaration before linking."
+  },
+  "structure": [
+    {"case": "single", "children": {"root": []}, "expected": "valid"},
+    {"case": "ordered", "children": {"root": ["b","a"], "a": ["x"], "b": ["y"], "x": [], "y": []}, "expected": "valid", "leafOrder": ["y","x"]},
+    {"case": "two-parents", "children": {"root": ["a","b"], "a": ["x"], "b": ["x"], "x": []}, "expected": "reject"},
+    {"case": "duplicate", "children": {"root": ["x","x"], "x": []}, "expected": "reject"},
+    {"case": "orphan", "children": {"root": [], "x": []}, "expected": "reject"},
+    {"case": "cycle", "children": {"root": ["a"], "a": ["root"]}, "expected": "reject"},
+    {"case": "disconnected-cycle", "children": {"root": [], "a": ["b"], "b": ["a"]}, "expected": "reject"}
+  ],
+  "relations": [
+    {"case": "diamond", "derive": [["D","B"],["D","C"],["B","A"],["C","A"]], "cite": [], "expected": "valid"},
+    {"case": "circular-proof", "derive": [["A","B"],["B","A"]], "cite": [], "expected": "reject"},
+    {"case": "mutual-citation", "derive": [], "cite": [["A","B"],["B","A"]], "expected": "valid"},
+    {"case": "missing-premise", "derive": [["B","missing"]], "cite": [], "expected": "pending"}
+  ],
+  "externalCoverage": {
+    "pages": [1,100],
+    "chapters": {"I": [[1,20],[21,40]], "II": [[51,75],[76,100]]},
+    "expectedMissing": [[41,50]],
+    "expectedRootApproved": false
+  },
+  "large": {
+    "children": {"root": ["I","II","appendix"], "I": [1,2,3,4,5], "II": [6,7,8,9,10,11], "appendix": [12]},
+    "leafSizes": [167,167,167,167,167,167,167,167,166,166,166,166],
+    "statement": {"zh": "对每个自然数 $n$，有 $n+{k}={k}+n$。", "en": "For every natural number $n$, $n+{k}={k}+n$."},
+    "repeatOf": {"2000": 1},
+    "subquestions": {"2": "p. 1 Q1(a)", "3": "p. 1 Q1(b)"},
+    "omitOnFirstReview": [12],
+    "expected": {"pointCount": 2000, "distinctStatements": 1999, "firstReview": {"covered": 11, "total": 12, "missingPoints": 166, "rootApproved": false}},
+    "revision2": {"replaceLeaf": 3, "expectedUnchangedLeaves": 11}
+  }
+}

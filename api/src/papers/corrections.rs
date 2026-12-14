@@ -5,9 +5,9 @@ use mongodb::bson::DateTime;
 
 const OPEN_REVISION_STATES: [&str; 2] = ["changes-requested", "superseded"];
 
-// verus-boundary 7ed73690cb1badf933691b4a1cbe417f674c88627ee99280c360f0200a3ad473 Builds the MongoDB query for public rounds and versioned open revisions.
+// verus-boundary 8726cb12f16416473bbff49197732424d11aca2d0972e684c66789819fde293b Builds the MongoDB query for public rounds and versioned open revisions.
 pub(super) fn public_filter(revision_states: &[&str]) -> Document {
-    doc! {"$or": [
+    doc! {"treeScope":{"$exists":false},"$or": [
         {"status": {"$in": PUBLIC_STATES.to_vec()}},
         {"decisionSlot": {"$type": "string"}, "status": {"$in": revision_states.to_vec()}}
     ]}
@@ -32,14 +32,15 @@ pub(super) fn revision_requested(row: &Document) -> bool {
     )
 }
 
-// verus-boundary 4ce5ed897da6191fe653b8f638d4ecd5c4eb182d0d3b3f84944e5fd36aacfbbc Decodes the decision slot and stored phase into the versioned comments_public decision.
+// verus-boundary 1eaf39f7de0e0114d731db42059b0137beeff29ee6655162818f30d0168e0a0a Decodes the decision slot and stored phase into the versioned comments_public decision.
 pub(super) fn comments_public(row: &Document) -> bool {
     let state = row.get_str("status").ok();
-    workflow::comments_public(
-        row.contains_key("decisionSlot"),
-        state.is_some_and(|s| PUBLIC_STATES.contains(&s)),
-        state.is_some_and(|s| OPEN_REVISION_STATES.contains(&s)),
-    )
+    !row.contains_key("treeScope")
+        && workflow::comments_public(
+            row.contains_key("decisionSlot"),
+            state.is_some_and(|s| PUBLIC_STATES.contains(&s)),
+            state.is_some_and(|s| OPEN_REVISION_STATES.contains(&s)),
+        )
 }
 
 // verus-boundary 3524ea2a801e21c20a9002beb066f034df89e993755fd5151c7c48e81f7f2c66 Initializes MongoDB lookup indexes for revision history and comments.
@@ -125,15 +126,16 @@ pub(super) async fn addressed_authors(a: &App, input: &Inventory) -> Result<Vec<
         .collect()
 }
 
-// verus-boundary 12881459bcff05775965bcba02e95f23b46b1e639700ce509655946809e11f60 Normalizes the stored phase and version marker into the verified may_revise decision.
+// verus-boundary 3187a55f81938f90248f37fba655bd607bcb74c079ddb826c307c238465c3340 Normalizes the stored phase and version marker into the verified may_revise decision.
 pub(super) fn can_revise(row: &Document) -> bool {
-    row.get_str("status").is_ok_and(|raw| {
-        revisions::may_revise(
-            Phase::from_stored(raw),
-            row.contains_key("decisionSlot"),
-            false,
-        )
-    })
+    !row.contains_key("treeScope")
+        && row.get_str("status").is_ok_and(|raw| {
+            revisions::may_revise(
+                Phase::from_stored(raw),
+                row.contains_key("decisionSlot"),
+                false,
+            )
+        })
 }
 
 // verus-boundary 2ce04528bdfcd0c75c479ee1b8af05a0ce1a8b05447bfac291fd0b8faad5cfe5 Retrieves the MongoDB round and applies comments_public before returning the commentable version.

@@ -7,6 +7,7 @@ import {
 } from 'lucide-react'
 import { contributionTermsHref, paperHref } from './paperRoutes'
 import { MathText } from './MathText'
+import { LeanCode } from './LeanCode'
 import { SkillInvocation } from './SkillInvocation'
 import { messages } from './messages'
 import { navigateTo, pageHref, type Locale } from './locale'
@@ -346,7 +347,7 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
         {formula && <section><h2>{t.formula}</h2><MathText text={String.raw`\[${formula}\]`} wrap /></section>}
         <section>
           <h2><Code2 size={19} aria-hidden="true" />{t.lean}</h2>
-          <pre tabIndex={0}><code>{problem.leanStatement}</code></pre>
+          <pre tabIndex={0}><LeanCode source={problem.leanStatement} /></pre>
           <a className="catalog-text-link" href={problem.repository.sourceUrl}>{t.pinnedSource}<ArrowUpRight size={15} aria-hidden="true" /></a>
         </section>
         {hasSources && <section>

@@ -599,7 +599,7 @@ fn verify_signature(key: &hmac::Key, headers: &HeaderMap, body: &[u8]) -> Result
     hmac::verify(key, body, &signature).map_err(|_| BAD_SIGNATURE)
 }
 
-// verus-boundary 73324300235df7b884c91d48b811881ddb213f6def98abc0ba9c6022bcd5efbb Verifies the GitHub HMAC and passes workflow observations to source_review_wakeup and problem_input_wakeup before durable intake.
+// verus-boundary 2c12fc9c573b88f40b8301a89ff26088346e75026a8b27a0c638af2f4be8f8d0 Verifies the GitHub HMAC and passes workflow observations to source_review_wakeup and problem_input_wakeup before durable intake.
 async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Result<StatusCode> {
     let received = std::time::Instant::now();
     if body.len() > MAX_WORKFLOW_BODY {
@@ -620,6 +620,11 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
         return Err(BAD_SIGNATURE);
     }
 
+    if headers.get("x-github-event").and_then(|v| v.to_str().ok())
+        == Some("github_app_authorization")
+    {
+        return app.github.revoke(app_signature, &body).await;
+    }
     if headers.get("x-github-event").and_then(|v| v.to_str().ok()) == Some("pull_request") {
         let status = tokio::time::timeout(
             RECEIPT_STORAGE_TIMEOUT,

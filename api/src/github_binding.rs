@@ -2,6 +2,46 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+/// An identity-only flow never grants delegated access. Without a shorter
+/// provider lifetime, limit the local delegation to eight hours.
+#[cfg_attr(verus_keep_ghost, verus_spec(ttl => ensures
+    ttl <= 28800,
+    !delegate ==> ttl == 0,
+    delegate ==> ttl == match expires_in {
+        Some(seconds) if seconds < 28800 => seconds,
+        _ => 28800u64,
+    },
+))]
+pub fn grant_lifetime(delegate: bool, expires_in: Option<u64>) -> u64 {
+    if !delegate {
+        return 0;
+    }
+    match expires_in {
+        Some(seconds) if seconds < 28_800 => seconds,
+        _ => 28_800,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (app_signature && revoked && sender != 0),
+))]
+pub fn revocation(app_signature: bool, revoked: bool, sender: u64) -> bool {
+    app_signature && revoked && sender != 0
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(outcome => ensures
+    (outcome == Some(true)) == (status == 200),
+    (outcome == Some(false)) == (status == 404),
+    outcome.is_none() == (status != 200 && status != 404),
+))]
+pub fn token_check(status: u16) -> Option<bool> {
+    match status {
+        200 => Some(true),
+        404 => Some(false),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum Callback<'a> {
     Exchange(&'a str),

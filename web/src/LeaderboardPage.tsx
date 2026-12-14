@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowRight, ScrollText, ShieldCheck, Sparkles } from 'lucide-react'
 import {
   outsideBoardCounts, representativeTitle, watchLeaderboard,
@@ -8,9 +8,9 @@ import { defaultLocale, formatEventTime, pageHref, type Locale } from './locale'
 import { FirstAuthorLogin, HonorCategoryPill, VerdictBadge, fillTemplate, stampOf } from './DiscoveryInscription'
 import { EdgeBreakdown } from './EdgeBreakdown'
 import { PaperParticipation } from './AccountHonors'
+import { PaperRankings, usePublicPaperPage } from './PaperContributors'
 import { FrontierMosaic } from './FrontierMosaic'
 import { countText, shownEdges } from './knowledgeEdges'
-import type { paperList, paperProgress } from './papers'
 import { paperHref } from './paperRoutes'
 import { problemHref, shortSha } from './problems'
 import { messages } from './messages'
@@ -18,7 +18,6 @@ import { shortPseudonym } from './trophyCard'
 import './leaderboard.css'
 
 type Copy = Record<string, string>
-type PaperRound = ReturnType<typeof paperList.parse>['papers'][number] & { progress: ReturnType<typeof paperProgress> }
 
 // The paper module and its copy stay out of the eager bundle; load them with the public rounds.
 const paperCopies = import.meta.glob<Copy>('./messages/*/papers.json', { import: 'default' })
@@ -174,35 +173,9 @@ function DiscovererLedger({ snapshot, locale, copy }: { snapshot: Leaderboard; l
   </section>
 }
 
-type RoundsState = { status: 'loading' } | { status: 'error' } | { status: 'ready'; rounds: PaperRound[]; statusCopy: Copy }
-
-// Public paper rounds are read live and anonymously, never from the leaderboard
-// snapshot, so a returned or restricted round leaves this page at once. A tab that
-// becomes visible again or returns from the back-forward cache reads them anew.
 function PublicPaperRounds({ locale, copy }: { locale: Locale; copy: Copy }) {
-  const [attempt, setAttempt] = useState(0)
-  const [loaded, setLoaded] = useState<{ locale: Locale; attempt: number; state: RoundsState } | null>(null)
-  useEffect(() => {
-    const request = new AbortController()
-    void loadPublicRounds(locale, request.signal).then(
-      ([rounds, statusCopy]) => {
-        if (!request.signal.aborted) setLoaded({ locale, attempt, state: { status: 'ready', rounds, statusCopy } })
-      },
-      () => { if (!request.signal.aborted) setLoaded({ locale, attempt, state: { status: 'error' } }) },
-    )
-    return () => request.abort()
-  }, [locale, attempt])
-  useEffect(() => {
-    const visible = () => { if (document.visibilityState === 'visible') setAttempt(value => value + 1) }
-    const restored = (event: PageTransitionEvent) => { if (event.persisted) setAttempt(value => value + 1) }
-    document.addEventListener('visibilitychange', visible)
-    window.addEventListener('pageshow', restored)
-    return () => {
-      document.removeEventListener('visibilitychange', visible)
-      window.removeEventListener('pageshow', restored)
-    }
-  }, [])
-  const state: RoundsState = loaded?.locale === locale && loaded.attempt === attempt ? loaded.state : { status: 'loading' }
+  const read = useCallback((signal: AbortSignal) => loadPublicRounds(locale, signal), [locale])
+  const { state, retry } = usePublicPaperPage(read)
   const number = new Intl.NumberFormat(locale)
   const plural = new Intl.PluralRules(locale)
   const edgeCopy = messages(locale, 'knowledgeEdges')
@@ -213,10 +186,10 @@ function PublicPaperRounds({ locale, copy }: { locale: Locale; copy: Copy }) {
     {state.status === 'loading' ? <p className="leaderboard-status" role="status">{copy.papersLoading}</p>
       : state.status === 'error' ? <div className="leaderboard-status">
         <p role="alert">{copy.papersError}</p>
-        <button type="button" className="secondary-button" onClick={() => setAttempt(value => value + 1)}>{copy.retry}</button>
+        <button type="button" className="secondary-button" onClick={retry}>{copy.retry}</button>
       </div>
-      : state.rounds.length === 0 ? <p className="leaderboard-empty">{copy.papersEmpty}</p>
-      : <ul className="honors-paper-list">{state.rounds.map(round => {
+      : state.data[0].length === 0 ? <p className="leaderboard-empty">{copy.papersEmpty}</p>
+      : <ul className="honors-paper-list">{state.data[0].map(round => {
         const { progress } = round
         const points = plural.select(round.pointCount) === 'one' ? copy.papersPointsOne : copy.papersPointsOther
         const edges = shownEdges(round.edgeCounts)
@@ -225,7 +198,7 @@ function PublicPaperRounds({ locale, copy }: { locale: Locale; copy: Copy }) {
           <article className="honors-paper-card" aria-labelledby={'honors-paper-' + round.id}>
             <a className="honors-paper-title" id={'honors-paper-' + round.id} href={paperHref(locale, { id: round.id })}>{round.title}</a>
             <span className="honors-paper-meta">
-              <span className="honors-paper-status" data-tone={progress.tone}>{state.statusCopy[progress.status] ?? progress.status}</span>
+              <span className="honors-paper-status" data-tone={progress.tone}>{state.data[1][progress.status] ?? progress.status}</span>
               {!edges && <span>{points.replace('{count}', number.format(round.pointCount))}</span>}
             </span>
             {edges && <EdgeBreakdown counts={edges} locale={locale} />}
@@ -247,8 +220,11 @@ function PublicPaperRounds({ locale, copy }: { locale: Locale; copy: Copy }) {
 export function LeaderboardPage({ locale, subject }: { locale: Locale; subject: string | undefined }) {
   const copy = messages(locale, 'leaderboard')
   const [{ snapshot, status }, setState] = useState<LeaderboardState>({ snapshot: null, status: 'loading' })
-  const [pillar, setPillar] = useState<'all' | 'nodes' | 'papers'>('all')
+  const [pillar, setPillar] = useState<'all' | 'nodes' | 'papers'>(location.hash === '#paper-contributors' ? 'papers' : 'all')
   const board = useRef<ReturnType<typeof watchLeaderboard> | null>(null)
+  useEffect(() => {
+    if (location.hash === '#paper-contributors') document.getElementById('paper-contributors')?.focus()
+  }, [])
   useEffect(() => {
     const view = watchLeaderboard(setState)
     board.current = view
@@ -268,6 +244,7 @@ export function LeaderboardPage({ locale, subject }: { locale: Locale; subject: 
       <h1 id="leaderboard-heading" tabIndex={-1}>{copy.title}</h1>
       <p>{copy.scoring}</p>
       <nav className="leaderboard-participate" aria-label={copy.participate}>
+        <a href="#paper-contributors" onClick={() => setPillar('papers')}>{copy.paperRankings}</a>
         <a href={pageHref(locale, 'problems')}>{copy.solve}</a>
         <a href={pageHref(locale, 'papers')}>{copy.review}</a>
       </nav>
@@ -306,6 +283,7 @@ export function LeaderboardPage({ locale, subject }: { locale: Locale; subject: 
           <h2 id="honors-pillar-papers-title">{copy.pillarPapers}</h2>
           <p>{copy.pillarPapersNote}</p>
         </header>
+        <PaperRankings locale={locale} copy={copy} />
         <PublicPaperRounds locale={locale} copy={copy} />
       </section>
     </div>

@@ -142,7 +142,7 @@ test('assistant account calls bind the request to the verified subject', async (
 })
 
 test('GitHub linking and unlinking use the current subject and same-origin API', async () => {
-  const urls = { status: '/api/auth/github/identity', start: '/api/auth/github/start?lang=zh', unlink: '/api/auth/github/identity' }
+  const urls = { status: '/api/auth/github/identity', start: '/api/auth/github/start?lang=zh&delegate=true', unlink: '/api/auth/github/identity' }
   const methods = { status: 'GET', start: 'POST', unlink: 'DELETE' }
   const status = { enabled: true, identity: { githubId: '9007199254740993', login: 'ada' } }
   const authorizeUrl = 'https://github.com/login/oauth/authorize?state=fixture'
@@ -379,15 +379,14 @@ test('honor receipts decode when present and each links one step to its evidence
 test('connection calls carry the deployment and the requested access', () => {
   const origin = 'https://tenant.example:8443'
   for (const copy of [en, zh]) {
-    const prefix = '$chrono-app-participate '
     assert.equal(cliServicePrompt(copy, 'http://localhost:5173'), null)
-    assert.equal(cliServicePrompt(copy, origin), prefix + copy.cliPublic.replace('{origin}', origin))
+    assert.equal(cliServicePrompt(copy, origin), copy.cliPublic.replace('{origin}', origin))
     assert.equal(cliServicePrompt(copy, origin, { id: 'shared-7' }),
-      prefix + copy.cliShared.replace('{origin}', origin).replace('{id}', 'shared-7'))
+      copy.cliShared.replace('{origin}', origin).replace('{id}', 'shared-7'))
     assert.equal(cliServicePrompt(copy, origin, { id: 'shared-7' }, true),
-      prefix + copy.cliPapers.replace('{origin}', origin))
+      copy.cliPapers.replace('{origin}', origin))
     assert.equal(cliServicePrompt(copy, origin, { id: 'catalog-42', catalogSlug: 'tenant' }, true),
-      prefix + copy.cliCatalog.replace('{origin}', origin).replace('{slug}', 'tenant').replace('{id}', 'catalog-42'))
+      copy.cliCatalog.replace('{origin}', origin).replace('{slug}', 'tenant').replace('{id}', 'catalog-42'))
   }
 })
 

@@ -1,0 +1,71 @@
+.draft-editor { margin: 1.5rem 0; overflow-wrap: anywhere; }
+.draft-editor header { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: .8rem; }
+.draft-editor h1 { font-size: 1.75rem; line-height: 1.25; letter-spacing: 0; }
+.draft-editor h2 { margin: .2rem 0 .8rem; font-size: 1.125rem; letter-spacing: 0; }
+.draft-editor fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
+.draft-editor .draft-grid {
+  display: grid;
+  grid-template-columns: minmax(14rem, 26%) minmax(0, 1fr);
+  align-items: start;
+  gap: 2rem;
+  margin-top: 1.5rem;
+  border-top: 1px solid var(--line);
+  padding-top: 1.5rem;
+}
+.draft-editor label { display: grid; min-width: 0; gap: .35rem; color: var(--muted); font-size: .9rem; }
+.draft-editor :is(input:not([type=checkbox]), textarea, select) {
+  box-sizing: border-box;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--fg);
+  border-radius: 6px;
+  padding: .55rem .75rem;
+  min-width: 0;
+  width: 100%;
+  font: inherit;
+}
+.draft-editor textarea { resize: vertical; line-height: 1.65; }
+.draft-editor button:not(.primary-button) {
+  display: inline-flex; align-items: center; justify-content: center; gap: .4rem;
+  min-height: 2.3rem; max-width: 100%; padding: .35rem .6rem; color: var(--text-accent);
+  font-size: .9rem; border: 1px solid var(--gold-border); border-radius: 6px; background: none;
+}
+.draft-editor button:disabled { opacity: .55; cursor: not-allowed; }
+.draft-editor :focus-visible { outline: 2px solid var(--text-accent); outline-offset: 2px; }
+.draft-editor button:not(.primary-button):enabled:hover { background-color: var(--gold-soft); }
+.draft-contents { position: sticky; top: 5.5rem; max-height: calc(100vh - 7rem); overflow-y: auto; padding: .3rem; }
+.draft-contents ol { list-style: none; margin: 0; padding: 0; }
+.draft-contents > ol { margin-top: .8rem; }
+.draft-branch { display: grid; grid-template-columns: 2rem minmax(0,1fr); align-items: center; }
+.draft-branch button:not(.primary-button) { border: 0; color: var(--fg); }
+.draft-branch button:last-child:not(.primary-button) {
+  text-align: left; align-items: start; flex-direction: column; font-weight: 500; line-height: 1.4;
+  border-radius: 0 5px 5px 0; border-inline-start: 2px solid var(--line); gap: .15rem;
+}
+.draft-branch button[aria-current]:not(.primary-button) {
+  color: var(--text-accent); border-inline-start-color: var(--accent); background-color: var(--gold-soft);
+}
+.draft-editor small { display: flex; align-items: center; gap: .3rem; font-size: .8rem; color: var(--muted); }
+.draft-branch small svg { color: var(--positive); }
+.draft-work, .draft-work fieldset, .draft-save { display: grid; gap: 1rem; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.draft-work :is(fieldset, .draft-save) > button { justify-self: start; }
+.draft-work details { margin: 0; padding: .65rem 0; border-block: 1px solid var(--line); }
+.draft-work details[open] > :not(summary) { margin-top: .85rem; }
+.draft-work summary { cursor: pointer; color: var(--text-accent); }
+.draft-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.draft-tools { display: flex; align-items: flex-end; flex-wrap: wrap; gap: .65rem; }
+.draft-tools > label { flex: 1 1 10rem; }
+.draft-preview { padding-inline-start: 1.1rem; border-inline-start: 2px solid var(--gold-border); }
+.draft-preview > .problem-math { max-width: 75ch; line-height: 1.8; }
+.draft-editor .draft-license { display: flex; align-items: baseline; line-height: 1.65; gap: .6rem; }
+.draft-license input { accent-color: var(--accent); }
+.draft-save { padding-top: 1rem; border-top: 1px solid var(--line); }
+.draft-editor [role=alert] { color: var(--danger); }
+.draft-editor pre { white-space: pre-wrap; max-height: 20rem; overflow: auto; }
+.draft-status:not(:empty) { position: sticky; bottom: 0; padding: .8rem; background: var(--panel); color: var(--positive); }
+@media (max-width: 760px) {
+  .draft-editor .draft-grid { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+  .draft-contents { position: static; max-height: 36vh; }
+  .draft-editor :is(input:not([type=checkbox]), textarea, select) { font-size: 1rem; }
+  .draft-editor button:not(.primary-button) { min-height: 2.75rem; }
+}

@@ -171,12 +171,13 @@ pub struct Application {
     proof_wakeup: tokio::sync::Notify,
     pull_wakeup: tokio::sync::Notify,
     paper_decisions: papers::decision::Decisions,
+    paper_trees_paused: bool,
     paper_dispatch: paper_dispatch::Dispatch,
     research_coordinator: live::coordinator::Coordinator,
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary 66bdb81a84308580d50adb931016a665abc7ac685cd17061a819662172646242 Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
+    // verus-boundary c6adfea95043f070e78e68e107c5664ff2739cbce782ba356fc45d9ec55ded8a Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
@@ -273,6 +274,7 @@ impl Application {
             pull_wakeup: tokio::sync::Notify::new(),
             disclosure_requests: agent_disclosures::Requests::default(),
             paper_decisions: Default::default(),
+            paper_trees_paused: env.get("PAPER_TREES_DISABLED").is_some_and(|v| v == "1"),
             paper_dispatch: Default::default(),
             research_coordinator: Default::default(),
             actor_network,
@@ -309,7 +311,7 @@ impl Application {
         }))
     }
 }
-// verus-boundary 25edf6ac8698687b5136b2bd0a3f788f5c15308b6e2e92d6440503c00fdc70e3 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
+// verus-boundary cfd8065f2efb09ad46e8444b79dfb40ff3e34e0d3ed2e62a3dbf7e0aabdf3beb Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
 fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
     let routes = catalog::routes()
         .route("/api/auth/nyxid/login", get(auth::login))
@@ -324,7 +326,7 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
         .merge(problems::routes())
         .merge(votes::routes())
         .merge(publishing::routes())
-        .merge(papers::routes())
+        .merge(papers::routes(app.paper_trees_paused))
         .route(
             "/api/v1/admin/backups/catalog",
             get(catalog_backup::download),

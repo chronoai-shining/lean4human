@@ -17,6 +17,14 @@
   accent-color: var(--accent);
 }
 body { margin: 0; font-size: .875rem; line-height: 1.5; }
+.lean-code { font-family: var(--mono); color: var(--fg); }
+.lean-keyword { color: var(--text-accent); font-weight: 600; }
+.lean-type { color: #89c5ff; }
+.lean-tactic { color: var(--positive); }
+.lean-operator { color: #d0b4fa; }
+.lean-literal { color: #ffbd91; }
+.lean-comment { color: var(--muted); font-style: italic; }
+.lean-hole { color: var(--danger); font-weight: 600; }
 h1, h2, p, dl, dd { margin: 0; }
 :where(h1, h2, h3, h4, h5, h6) { font-family: var(--heading-font, inherit); }
 a { color: inherit; text-decoration: none; }

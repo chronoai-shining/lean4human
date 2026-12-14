@@ -22,7 +22,7 @@ struct Materials {
 }
 
 impl Materials {
-    // verus-boundary 6f5e99e917f91aa3b660f5a124e626fc08df3c037f69447dec78a63ed51de71f Reconstructs and hashes the frozen publication, source quote and Lean bytes from the round and point BSON.
+    // verus-boundary 416f45e80d835debf7f0d3922b9a0efd8aac10a535df04cea937e0f969e9dd0d Reconstructs and hashes the frozen publication, source quote and Lean bytes from the round and point BSON.
     fn new(round: &Document, point: &Document, reviewed_form: Option<SourceForm>) -> Result<Self> {
         let decision = point.get_document("disposition").map_err(|_| INVALID)?;
         let publication = decision.get_document("publication").map_err(|_| INVALID)?;
@@ -35,16 +35,38 @@ impl Materials {
         let registration = frozen.target_registration.as_ref().ok_or(INVALID)?;
         let locator = field(point, "locator")?;
         let quote = field(point, "quote")?;
-        let source_url = field(round, "sourceUrl")?;
-        let identity = field(round, "paperIdentity")?;
-        let references = row.get_array("references").map_err(|_| INVALID)?;
+        let source_url = round.get_str("sourceUrl").ok();
+        let identity = round.get_str("paperIdentity").ok();
+        let scope = round.get_document("treeScope").ok();
+        if scope.is_none() && (source_url.is_none() || identity.is_none()) {
+            return Err(INVALID);
+        }
+        let matched = if let Some(scope) = scope.filter(|_| source_url.is_none()) {
+            let text = scope.get_str("text").ok();
+            let local = point.get_document("statements").ok();
+            let quoted = text.is_some_and(|s| s.contains(quote))
+                || local.is_some_and(|s| {
+                    ["zh", "en"]
+                        .iter()
+                        .any(|lang| s.get_str(lang).is_ok_and(|s| s.contains(quote)))
+                });
+            quoted
+                && scope.get_str("reviewDigest").is_ok()
+                && scope.get_array("children").is_ok_and(Vec::is_empty)
+        } else {
+            row.get_array("references")
+                .map_err(|_| INVALID)?
+                .iter()
+                .filter_map(|r| r.as_document())
+                .any(|r| {
+                    r.get_str("locator").ok() == Some(locator)
+                        && r.get_str("url")
+                            .is_ok_and(|u| Some(u) == source_url || Some(u) == identity)
+                })
+        };
         if registration.registration.locator != locator
             || frozen.statement != field(point, "statement")?
-            || !references.iter().filter_map(|r| r.as_document()).any(|r| {
-                r.get_str("locator").ok() == Some(locator)
-                    && r.get_str("url")
-                        .is_ok_and(|u| u == source_url || u == identity)
-            })
+            || !matched
         {
             return Err(INVALID);
         }

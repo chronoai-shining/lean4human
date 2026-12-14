@@ -204,6 +204,39 @@ pub(crate) fn review_source(digest_matches: bool, complete: bool, checks: usize)
     }
 }
 
+/// Walk inclusive, sorted page intervals using a wide one-past-the-end cursor.
+#[cfg_attr(verus_keep_ghost, verus_spec(next => ensures
+    next >= cursor, next > last as u64, next == cursor || next == last as u64 + 1,
+))]
+pub(crate) fn page_cursor(cursor: u64, last: u32) -> u64 {
+    let after = last as u64 + 1;
+    if cursor > after {
+        cursor
+    } else {
+        after
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (frozen && (!publish || root) && (leaf || !has_points)),
+))]
+pub(crate) fn node_submission(
+    frozen: bool,
+    publish: bool,
+    root: bool,
+    leaf: bool,
+    has_points: bool,
+) -> bool {
+    frozen && (!publish || root) && (leaf || !has_points)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (matching && (!complete || !overlap || explained)),
+))]
+pub(crate) fn node_report(matching: bool, complete: bool, overlap: bool, explained: bool) -> bool {
+    matching && (!complete || !overlap || explained)
+}
+
 /// The admitted contradiction requires a positive claim on readable material.
 /// The caller separately validates the complete report and its live assignment.
 #[cfg_attr(verus_keep_ghost, verus_spec(fact => ensures

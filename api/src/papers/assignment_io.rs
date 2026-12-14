@@ -28,6 +28,7 @@ impl Actor for Worker {
 }
 
 pub(crate) struct Inspect {
+    pub trees: bool,
     pub account: String,
     pub until: DateTime,
 }
@@ -208,7 +209,7 @@ async fn collect_expired(
     Ok(())
 }
 
-// verus-boundary be386db582ea205751eb6653442977bfc6fd0c7486e949a2e79945ae57ccb6a3 Read existing tickets and sample eligible MongoDB rows for the actor, checking the accepted round and phase first under the same guard.
+// verus-boundary cfbb7c9581e099151d7f0bc389f52a9cb93812e4a66118abedda790fa9d1f70e Read existing tickets and sample eligible MongoDB rows for the actor, checking the accepted round and phase first under the same guard.
 pub(crate) async fn inspect(app: &App, query: Inspect) -> Result<Inspection> {
     check_reviewer(app, &query.account).await?;
     let rounds = collection(app).await?;
@@ -237,6 +238,9 @@ pub(crate) async fn inspect(app: &App, query: Inspect) -> Result<Inspection> {
     let mut examined = Vec::new();
     while candidates.len() < limit {
         let mut eligible = candidate_filter(&query.account);
+        if !query.trees {
+            eligible.insert("treeScope", doc! {"$exists":false});
+        }
         let pinned = preferred.is_some();
         let wanted = if let Some((id, phase)) = preferred.take() {
             eligible.insert("_id", id);
@@ -307,7 +311,7 @@ fn candidate_filter(account: &str) -> Document {
 }
 
 // Reading a notification must never claim an invitation or settle a late ticket.
-// verus-boundary de3e500b1e1f3a65eef86caf963459e2b396e4b109caffe0152912e029a560c9 Apply the seat predicate to a read-only MongoDB projection of live tickets at the same observation time.
+// verus-boundary 57dc24b15067b9904abc1d0dfa0c5ea19f1431090844be9c75f7822097fb9915 Apply the seat predicate to a read-only MongoDB projection of live tickets at the same observation time.
 pub(crate) async fn review_hints(app: &App, account: &str) -> Result<Vec<(String, String)>> {
     match check_reviewer(app, account).await {
         Ok(()) => (),
@@ -322,7 +326,7 @@ pub(crate) async fn review_hints(app: &App, account: &str) -> Result<Vec<(String
     }
     let mut rows = rounds
         .aggregate([
-            doc! {"$match":{"status":{"$in":REVIEWABLE.to_vec()}}},
+            doc! {"$match":{"status":{"$in":REVIEWABLE.to_vec()},"treeScope":{"$exists":false}}},
             doc! {"$set":{"tickets":{"$filter":{"input":{"$ifNull":["$tickets",[]]},
                 "as":"t","cond":{"$gt":["$$t.expiresAt",now]}}}}},
             doc! {"$match":candidate_filter(account)},

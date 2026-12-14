@@ -61,10 +61,12 @@ API 将 OAuth 访问令牌加密存入 MongoDB 的 `discussionOAuthGrants` 集�
 
 ## 绑定 GitHub 账户
 
-将 GitHub App 的用户授权回调配置为 `PUBLIC_BASE_URL/api/auth/github/callback`。这里的站点来源与 NyxID 登录相同。在 API 服务上设置 `GITHUB_APP_CLIENT_ID`，并从部署密钥存储注入 `GITHUB_APP_CLIENT_SECRET`。两个变量都设置后即可发起绑定。API 仅用用户访问令牌调用一次 GitHub 的 `GET /user`，随后丢弃所有返回的令牌。[GitHub App 用户授权](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app)
+将 GitHub App 的回调配置为 `PUBLIC_BASE_URL/api/auth/github/callback`，与 NyxID 登录使用相同来源。在 API 服务上设置 `GITHUB_APP_CLIENT_ID`，从部署密钥存储注入 `GITHUB_APP_CLIENT_SECRET`。API 通过 [GitHub App 用户授权](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app) 取得令牌，并用 `GET /user` 核对账户。
 
-登录 NyxID，打开**账户**页并选择**绑定 GitHub**，使用同一浏览器授权。重新打开账户页会读取当前绑定。选择**解绑 GitHub**即可移除绑定。切换 GitHub 账户时先解绑，再授权所需账户。选择**更新 GitHub 用户名**并重新授权同一 GitHub 账户即可更新展示用户名。如果仍在使用此功能上线前建立的 NyxID 会话，重新登录即可取得包含已验证签发方的会话。
+登录 NyxID，打开**账户**页并选择**绑定并授权 GitHub 查询**，在同一浏览器完成授权。此后最多 8 小时内，你主动请求的公开 GitHub 查询可使用个人额度。选择**重新授权并更新用户名**可为同一账户续期。选择**解绑 GitHub**可停止代查并清除绑定。切换账户时先解绑，再授权新账户。旧 NyxID 会话缺少已核验的签发方时需要重新登录。
 
-证明贡献查询先通过 `auth::verified_browser_session` 核验当前浏览器会话，再用 `app.github.identity(&session)` 查当前绑定。MongoDB 的 `githubIdentities` 保存四个字符串字段。 `issuer` 和 `subject` 是已验证的 NyxID OIDC 签发方和主体，`githubId` 是 GitHub 正整数账号 ID 的十进制字符串，`login` 用于展示。唯一索引分别覆盖 `(issuer, subject)` 和 `githubId`。按 `githubId` 关联证明作者。解绑删除映射，因此查询 NyxID 用户的贡献时读取当前绑定。
+`GET /api/auth/github/identity` 为当前已核验的浏览器会话返回 `{enabled, identity}`，其中 `identity` 为 `{githubId, login}` 或 `null`。`POST /api/auth/github/start?lang=zh&delegate=true` 返回 `{authorizeUrl}`。省略 `delegate` 时只绑定身份。`DELETE /api/auth/github/identity` 在绑定已移除时返回 HTTP 204。两项写操作都要求来源与站点匹配。回调核对同一有效会话，在交换授权码前原子消费十分钟有效的 state，交换使用 S256 PKCE。账户页使用 [GitHubAccount](../web/src/GitHubAccount.tsx)。[HTTP 参考](src/github.rs)
 
-`GET /api/auth/github/identity` 为当前 NyxID 浏览器会话返回 `{enabled, identity}`，其中 `identity` 为 `{githubId, login}` 或 `null`。`POST /api/auth/github/start?lang=zh` 返回 `{authorizeUrl}`。`DELETE /api/auth/github/identity` 在绑定已移除时返回 HTTP 204。两项写操作都要求来源与站点匹配。回调核对发起授权的有效浏览器会话，并在交换授权码前原子消费十分钟有效的 state，交换使用 S256 PKCE。登录后的账户页加载 `web/src/GitHubAccount.tsx`。[HTTP 参考](src/github.rs)
+MongoDB 的 `githubIdentities` 为已核验的 NyxID 身份 `(issuer, subject)` 和 GitHub 数字账号 ID 的十进制字符串 `githubId` 分别建立唯一索引。证明贡献按当前绑定归属，`login` 仅用于展示。代查授权的 `readGrant` 指向 `githubOAuthStates` 中的认证密文。密钥由 OAuth 客户端密钥独立派生，密文绑定部署、客户端、双方身份和到期时间。到期时间取 GitHub 有效期与 8 小时中的较短值。既有 TTL 索引清理过期记录，包括旧授权。服务丢弃刷新令牌。
+
+`/api/github/webhook` 收到 App 签名的 `github_app_authorization` 撤权通知后暂停该用户的代查，保留署名关系。通知可能晚于重新授权，因此下一次符合条件的请求先由[应用核验当前令牌](https://docs.github.com/en/rest/apps/oauth-applications#check-a-token)。HTTP 200 且授权和暂停标记均未改变时才恢复代查。HTTP 404 会清除该授权。其他结果继续暂停代查。

@@ -576,6 +576,244 @@ async fn public_honors_share_the_verified_receipts_and_page_stably() {
     db.drop().await.unwrap();
 }
 
+const PAPER_BOARD: &str = "/api/v1/paper-contributors";
+
+fn paper_alias(account: &str) -> String {
+    auth::sha256(&format!("paper-public-contributor/{account}"))
+}
+
+async fn paper_board(app: &App, suffix: &str) -> Value {
+    let path = format!("{PAPER_BOARD}{suffix}");
+    let (status, headers, data) = call(app, M::GET, &path, HeaderMap::new(), Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{path} {data}");
+    assert_eq!(headers["cache-control"], "no-store");
+    data
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn paper_contributor_attribution_requires_public_round_and_original_comment() {
+    let (env, db) = mongo_fixture().await;
+    let app = Application::new(defaults(), &env).await.unwrap();
+    let rounds = papers::collection(&app).await.unwrap();
+    let author = "private-organizer";
+    let reviewer = "private-reviewer";
+    let corrector = "private-corrector";
+    let original = ObjectId::new();
+    let revision = ObjectId::new();
+    let other = ObjectId::new();
+    let comment = auth::sha256("adopted comment");
+    let wrong = auth::sha256("comment on unrelated round");
+    db.collection::<Document>("paper_comments")
+        .insert_many([
+            doc! {"_id":&comment, "paperId":original, "author":corrector, "sequence":ObjectId::new()},
+            doc! {"_id":&wrong, "paperId":other, "author":"unrelated", "sequence":ObjectId::new()},
+        ])
+        .await
+        .unwrap();
+    db.collection::<Document>("proofProblems")
+        .insert_many([
+            doc! {"problemId":FORMAL, "stage":"ready"},
+            doc! {"problemId":OPEN, "stage":"draft"},
+        ])
+        .await
+        .unwrap();
+    // A competing version, a newer submission and raw private claims are not attributions.
+    rounds.insert_many([
+        doc! {"_id":original,"decisionSlot":"a","title":"Previous","status":"superseded","owner":"first"},
+        doc! {"_id":revision,"decisionSlot":"a","title":"Revision","status":"completed","owner":author,
+            "supersedes":original.to_hex(),"addressedComments":[&comment,&comment,&wrong],
+            "credits":[author,corrector,reviewer],"commentAuthors":[corrector],
+            "votes":[{"account":reviewer,"report":{"coverage":"restricted report"}}],
+            "planResults":[{"kind":"external","locator":"source"},{"kind":"derived","locator":"lemma"}]},
+        doc! {"_id":other,"decisionSlot":"b","title":"Mixed","status":"materializing","owner":"other",
+            "planResults":[{"kind":"create","problemId":FORMAL,"locator":"ready"},
+                {"kind":"local","problemId":OPEN,"locator":"draft"}]},
+        doc! {"decisionSlot":"c","title":"Awaiting","status":"pending","owner":"pending-owner"},
+        doc! {"decisionSlot":"d","title":"Removed","status":"returned","owner":author},
+        doc! {"title":"Unattributed","status":"completed","owner":author},
+        doc! {"decisionSlot":"e","title":"Chapter","status":"verified","owner":"chapter",
+            "treeScope":{"public":false,"node":"root"}},
+    ]).await.unwrap();
+
+    let credited = paper_alias(author);
+    let corrected = paper_alias(corrector);
+    let list = paper_board(&app, "").await;
+    assert_eq!(list["totalContributors"], 2);
+    assert_eq!(list["sort"], "accepted");
+    assert!(list["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|e| e["rank"] == 1));
+    let edges = paper_board(&app, "?sort=edges").await;
+    let entries = edges["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["contributor"], credited);
+    assert_eq!(entries[0]["acceptedRounds"], 1);
+    assert_eq!(entries[0]["adoptedCorrections"], 0);
+    assert_eq!(entries[0]["representative"]["roundId"], revision.to_hex());
+    assert_eq!(
+        entries[0]["edgeCounts"],
+        json!({"create":0,"local":0,"external":1,"derived":1})
+    );
+    assert_eq!(
+        entries[1]["edgeCounts"],
+        json!({"create":1,"local":0,"external":0,"derived":0})
+    );
+    let profile = paper_board(&app, &format!("/{credited}")).await;
+    assert_eq!(profile["contributions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        profile["contributions"][0]["edgeCounts"],
+        entries[0]["edgeCounts"]
+    );
+    let corrections = paper_board(&app, "?sort=corrections").await;
+    assert_eq!(corrections["totalContributors"], 1);
+    let entry = &corrections["entries"][0];
+    assert_eq!(entry["contributor"], corrected);
+    assert_eq!(entry["acceptedRounds"], 0);
+    assert_eq!(entry["adoptedCorrections"], 1);
+    let evidence = json!({"roundId":revision.to_hex(),"title":"Revision",
+        "commentId":comment,"previousRoundId":original.to_hex()});
+    assert_eq!(entry["representative"], evidence);
+    let corrector_path = format!("/{corrected}");
+    let details = paper_board(&app, &corrector_path).await;
+    assert_eq!(details["contributions"], json!([evidence]));
+    for page in [list, edges, corrections, profile, details] {
+        let body = page.to_string();
+        for private in [
+            author,
+            corrector,
+            reviewer,
+            "restricted report",
+            "credits",
+            "votes",
+            "decisionSlot",
+            "treeScope",
+        ] {
+            assert!(!body.contains(private), "{private} in {body}");
+        }
+        assert!(!body.contains(&paper_alias(reviewer)));
+    }
+
+    db.collection::<Document>("proofProblems")
+        .update_one(doc! {"problemId":OPEN}, doc! {"$set":{"stage":"ready"}})
+        .await
+        .unwrap();
+    let mixed = paper_board(&app, &format!("/{}", paper_alias("other"))).await;
+    assert_eq!(
+        mixed["edgeCounts"],
+        json!({"create":1,"local":1,"external":0,"derived":0})
+    );
+
+    // Re-evaluate each source independently, including the comment's parent.
+    rounds
+        .update_one(doc! {"_id":original}, doc! {"$set":{"status":"withdrawn"}})
+        .await
+        .unwrap();
+    assert_eq!(
+        paper_board(&app, "?sort=corrections").await["entries"],
+        json!([])
+    );
+    expect(
+        &app,
+        M::GET,
+        &format!("{PAPER_BOARD}{corrector_path}"),
+        &HeaderMap::new(),
+        Value::Null,
+        404,
+    )
+    .await;
+    assert_eq!(paper_board(&app, "").await["totalContributors"], 2);
+    rounds
+        .update_one(doc! {"_id":revision}, doc! {"$set":{"status":"returned"}})
+        .await
+        .unwrap();
+    assert_eq!(paper_board(&app, "").await["totalContributors"], 1);
+    expect(
+        &app,
+        M::GET,
+        &format!("{PAPER_BOARD}/{credited}"),
+        &HeaderMap::new(),
+        Value::Null,
+        404,
+    )
+    .await;
+    // A second winner has no safe attribution. Do not silently choose a newer result.
+    rounds
+        .insert_one(doc! {"decisionSlot":"b","owner":author,"title":"Conflict","status":"verified"})
+        .await
+        .unwrap();
+    expect(
+        &app,
+        M::GET,
+        PAPER_BOARD,
+        &HeaderMap::new(),
+        Value::Null,
+        503,
+    )
+    .await;
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn paper_contributor_ties_and_profile_cross_page_boundaries() {
+    let (env, db) = mongo_fixture().await;
+    let app = Application::new(defaults(), &env).await.unwrap();
+    let mut rows = Vec::new();
+    let mut expected = Vec::new();
+    for i in 0..22 {
+        let owner = format!("curator-{i}");
+        let count = if i < 2 { 21 } else { 1 };
+        expected.push((if i < 2 { 1 } else { 3 }, paper_alias(&owner)));
+        for j in 0..count {
+            rows.push(
+                doc! {"decisionSlot":format!("decision-{i}-{j}"),"owner":&owner,
+                "status":if j==0 {"blocked"} else {"verified"},"title":format!("Paper {i}-{j}")},
+            );
+        }
+    }
+    expected.sort();
+    papers::collection(&app)
+        .await
+        .unwrap()
+        .insert_many(rows)
+        .await
+        .unwrap();
+    let first = paper_board(&app, "").await;
+    assert_eq!(first["totalContributors"], 22);
+    assert_eq!(first["entries"].as_array().unwrap().len(), 20);
+    assert_eq!(first["nextOffset"], 20);
+    let last = paper_board(&app, "?offset=20").await;
+    assert_eq!(last["totalContributors"], 22);
+    assert_eq!(last.get("nextOffset"), Some(&Value::Null));
+    let actual = [&first, &last]
+        .into_iter()
+        .flat_map(|p| p["entries"].as_array().unwrap())
+        .map(|e| {
+            (
+                e["rank"].as_i64().unwrap(),
+                e["contributor"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(actual, expected);
+    let path = format!("/{}", expected[0].1);
+    let first = paper_board(&app, &path).await;
+    let last = paper_board(&app, &format!("{path}?offset=20")).await;
+    assert_eq!(first["nextOffset"], 20);
+    assert_eq!(last.get("nextOffset"), Some(&Value::Null));
+    assert_eq!(last["acceptedRounds"], 21);
+    let ids = [&first, &last]
+        .into_iter()
+        .flat_map(|p| p["contributions"].as_array().unwrap())
+        .map(|c| c["roundId"].as_str().unwrap())
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(ids.len(), 21);
+    db.drop().await.unwrap();
+}
+
 fn binding() -> Document {
     doc! {"issuer":ISSUER,"subject":"ada","githubId":"42","login":"bound-ada"}
 }

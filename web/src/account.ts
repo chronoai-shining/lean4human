@@ -12,7 +12,7 @@ export function cliServicePrompt(copy: Record<string, string>, origin: string, s
   if (service?.catalogSlug) goal = copy.cliCatalog
   else if (service) goal = personalPapers ? copy.cliPapers : copy.cliShared
   const values: Record<string, string> = { origin, id: service?.id ?? '', slug: service?.catalogSlug ?? '' }
-  return '$chrono-app-participate ' + goal.replace(/\{(origin|id|slug)\}/g, (_, key: string) => values[key])
+  return goal.replace(/\{(origin|id|slug)\}/g, (_, key: string) => values[key])
 }
 
 export type BrowserSession = {
@@ -117,7 +117,7 @@ export function requestGitHubAccount(action: 'unlink', subject: string, options?
 export async function requestGitHubAccount(
   action: 'status' | 'start' | 'unlink', subject: string, { signal, locale, request = fetch }: GitHubAccountOptions = {},
 ): Promise<GitHubAccountStatus | string | void> {
-  const endpoint = action === 'start' ? 'start?' + new URLSearchParams({ lang: locale ?? '' }) : 'identity'
+  const endpoint = action === 'start' ? 'start?' + new URLSearchParams({ lang: locale ?? '', delegate: 'true' }) : 'identity'
   const response = await request('/api/auth/github/' + endpoint, {
     method: action === 'status' ? 'GET' : action === 'start' ? 'POST' : 'DELETE',
     credentials: 'same-origin',

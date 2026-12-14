@@ -1,4 +1,5 @@
 //! Public works group visible round receipts and ready problem sources, including protocol and system specifications.
+pub(super) mod tree;
 use super::community::text_field;
 use super::*;
 use bson::Bson;
@@ -18,6 +19,7 @@ pub(super) struct Detail {
     status: Option<String>,
     problem_cursor: Option<String>,
     round_cursor: Option<String>,
+    tree_cursor: Option<String>,
 }
 
 // Normalize the ready problem's direct references into rows with the same
@@ -127,9 +129,10 @@ fn group_sources(
     stages
 }
 
-// verus-boundary e45fcbb6794b5d77a06fd7fedd9728682ad09ec12dce6dbcfe947aacbd908d74 Encodes per-work MongoDB counters over the already deduplicated round and problem IDs.
+// verus-boundary 02505aea91f90879ed3af9fb4b63f6d257ce7878338e1601699019207e412350 Encodes per-work MongoDB counters over the already deduplicated round and problem IDs.
 fn summaries() -> Vec<Document> {
     let mut group = doc! {"_id":"$_id.work","roundCount":{"$sum":{"$cond":[{"$eq":["$_id.kind","round"]},1,0]}},
+    "treeCount":{"$sum":{"$cond":[{"$eq":["$_id.kind","edition"]},1,0]}},
     "identityConfirmed":{"$max":"$confirmed"},"matched":{"$max":"$matched"},
     "title":{"$top":{"sortBy":{"_id.kind":-1,"_id.key":1},"output":"$label"}},
     "sourceUrl":{"$top":{"sortBy":{"_id.kind":-1,"_id.key":1},"output":"$url"}},
@@ -143,6 +146,7 @@ fn summaries() -> Vec<Document> {
         doc! {"$group":group},
         doc! {"$match":{"matched":true}},
         doc! {"$project":{"_id":0,"id":"$_id","title":1,"sourceUrl":1,"identityConfirmed":1,"roundCount":1,"latest":1,"edgeCounts":1,
+        "treeCount":{"$cond":[{"$gt":["$treeCount",0]},"$treeCount","$$REMOVE"]},
         "problemCounts":{"unproved":"$unproved","proved":"$proved","disproved":"$disproved","unknown":"$unknown"}}},
     ]
 }
@@ -385,10 +389,22 @@ fn topology(row: &Document) -> Result<Value> {
     Ok(value)
 }
 
+// verus-boundary 7caad06f5daf3aec031328fd504c182842fa7f70250f083e21821737de455e1c Adds the edition pipeline and edition coordinates only when tree_access allows them.
+fn visible_entities(locale: &str, id: Option<&str>, query: &str, paused: bool) -> Vec<Document> {
+    if !publication_policy::paper_tree::tree_access(paused, true) {
+        return entities(locale, id, query);
+    }
+    let mut rows = source_rows(locale, id);
+    rows.push(doc! {"$unionWith":{"coll":"papers","pipeline":tree::entries(locale,id)}});
+    let mut group = entity_group();
+    group.extend(doc! {"treeId":{"$first":"$treeId"},"revision":{"$first":"$revision"}});
+    group_sources(rows, id, query, group)
+}
+
 #[utoipa::path(get,path="/api/v1/paper-works",operation_id="listPaperWorks",
 params(("q"=Option<String>, Query, description="Search by title, citation, DOI, arXiv identifier or RFC number, such as RFC 9000."),("locale"=Option<String>, Query),("cursor"=Option<String>, Query)),
 responses((status=200,description="Public works grouped by bibliographic identity. Returns works, total and nextCursor. Counts use distinct ready problem IDs and current public rounds. Each work includes edgeCounts for create, local, external and derived receipts from its latest charted public round.")))]
-// verus-boundary 31f120217fa9fca88af83f894d775b3b7f6ae74b902456069db69eb829b8d611 Decodes public search parameters, executes the work aggregation and serializes its bounded page and total.
+// verus-boundary 17676fbf9c1b24e2e5781e562ff41cb6a9db23b3a50fec52c96ed574cb9fb2b8 Decodes public search parameters, executes the work aggregation and serializes its bounded page and total.
 pub(super) async fn list(
     State(app): State<App>,
     Query(query): Query<Browse>,
@@ -402,10 +418,11 @@ pub(super) async fn list(
         return Err(BAD);
     }
     let key = work_sources::search_key(term);
-    let mut stages = entities(
+    let mut stages = visible_entities(
         locale,
         key.as_deref(),
         if key.is_some() { "" } else { term },
+        app.paper_trees_paused,
     );
     stages.extend(summaries());
     stages.push(
@@ -425,9 +442,9 @@ pub(super) async fn list(
 }
 
 #[utoipa::path(get,path="/api/v1/paper-works/{id}",operation_id="readPaperWork",
-params(("id"=String,Path),("locale"=Option<String>,Query),("status"=Option<String>,Query),("problemCursor"=Option<String>,Query),("roundCursor"=Option<String>,Query)),
-responses((status=200,description="A public work with independently pageable ready problems and submission rounds, located citations and current proof status. Includes edgeCounts on the work and an optional topology with up to 200 edges from its latest charted public round."),(status=404,description="No visible source for this work.")))]
-// verus-boundary b1ea10e70970aa6ed17db3a0e4ece214270c53a7bd5af56ad714ba9288ed1bb1 Decodes the public work ID and filters, then serializes the work with independent problem and round cursors.
+params(("id"=String,Path),("locale"=Option<String>,Query),("status"=Option<String>,Query),("problemCursor"=Option<String>,Query),("roundCursor"=Option<String>,Query),("treeCursor"=Option<String>,Query)),
+responses((status=200,description="A public work with independently pageable ready problems, submission rounds and authorized tree editions, located citations and current proof status. Includes edgeCounts on the work and an optional topology with up to 200 edges from its latest charted public round."),(status=404,description="No visible source for this work.")))]
+// verus-boundary 69f82aedb479b28ec65042b080387a16fbde5e1186f92e2ffa4bcd6e55a83c83 Decodes the public work ID and filters, then serializes the work with independent problem and round cursors.
 pub(super) async fn read(
     State(app): State<App>,
     Path(id): Path<String>,
@@ -454,8 +471,15 @@ pub(super) async fn read(
         doc! {"$project":{"_id":0,"id":"$_id.key","title":1,"status":1,"pointCount":1,"graph":1}},
     ];
     rounds.extend(page("id", q.round_cursor.as_deref()));
-    let mut stages = entities(locale, Some(&id), "");
-    stages.push(doc! {"$facet":{"work":summaries(),"problems":problems,"rounds":rounds}});
+    let mut trees = vec![
+        doc! {"$match":{"_id.kind":"edition"}},
+        doc! {"$project":{"_id":0,"id":"$_id.key","title":1,"status":1,"treeId":1,"revision":1}},
+    ];
+    trees.extend(page("id", q.tree_cursor.as_deref()));
+    let mut stages = visible_entities(locale, Some(&id), "", app.paper_trees_paused);
+    stages.push(
+        doc! {"$facet":{"work":summaries(),"problems":problems,"rounds":rounds,"trees":trees}},
+    );
     stages.push(topology_lookup(locale, &id));
     let result = collect(&app, stages).await?;
     let work = result
@@ -468,6 +492,11 @@ pub(super) async fn read(
     let (rounds, next_r) = rows(&result, "rounds", "id", round_summary)?;
     let mut value = json!({"work":work_summary(work)?,"problems":problems,"rounds":rounds,
         "nextProblemCursor":next_p,"nextRoundCursor":next_r});
+    if work.contains_key("treeCount") {
+        let (trees, next) = rows(&result, "trees", "id", plain_row)?;
+        value["trees"] = json!(trees);
+        value["nextTreeCursor"] = json!(next);
+    }
     if let Some(round) = result.get_array("topology").map_err(|_| DATA)?.first() {
         value["topology"] = topology(round.as_document().ok_or(DATA)?)?;
     }

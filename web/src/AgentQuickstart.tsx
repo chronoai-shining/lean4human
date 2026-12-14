@@ -93,7 +93,7 @@ export function AgentQuickstart({ locale }: { locale: Locale }) {
         </button>)}
       </div>
       <p id="agent-mode-hint" className="agent-command-hint">{copy[hint]}</p>
-      <SkillInvocation key={prompt} locale={locale} prompt={prompt} label={copy[label]} />
+      <SkillInvocation key={mode} locale={locale} prompt={prompt} label={copy[label]} />
     </div>
     <ResearchSessions locale={locale} copy={copy} />
   </section>

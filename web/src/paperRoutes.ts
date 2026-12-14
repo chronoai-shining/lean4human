@@ -8,9 +8,17 @@ export const workProblemStatuses = ['unproved', 'proved', 'disproved', 'unknown'
 export type PaperDirectoryRoute =
   | { view: 'works'; q?: string; cursor?: string }
   | { view: 'rounds'; status?: typeof roundStatuses[number]; before?: string }
-  | { view: 'work'; workId: string; status?: typeof workProblemStatuses[number]; problemCursor?: string; roundCursor?: string; q?: string; cursor?: string }
+  | { view: 'work'; workId: string; status?: typeof workProblemStatuses[number]; problemCursor?: string; roundCursor?: string; treeCursor?: string; q?: string; cursor?: string }
+
+export type PaperTreeRoute = {
+  workId: string; treeId: string; revision: number; node?: string; point?: string; after?: number
+  disposition?: DispositionKind; pending?: 'true' | 'false'
+  from?: Extract<PaperDirectoryRoute, { view: 'work' }>
+}
 
 export type PaperRoute = {
+  tree?: PaperTreeRoute
+  draft?: { treeId?: string; revision?: number }
   directory?: PaperDirectoryRoute
   from?: PaperDirectoryRoute
   mine?: boolean
@@ -30,7 +38,24 @@ function directoryPath(route: PaperDirectoryRoute): string {
   return path + (query ? '?' + query : '')
 }
 
-export function paperPath({ directory, mine, id, commentId, disposition, from }: PaperRoute): string {
+export function treePath(tree: PaperTreeRoute, api = false): string {
+  const prefix = api ? '/api/v1/paper-works/' : '/papers/works/'
+  const path = prefix + encodeURIComponent(tree.workId) + '/trees/' + tree.treeId + '/' + tree.revision
+  const params = new URLSearchParams()
+  if (tree.point) params.set('point', tree.point)
+  else {
+    if (tree.node) params.set('node', tree.node)
+    if (tree.after) params.set('after', String(tree.after))
+  }
+  if (tree.disposition) params.set('disposition', tree.disposition)
+  if (tree.pending) params.set('pending', tree.pending)
+  if (!api && tree.from) params.set('from', directoryPath(tree.from))
+  return path + (params.size ? '?' + params : '')
+}
+
+export function paperPath({ directory, mine, id, commentId, disposition, from, draft, tree }: PaperRoute): string {
+  if (tree) return treePath(tree)
+  if (draft) return '/papers/mine/drafts' + (draft.treeId ? '/' + draft.treeId : '') + (draft.revision ? '/' + draft.revision : '')
   if (directory) return directoryPath(directory)
   const parts = ['papers']
   if (mine) parts.push('mine')
@@ -62,6 +87,7 @@ function parseDirectory(path: string, params: URLSearchParams): PaperRoute | nul
     const status = workProblemStatuses.find(value => value === params.get('status'))
     if (params.has('status') && !status) return null
     return { directory: { view: 'work', workId: work[1], status,
+      treeCursor: params.get('treeCursor') || undefined,
       problemCursor: params.get('problemCursor') || undefined, roundCursor: params.get('roundCursor') || undefined,
       q: params.get('q')?.trim() || undefined, cursor: params.get('cursor') || undefined } }
   }
@@ -69,7 +95,30 @@ function parseDirectory(path: string, params: URLSearchParams): PaperRoute | nul
 }
 
 export function parsePaperRoute(path: string, search: string): PaperRoute | null {
+  const draft = /^papers\/mine\/drafts(?:\/(new|[a-f\d]{24})(?:\/([1-9]\d*))?)?$/.exec(path)
+  if (draft) {
+    if (draft[2] && (draft[1] === 'new' || !Number.isSafeInteger(Number(draft[2])))) return null
+    return { mine: true, draft: { treeId: draft[1], revision: draft[2] ? Number(draft[2]) : undefined } }
+  }
   const params = new URLSearchParams(search)
+  const tree = /^papers\/works\/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)\/trees\/([0-9a-f]{24})\/([1-9]\d*)$/.exec(path)
+  if (tree) {
+    const [, workId, treeId, version] = tree
+    const revision = Number(version)
+    const node = params.get('node') ?? undefined
+    const point = params.get('point') ?? undefined
+    const after = Number(params.get('after') ?? 0)
+    const pending = params.get('pending') ?? undefined
+    const disposition = dispositions.find(kind => kind === params.get('disposition'))
+    if (!Number.isSafeInteger(revision) || !Number.isSafeInteger(after) || after < 0
+      || [node, point].some(v => v !== undefined && !/^[A-Za-z0-9_-]{1,96}$/.test(v))
+      || (pending !== undefined && pending !== 'true' && pending !== 'false')
+      || (params.has('disposition') && !disposition)) return null
+    const [source, filters] = params.get('from')?.split('?', 2) ?? []
+    const directory = source?.startsWith('/') ? parseDirectory(source.slice(1), new URLSearchParams(filters))?.directory : undefined
+    const from = directory?.view === 'work' && directory.workId === workId ? directory : undefined
+    return { tree: { workId, treeId, revision, node, point, after: after || undefined, disposition, pending, from } }
+  }
   if (path === 'papers/rounds' || path.startsWith('papers/works/')) return parseDirectory(path, params)
   if (path === 'papers' && !params.has('id') && !params.has('view') && (params.has('q') || params.has('cursor'))) {
     return { directory: { view: 'works', q: params.get('q')?.trim() || undefined, cursor: params.get('cursor') || undefined } }

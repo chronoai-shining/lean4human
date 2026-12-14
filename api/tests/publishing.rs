@@ -3846,6 +3846,26 @@ async fn admin_publication(scenario: PublicationPath) {
             )
             .await;
             assert_eq!(replayed, ready);
+            assert!(replayed.get("paperOrigin").is_none());
+            let publications = restarted.store.problems().await.unwrap();
+            let record = publications
+                .find_one(doc! {"problemId":name})
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!record.contains_key("paperOrigin"));
+            assert!(!record.contains_key("paperPreReview"));
+            assert!(record.contains_key("sourceReview"));
+            assert_eq!(
+                restarted
+                    .store
+                    .db
+                    .collection::<mongodb::bson::Document>("papers")
+                    .count_documents(doc! {})
+                    .await
+                    .unwrap(),
+                0
+            );
         }
         let ready_context = expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await;
         let rejected = expect(

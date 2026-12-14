@@ -4,10 +4,42 @@
 use vstd::prelude::*;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (if tree { leaf && selected && points } else { active }),
+))]
+pub(crate) fn executable(
+    tree: bool,
+    leaf: bool,
+    selected: bool,
+    points: bool,
+    active: bool,
+) -> bool {
+    if tree {
+        leaf && selected && points
+    } else {
+        active
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == (active && executable_stage && (selected is None || selected == Some(true))),
 ))]
 pub(crate) fn admitted(active: bool, executable_stage: bool, selected: Option<bool>) -> bool {
     active && executable_stage && selected.unwrap_or(true)
+}
+
+/// A second leaf can link a number, never take over its delivery.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (sibling && live && same_point && same_target && same_publication && unique_match),
+))]
+pub(crate) fn share_number(
+    sibling: bool,
+    live: bool,
+    same_point: bool,
+    same_target: bool,
+    same_publication: bool,
+    unique_match: bool,
+) -> bool {
+    sibling && live && same_point && same_target && same_publication && unique_match
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
