@@ -224,9 +224,9 @@ const shareStatuses = new Set(['verified', 'materializing', 'completed'])
 function RoundGraph({ paper, locale, copy, mine }: { paper: Paper; locale: Locale; copy: Copy; mine: boolean }) {
   const items = itemsFromPaper(paper.points, paper.planResults)
   if (!items.length) return null
-  const share = !mine && shareStatuses.has(paper.status) ? buildPaperWorkTrophySubject({
+  const share = !mine && (!paper.treeScope || paper.treeScope.public === true) && shareStatuses.has(paper.status) ? buildPaperWorkTrophySubject({
     locale, workId: paper.id, title: paper.title, identityConfirmed: Boolean(paper.paperIdentity),
-    sourceUrl: paper.paperIdentity ?? paper.sourceUrl, edgeCounts: paper.edgeCounts ?? countGraphItems(items),
+    sourceUrl: paper.paperIdentity ?? paper.sourceUrl ?? null, edgeCounts: paper.edgeCounts ?? countGraphItems(items),
     contributor: paper.contributor, addressedCommentCount: paper.addressedComments?.length,
     canonicalPath: paperHref(locale, { id: paper.id }), publicWork: true, includesPrivateReview: false,
   }) : null
@@ -315,7 +315,7 @@ function Detail({ locale, subject, id, route, copy, hash }: {
         {paper.canComment && <><a href="#paper-comments">{copy.comments}</a><a href="#paper-versions">{copy.versions}</a></>}
         {subject && paper.canReportConcern && <a href="#paper-concern">{copy.raiseConcern}</a>}
         {subject && <a href={paperHref(locale, { mine: true })}>{copy.mine}</a>}
-        <a href={paper.sourceUrl} target="_blank" rel="noopener noreferrer">{copy.original}<ArrowUpRight size={15} aria-hidden="true" /></a>
+        {paper.sourceUrl && <a href={paper.sourceUrl} target="_blank" rel="noopener noreferrer">{copy.original}<ArrowUpRight size={15} aria-hidden="true" /></a>}
       </nav>
       <LicenseNotice value={paper.contentLicense} copy={copy} locale={locale} />
       <details className="paper-source"><summary>{copy.sourceRecord}</summary>

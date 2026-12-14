@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { dispatchSchema, latestDelivery, overviewQuery, overviewSchema, presenceSchema, researchPath, researchSchema, researchTasks } from './adminPapers.ts'
+import { claimReplyRows, dispatchSchema, latestDelivery, overviewQuery, overviewSchema, presenceSchema, researchPath, researchSchema, researchTasks } from './adminPapers.ts'
 import { readAccountSample } from './account.ts'
 import { taskCountdown } from './paperAssignmentModel.ts'
 import { expectedSubjectHeader } from './account.ts'
@@ -335,6 +335,40 @@ test('task countdown uses sample time and monotonic elapsed time through the exa
   assert.equal(taskCountdown(observed, expires, 7_199_999), '00:00:01')
   assert.equal(taskCountdown(observed, expires, 7_200_000), null)
   assert.equal(taskCountdown(observed, expires, 7_201_000), null)
+})
+
+test('claim replies preserve concurrent calls, mixed versions and ticket expiry across a coverage gap', () => {
+  const observedAt = '2026-12-13T15:16:14Z'
+  const earlier = '2026-12-13T11:00:00Z'
+  const zero = { events: 0, accounts: 0 }
+  const one = { events: 1, accounts: 1 }
+  const history = {
+    observedAt, since: earlier, windowSeconds: 86400, complete: false, tasks: [],
+    coverage: { warmup: true, gap: true, truncated: false },
+    review: { requests: { events: 8, accounts: 2 }, empty: one, issued: one, resumed: one,
+      reports: zero, expired: one, cancelled: zero },
+    lastReviewAt: { requests: observedAt, empty: earlier, issued: earlier, resumed: observedAt,
+      reports: null, expired: earlier, cancelled: null },
+  }
+  const schema = researchSchema.shape.history.unwrap()
+  // Older servers still know about empty replies, but give no result for the other calls.
+  assert.deepEqual(claimReplyRows(schema.parse(history)), [{ key: 'empty', ...one, lastAt: earlier }])
+  assert.equal(claimReplyRows(schema.parse({ ...history, lastReviewAt: undefined }))[0].lastAt, undefined)
+  const claimReplies = {
+    ticket: { events: 4, accounts: 1, lastAt: observedAt },
+    empty: { ...one, lastAt: earlier },
+    restricted: { ...zero, lastAt: null },
+    unconfirmed: { ...one, lastAt: earlier },
+    unclassified: { events: 2, accounts: 1, lastAt: earlier },
+  }
+  const sample = schema.parse({ ...history, claimReplies })
+  assert.deepEqual(claimReplyRows(sample), Object.entries(claimReplies).map(([key, reply]) => ({ key, ...reply })))
+  assert.deepEqual(sample.review, history.review)
+  assert.equal(sample.lastReviewAt?.expired, earlier)
+  assert.equal(sample.complete, false)
+  for (const ticket of [undefined, { ...one, lastAt: 'yesterday' }, { ...one, accounts: -1, lastAt: observedAt }]) {
+    assert.equal(schema.safeParse({ ...history, claimReplies: { ...claimReplies, ticket } }).success, false)
+  }
 })
 
 test('research monitoring separates anonymous self-reports, subscriptions, accepted offers and formal tickets', async () => {

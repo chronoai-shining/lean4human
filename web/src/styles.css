@@ -272,6 +272,14 @@ button, a { touch-action: manipulation; }
 .agent-activity-list .account-contribution-list > li { padding-block: 0.875rem; }
 .agent-activity-list h2 { margin: 0 0 .4rem; font-size: 1.25rem; }
 .agent-activity-list .account-contribution-links { color: var(--muted); }
+.activity-evidence { display: grid; grid-template-columns: fit-content(11rem) minmax(0, 1fr); gap: .5rem 1rem; margin: .75rem 0; }
+.activity-evidence dt, .activity-evidence dd > span:not(.paper-status), .activity-evidence dd > p { color: var(--muted); font-size: .875rem; }
+.activity-evidence dd, .activity-evidence dd.account-contribution-links { margin: 0; }
+.activity-evidence dd.account-contribution-links { align-items: center; }
+@media (max-width: 36rem) {
+  .activity-evidence { grid-template-columns: minmax(0, 1fr); gap: .125rem; }
+  .activity-evidence dd + dt { margin-top: .625rem; }
+}
 .agent-activity-list details { margin-block: .65rem; }
 .agent-activity-list summary { cursor: pointer; }
 .agent-activity-list p { white-space: pre-line; }

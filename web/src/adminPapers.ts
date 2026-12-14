@@ -37,6 +37,7 @@ const deliveryTimes = z.record(z.enum(deliveryEvents), time.nullable())
 const task = z.enum(researchTasks)
 const state = z.enum(researchStates)
 const totals = z.object({ events: count, accounts: count })
+const claimResults = ['ticket', 'empty', 'restricted', 'unconfirmed', 'unclassified'] as const
 const reason = z.enum(['active', 'no_candidates', 'not_subscribed', 'ineligible', 'recent', 'daily_limit',
   'unavailable', 'disconnected', 'heartbeat_timeout', 'released', 'unknown'])
 export const researchSchema = z.object({
@@ -63,6 +64,7 @@ export const researchSchema = z.object({
     observedAt: time, since: time.nullable(), complete: z.boolean(), windowSeconds: z.literal(86400),
     windowStart: time.optional(),
     coverage: z.object({ warmup: z.boolean(), gap: z.boolean(), truncated: z.boolean() }).optional(),
+    claimReplies: z.record(z.enum(claimResults), totals.extend({ lastAt: time.nullable() })).optional(),
     lastReviewAt: z.object({
       requests: time.nullable(), empty: time.nullable(), issued: time.nullable(),
       resumed: time.nullable(), reports: time.nullable(),
@@ -78,6 +80,12 @@ export const researchSchema = z.object({
     }),
   }).nullable(),
 })
+
+export function claimReplyRows({ claimReplies, review, lastReviewAt }: NonNullable<z.infer<typeof researchSchema>['history']>) {
+  // Empty is the only reply that older servers identified separately.
+  if (!claimReplies) return [{ key: 'empty' as const, ...review.empty, lastAt: lastReviewAt?.empty }]
+  return claimResults.map(key => ({ key, ...claimReplies[key] }))
+}
 
 // A timestamp can cover several deliveries. Keep ties without inventing an order.
 export function latestDelivery(times?: z.infer<typeof deliveryTimes>) {

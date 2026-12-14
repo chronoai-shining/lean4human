@@ -239,6 +239,32 @@ pub fn research_heartbeat(
     )
 }
 
+pub enum ClaimReply {
+    Ticket,
+    Empty,
+    Restricted,
+    Unconfirmed,
+}
+
+/// A transport failure cannot rule out a committed reservation.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    (r is Ticket) == (success && ticket),
+    (r is Empty) == (success && !ticket && empty),
+    (r is Restricted) == (!success && forbidden),
+    (r is Unconfirmed) == ((!success && !forbidden) || (success && !ticket && !empty)),
+))]
+pub fn claim_reply(success: bool, ticket: bool, empty: bool, forbidden: bool) -> ClaimReply {
+    if success && ticket {
+        ClaimReply::Ticket
+    } else if success && empty {
+        ClaimReply::Empty
+    } else if !success && forbidden {
+        ClaimReply::Restricted
+    } else {
+        ClaimReply::Unconfirmed
+    }
+}
+
 pub enum ResearchIntake {
     Online,
     Unknown,

@@ -1,15 +1,47 @@
 import { ArrowLeft, ArrowRight } from 'lucide-react'
 import type { z } from 'zod'
-import { deliveryEvents, latestDelivery, researchStates, researchTasks, type researchSchema, type ResearchFilters } from './adminPapers'
+import { claimReplyRows, deliveryEvents, latestDelivery, researchStates, researchTasks, type researchSchema, type ResearchFilters } from './adminPapers'
 import type { Locale } from './locale'
 import { messages } from './messages'
 
 type Data = z.infer<typeof researchSchema>
 type History = NonNullable<Data['history']>
 type Filters = { filters: ResearchFilters; onFilter: (filters: ResearchFilters) => void }
-type Units = { copy: Record<string, string>; stamp: (iso: string | null) => React.ReactNode; number: (n?: number) => string }
+type Units = {
+  copy: Record<string, string>; stamp: (iso: string | null) => React.ReactNode; number: (n?: number) => string
+  amount: (n: History['review']['requests']) => React.ReactNode
+}
 
-const reviewEvents = ['requests', 'empty', 'issued', 'resumed', 'reports', 'expired', 'cancelled'] as const
+const ticketEvents = ['issued', 'resumed', 'reports', 'expired', 'cancelled'] as const
+
+function ReviewActivity({ history, units }: { history: History; units: Units }) {
+  const { copy, stamp, amount } = units
+  const latest = (at?: string | null) => at === null ? copy.noRecentEvent : stamp(at ?? null)
+  const requests = { key: 'requests', ...history.review.requests, lastAt: history.lastReviewAt?.requests }
+  return <>
+    <h4>{copy.latestReview}</h4>
+    <p className="admin-sampled">{copy.claimDefinition} {!history.complete && <strong>{copy.claimGap}</strong>}</p>
+    {!history.claimReplies && <p>{copy.claimRepliesUnavailable}</p>}
+    <dl className="research-replies">
+      {[requests, ...claimReplyRows(history)].map(row =>
+        <div key={row.key}>
+          <dt className={row.key === 'unconfirmed' && row.events > 0 ? 'research-lost' : undefined}>
+            {copy['claims_' + row.key]}
+          </dt>
+          <dd>{amount(row)}</dd>
+          <dd><small>{latest(row.lastAt)}</small></dd>
+          <dd>{copy['claimHint_' + row.key]}</dd>
+        </div>)}
+    </dl>
+    <h4>{copy.reviewHistory}</h4>
+    <dl className="admin-load research-latest">{ticketEvents.map(key =>
+      <div key={key}><dt>{copy['claims_' + key]}</dt>
+        <dd>{amount(history.review[key])}
+          <small className="research-event-time">{latest(history.lastReviewAt?.[key])}</small>
+        </dd></div>
+    )}</dl>
+  </>
+}
 
 function Intake({ subscriptions, units }: { subscriptions: Data['subscriptions']; units: Units }) {
   const { copy, number } = units
@@ -95,23 +127,13 @@ function Current({ data, units }: { data: Data; units: Units }) {
       {copy.workers} {number(reviewActor.load.busyWorkers)} / {number(reviewActor.load.totalWorkers)}　
       {copy.pendingAccounts} {number(reviewActor.load.pendingAccounts)} / {number(reviewActor.load.accountLimit)}
     </p>}
-    {data.history && <>
-      <h4>{copy.latestReview}</h4>
-      <dl className="admin-load research-latest">{reviewEvents.map(key => {
-        const last = data.history?.lastReviewAt?.[key]
-        return <div key={key}><dt>{copy['claims_' + key]}</dt>
-          <dd>{number(data.history?.review[key].events)}
-            <small>{last === null ? copy.noRecentEvent : stamp(last ?? null)}</small>
-          </dd></div>
-      })}</dl>
-    </>}
+    {data.history && <ReviewActivity history={data.history} units={units} />}
   </>
 }
 
 function Recent({ history, units, locale }: { history: History; units: Units; locale: Locale }) {
-  const { copy, stamp, number } = units
+  const { copy, stamp, amount, number } = units
   const rate = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 })
-  const amount = (n: History['review']['requests']) => <>{number(n.events)} <small>/ {number(n.accounts)}</small></>
   return <details className="research-history">
     <summary>{copy.recentHistory} {!history.complete && <span>{copy.partialHistory}</span>}</summary>
     <p className="admin-sampled">{copy.eventDefinition}</p>
@@ -130,9 +152,6 @@ function Recent({ history, units, locale }: { history: History; units: Units; lo
       </table>
     </div>
     <p className="admin-sampled">{copy.rateDefinition}</p>
-    <h4>{copy.reviewHistory}</h4>
-    <dl className="admin-load">{reviewEvents.map(key =>
-      <div key={key}><dt>{copy['claims_' + key]}</dt><dd>{amount(history.review[key])}</dd></div>)}</dl>
   </details>
 }
 
@@ -174,10 +193,11 @@ export function ResearchDispatch({ locale, data, loading, failed, changing, filt
 }) {
   const copy = messages(locale, 'adminPapers')
   const date = new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'medium' })
+  const number = (n?: number) => n === undefined ? copy.unknown : n.toLocaleString(locale)
   const units: Units = {
-    copy,
+    copy, number,
     stamp: iso => iso ? <time dateTime={iso}>{date.format(new Date(iso))}</time> : copy.unknown,
-    number: n => n === undefined ? copy.unknown : n.toLocaleString(locale),
+    amount: n => <>{number(n.events)} <small>/ {number(n.accounts)}</small></>,
   }
   return <>
     {data && <>

@@ -364,6 +364,7 @@ test('honor receipts decode when present and each links one step to its evidence
   const [proved, paper, review] = enriched.milestones.map(milestone => milestone.evidence!)
   assert.equal(honorEvidenceHref('en', proved), problemHref('en', proof.problemId) + '#disproofs')
   assert.equal(honorEvidenceHref('zh', { ...proved, verdict: 'proved' }), problemHref('zh', proof.problemId) + '#proofs')
+  assert.equal(honorEvidenceHref('zh', { ...proved, verdict: undefined }), problemHref('zh', proof.problemId))
   assert.equal(honorEvidenceHref('en', paper), paperHref('en', { id: roundId.toLowerCase() }))
   assert.equal(honorEvidenceHref('en', review, 'private_only'), pageHref('en', 'account/agent-activity'))
   assert.equal(honorEvidenceHref('en', { targetKind: 'paper_activity', targetId: roundId }), pageHref('en', 'account/agent-activity'))

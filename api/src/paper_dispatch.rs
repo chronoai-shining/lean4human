@@ -258,30 +258,34 @@ pub(crate) async fn snapshot(app: &App) -> Result<Value> {
     Ok(serde_json::json!({"state":state,"leaseUntil":until,"load":load}))
 }
 
-// verus-boundary 4c3a1b51a3f75f190636e034d945d207f0e7710ca5933d6f81c79ebf54c5e272 Observe the completed dispatch request separately from assignment decisions and return the original reply.
+// verus-boundary c7439b97b8cde56a05ca0bb185baa41f85c7781eb9c4733dcb998dbe79133898 Forward the claim response to the existing per-call observer.
 pub(crate) async fn claim(app: &App, account: &str) -> Result<Value> {
-    claim_with_options(app, account, false).await
+    let answer = request(app, account).await;
+    crate::live::history::observe_claim(app, account, answer).await
 }
 
-// verus-boundary c8e8d36bb12c483131b1c65c77375fdd016f2ea1448da9678809c151116a3d85 Project the original response protocol for clients without tree support, including same-account retries.
+// verus-boundary ed66cf78b568e16e3bf579b0743a09e8c5c63bdf667775644f12a7eb37d0b174 Forward tree-capable callers and observe only the reply being returned.
 pub(crate) async fn claim_with_options(app: &App, account: &str, trees: bool) -> Result<Value> {
-    let answer = request(app, account, trees).await.map(|task| {
-        if !trees && task["paper"]["treeScope"].is_object() {
+    if !trees {
+        return claim(app, account).await;
+    }
+    let answer = request_with_options(app, account, true).await;
+    crate::live::history::observe_claim(app, account, answer).await
+}
+
+// verus-boundary 5af16b69269716a67a664d33ed8bdd45b26bb55682cb13172c7f1952551bca89 Project the original response protocol for clients without tree support, including same-account retries.
+async fn request(app: &App, account: &str) -> Result<Value> {
+    request_with_options(app, account, false).await.map(|task| {
+        if task["paper"]["treeScope"].is_object() {
             serde_json::json!({"paper":null})
         } else {
             task
         }
-    });
-    let kind = match &answer {
-        Ok(v) if v.get("assignmentId").is_none() => "empty",
-        _ => "requests",
-    };
-    crate::live::history::notice(app, account, kind).await;
-    answer
+    })
 }
 
-// verus-boundary 78f71ea159650bc90a63121dd1da828a3ce84d186998ada0cbe273ed48529ec9 Read or start the dispatch node and route a request to the lease holder.
-async fn request(app: &App, account: &str, trees: bool) -> Result<Value> {
+// verus-boundary 33137fc2fa7f95a6e1125bb7ebf0ee99e39eb47f0bab494f27541560b0b2062c Read or start the dispatch node and route a request to the lease holder.
+async fn request_with_options(app: &App, account: &str, trees: bool) -> Result<Value> {
     // Complete the existing index initialization before publishing or calling a host.
     // Index building on a fresh deployment must not consume message or lease time.
     papers::collection(app).await?;
