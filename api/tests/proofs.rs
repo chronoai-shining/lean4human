@@ -1580,6 +1580,94 @@ async fn recovery_fills_only_missing_dates_once_per_verified_pr() {
     app.store.db.drop().await.unwrap();
 }
 
+#[test]
+fn receipt_window_accepts_only_complete_safe_suffixes() {
+    use crate::runtime_policy::receipt_window;
+    for (n, len) in [
+        (0, 0),
+        (1, 1),
+        (127, 127),
+        (128, 128),
+        (500, 128),
+        (9007199254740991, 128),
+    ] {
+        assert!(receipt_window(n, len, true));
+        assert!(!receipt_window(n, len, false));
+        assert!(!receipt_window(n, len + 1, true));
+        if len > 0 {
+            assert!(!receipt_window(n, len - 1, true));
+        }
+    }
+    assert!(!receipt_window(9007199254740992, 128, true));
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn receipt_window_survives_missed_notices_and_skips_unpublished_problems() {
+    use crate::live::receipts::changed;
+    use crate::test_http::public_stats::{snapshot, visible, Replica};
+    use tokio::time::Instant;
+    let settings = mongo_settings();
+    let writer = app(&settings).await;
+    let peer = app(&settings).await;
+    let other = CANONICAL_ID.replace("7A3C", "7A3D");
+    let draft = CANONICAL_ID.replace("7A3C", "7A3E");
+    let mut rows = vec![];
+    for id in [CANONICAL_ID, &other, &draft] {
+        let mut row = ready_problem(id);
+        row.insert("publicEvidence", doc! {"version":1_i64,"status":"proved"});
+        if id == draft {
+            row.insert("stage", "draft");
+        }
+        rows.push(row);
+    }
+    writer
+        .store
+        .problems()
+        .await
+        .unwrap()
+        .insert_many(rows)
+        .await
+        .unwrap();
+    changed(&writer, &draft).await;
+    changed(&writer, &other).await;
+    changed(&peer, &other).await;
+    for _ in 0..64 {
+        tokio::join!(changed(&writer, CANONICAL_ID), changed(&peer, CANONICAL_ID));
+    }
+    let restarted = Replica::start(app(&settings).await).await;
+    let mut stream = restarted.subscribe("/api/v1/problems/receipts/live").await;
+    let frame = visible(
+        Instant::now(),
+        "receipt window after offline burst",
+        snapshot(&mut stream, |v| v["sequence"].is_number()),
+    )
+    .await;
+    assert_eq!(frame["sequence"], 130);
+    assert_eq!(frame["problemIds"], json!(vec![CANONICAL_ID; 128]));
+    let prior_epoch = frame["epoch"].clone();
+    writer
+        .store
+        .db
+        .collection::<Document>("publicReceiptChanges")
+        .drop()
+        .await
+        .unwrap();
+    let mut reset = restarted.subscribe("/api/v1/problems/receipts/live").await;
+    let fresh = visible(
+        Instant::now(),
+        "receipt epoch reset",
+        snapshot(&mut reset, |v| v["sequence"] == 0),
+    )
+    .await;
+    assert_ne!(fresh["epoch"], prior_epoch);
+    assert_eq!(fresh["problemIds"], json!([]));
+    reset.close(None).await.unwrap();
+    stream.close(None).await.unwrap();
+    restarted.stop().await;
+    writer.store.db.drop().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
 async fn shared_stats_decision_and_first_solution_reach_remote_readers() {
@@ -1607,6 +1695,15 @@ async fn shared_stats_decision_and_first_solution_reach_remote_readers() {
         async { Replica::start(app(&settings).await).await }
     );
     let mut ledger = b.subscribe("/api/v1/problems/overview/live").await;
+    let path = "/api/v1/problems/receipts/live";
+    let mut receipts = b.subscribe(path).await;
+    let empty = visible(
+        Instant::now(),
+        "initial receipt window",
+        snapshot(&mut receipts, |v| v["sequence"] == 0),
+    )
+    .await;
+    assert_eq!(empty["problemIds"], json!([]));
     let mut board = c.subscribe("/api/v1/leaderboard/live").await;
     let mut hot = c.subscribe("/api/v1/problems/hot/live?locale=en").await;
     visible(Instant::now(), "initial proof views", async {
@@ -1632,9 +1729,20 @@ async fn shared_stats_decision_and_first_solution_reach_remote_readers() {
         "pullRequestNumber":"25","author":{"githubId":AUTHOR,"login":"solver"},
         "receiptEvidence": verified_receipt_fixture(),
     };
+    let start = Instant::now();
     publish_receipt(&writer, &run, citation.clone())
         .await
         .unwrap();
+    let first = visible(
+        start,
+        "receipt A -> B",
+        snapshot(&mut receipts, |v| v["sequence"] == 1),
+    )
+    .await;
+    assert_eq!(
+        first,
+        json!({"epoch":empty["epoch"], "sequence":1,"problemIds":[CANONICAL_ID]})
+    );
     let committed = Instant::now();
     tokio::join!(
         visible(
@@ -1659,6 +1767,12 @@ async fn shared_stats_decision_and_first_solution_reach_remote_readers() {
         .save_first_solution(&writer, &problem, &accepted)
         .await
         .unwrap();
+    visible(
+        Instant::now(),
+        "acceptance A -> B",
+        snapshot(&mut receipts, |v| v["sequence"] == 2),
+    )
+    .await;
     let committed = Instant::now();
     tokio::join!(
         visible(
@@ -1675,6 +1789,25 @@ async fn shared_stats_decision_and_first_solution_reach_remote_readers() {
                 && v["recentHighlights"][0]["problemId"] == CANONICAL_ID)
         )
     );
+    receipts.close(None).await.unwrap();
+    let mut later = citation.clone();
+    later.insert("proofSha", "f".repeat(40));
+    later.insert("verdict", "disproved");
+    let start = Instant::now();
+    publish_receipt(&writer, &run, later).await.unwrap();
+    let mut resumed = c.subscribe(path).await;
+    let latest = visible(
+        start,
+        "follow-up A -> reconnected C",
+        snapshot(&mut resumed, |v| v["sequence"] == 3),
+    )
+    .await;
+    assert_eq!(latest["epoch"], empty["epoch"]);
+    assert_eq!(
+        latest["problemIds"],
+        json!([CANONICAL_ID, CANONICAL_ID, CANONICAL_ID])
+    );
+    resumed.close(None).await.unwrap();
     publish_receipt(&writer, &run, citation).await.unwrap();
     registration
         .save_first_solution(&writer, &problem, &accepted)
