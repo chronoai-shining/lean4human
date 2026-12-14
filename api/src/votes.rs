@@ -405,8 +405,8 @@ struct HotRow {
     published_at: Option<DateTime>,
     vote_count: u64,
     tags: Vec<crate::tags::Tag>,
-    #[serde(default)]
-    references: Vec<crate::publishing::Reference>,
+    #[serde(flatten)]
+    literature: problems::LiteratureRow,
     localized: HashMap<String, HotDisplay>,
 }
 
@@ -458,7 +458,7 @@ impl SnapshotSource for HotProblemsSource {
     }
 }
 
-// verus-boundary ae00d7557c5e73b1c97bb57781467339113afa0364190f3693f0528928badea8 Merge MongoDB catalog, receipt and indexed ballot streams for the hot_order ranking, fetch bounded display rows and decode the cursor.
+// verus-boundary bbc6da98f58c0cc788e2ac5ef8b7df27b676d8ab221cc641d2d50b4151c56c60 Merge MongoDB catalog, receipt and indexed ballot streams for the hot_order ranking, fetch bounded display rows and decode the cursor.
 async fn ranked_problems(
     catalog: &Collection<Document>,
     touched: Option<&[String]>,
@@ -521,6 +521,7 @@ async fn ranked_problems(
             problems::display_tag_fields(),
             doc! {"$project": {
                 "problemId": 1, "publishedAt": 1, "voteCount": 1, "references": 1,
+                "targetRegistration.authors": 1,
                 "tags": {"$ifNull": ["$tags", []]}, "localized": localized
             }},
         ])
@@ -558,7 +559,7 @@ impl RankedProblem {
         )
     }
 
-    // verus-boundary cd9a491af3add772f95c67fcb6b6984a0a97b8491d150d0b037e22c574199f21 Translate a MongoDB row into per-locale hot-problem response values.
+    // verus-boundary 365e8237b00a0fe62c51aac61c8b618cfc7eb8be56ff279b230536b2fb578184 Translate a MongoDB row into per-locale hot-problem response values.
     fn from_row(row: HotRow) -> Result<Self> {
         let problem_id = public_problem_id(row.problem_id)?;
         let mut localized = HashMap::new();
@@ -566,7 +567,7 @@ impl RankedProblem {
         for locale in &LOCALES.locales {
             let code = locale.code.as_str();
             let display = displays.remove(code).ok_or(UNAVAILABLE)?;
-            let literature = crate::publishing::literature(&row.references, code, None);
+            let literature = row.literature.public(code);
             let mut tags = row.tags.clone();
             literature.append_tags(&mut tags, crate::problems::ProofStatus::Unproved);
             localized.insert(

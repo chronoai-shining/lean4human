@@ -93,6 +93,21 @@ test('literature origin combines the proposer byline with its referenced citatio
   assert.equal(resolveProblemLiteratureOrigin({ ...input, references: [references[0], { citation: byline }] }), byline)
 })
 
+test('registered authors have their own credit when the proposition lacks a proposer', () => {
+  const input = { locale: 'en' as const, copy: {
+    originalAuthors: 'Original authors: {names}', sourcePublishedInYear: 'Source published in {year}',
+    proposedByYear: 'Proposed by {names} in {year}',
+  } }
+  const literature: Literature = { roles: [], originalAuthors: ['Tong Niu', 'B. Lee'] }
+  assert.equal(resolveProblemLiteratureOrigin({ ...input, literature, source: 'Section 5.2' }),
+    'Original authors: Tong Niu and B. Lee — Section 5.2')
+  literature.origin = { proposers: [], sourceYear: 2026, referenceIndex: 1 }
+  assert.equal(resolveProblemLiteratureOrigin({ ...input, literature }),
+    'Original authors: Tong Niu and B. Lee · Source published in 2026')
+  literature.origin = { proposers: ['John Isbell'], year: 1957, referenceIndex: 0 }
+  assert.equal(resolveProblemLiteratureOrigin({ ...input, literature }), 'Proposed by John Isbell in 1957')
+})
+
 test('literature origin falls back to a legacy source and then the first reference', () => {
   const input = { locale: 'en' as const, literature: { roles: [] }, copy: {} }
   const references = [{ citation: ' Noether, Ideal Theory ', locator: ' § 2 ' }, { citation: 'Another reference' }]

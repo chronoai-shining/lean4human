@@ -7,8 +7,7 @@ import { externalSource, hasPublicProblem, type EdgeCounts, type PaperPoint, typ
 // draws the same chart.
 
 export type GraphFilter = GraphKind | 'all'
-// admission: a new problem whose repository has not passed admission yet.
-export type GraphStatus = 'proved' | 'disproved' | 'unproved' | 'unknown' | 'admission'
+export type GraphStatus = 'proved' | 'disproved' | 'unproved' | 'unknown' | 'admission' | 'failed' | 'preparation-failed' | 'deleted'
 
 export type GraphItem = {
   key: string
@@ -48,7 +47,11 @@ function uniqueKeys(locators: string[]) {
 
 function problemStatus(kind: GraphKind, problemId?: string, status?: TopologyEdge['problemStatus'], stage?: string): GraphStatus | undefined {
   if (kind === 'external' || kind === 'derived') return undefined
-  if (kind === 'create' && (!problemId || (stage !== undefined && stage !== 'ready'))) return 'admission'
+  if (kind === 'create') {
+    if (stage === 'failed' || stage === 'preparation-failed' || stage === 'deleted') return stage
+    if (stage === 'queued' || stage === 'preparing' || stage === 'provisioning') return 'admission'
+    if (!problemId || (stage !== undefined && stage !== 'ready')) return 'unknown'
+  }
   return status ?? 'unknown'
 }
 
@@ -81,6 +84,19 @@ export function itemsFromWorkProblems(problems: PaperWorkDetail['problems']): Gr
     key: keys[index], locator: problem.locator ?? problem.problemId, label: cleanLabel(problem.locator ?? undefined, problem.title),
     kind: 'local', problemId: problem.problemId, problemTitle: problem.title, status: problem.status, publicProblem: true,
   }))
+}
+
+// The latest submission may differ from the round whose receipts produced these edges.
+export function workGraph({ work, topology, problems }: Pick<PaperWorkDetail, 'work' | 'topology' | 'problems'>) {
+  const chart = topology?.edges.length ? topology : undefined
+  const items = chart ? itemsFromTopology(chart.edges) : itemsFromWorkProblems(problems)
+  return {
+    items,
+    counts: work.edgeCounts ?? (chart ? countGraphItems(items) : undefined),
+    roundId: chart?.roundId,
+    contributor: chart?.contributor,
+    corrections: chart?.addressedCommentCount ?? 0,
+  }
 }
 
 // A round's confirmed plan results in inventory order. Undecided items have no edge yet.

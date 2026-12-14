@@ -17,6 +17,7 @@ export type ProblemOrigin = { proposers: string[]; year?: number; sourceYear?: n
 
 export type Literature = {
   origin?: ProblemOrigin
+  originalAuthors?: string[]
   roles: LiteratureRole[]
   openAsOf?: string
   contribution?: {
@@ -41,8 +42,20 @@ export function attributionCorrectionHref(
   return issue.href
 }
 
+function formatNames(names: string[], locale: Locale) {
+  return locale === 'zh' ? names.join('、') : new Intl.ListFormat(locale).format(names)
+}
+
+export function literatureByline(literature: Literature | undefined, locale: Locale, copy: Record<string, string>) {
+  const origin = literature?.origin
+  const credit = origin && originByline(origin, locale, copy)
+  if (origin?.proposers.length || !literature?.originalAuthors?.length) return credit
+  const authors = copy.originalAuthors.replace('{names}', () => formatNames(literature.originalAuthors!, locale))
+  return credit ? authors + ' · ' + credit : authors
+}
+
 export function originByline(origin: ProblemOrigin, locale: Locale, copy: Record<string, string>) {
-  const names = locale === 'zh' ? origin.proposers.join('、') : new Intl.ListFormat(locale).format(origin.proposers)
+  const names = formatNames(origin.proposers, locale)
   let template = copy.proposedBy
   if (origin.year !== undefined) template = names ? copy.proposedByYear : copy.proposedInYear
   else if (origin.sourceYear !== undefined) template = names ? copy.proposedBySourceYear : copy.sourcePublishedInYear
@@ -76,7 +89,9 @@ export function contributionEvidence(problem: ProblemDetail) {
 export function validLiterature(value: unknown): boolean {
   if (value === undefined) return true // Pages served before literature was recorded.
   if (!value || typeof value !== 'object') return false
-  const { roles, openAsOf, contribution, origin } = value as Partial<Literature>
+  const { roles, openAsOf, contribution, origin, originalAuthors } = value as Partial<Literature>
+  if (originalAuthors !== undefined && (!Array.isArray(originalAuthors) || !originalAuthors.length
+    || !originalAuthors.every(name => typeof name === 'string' && name.trim().length > 0))) return false
   if (!Array.isArray(roles) || !roles.every(role => backgroundFilters.some(key => key !== 'unknown' && key === role))) return false
   if (origin !== undefined) {
     if (!origin || !Array.isArray(origin.proposers) || !origin.proposers.every(name => typeof name === 'string' && name.trim().length > 0)) return false

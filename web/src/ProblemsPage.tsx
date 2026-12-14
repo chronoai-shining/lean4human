@@ -235,7 +235,7 @@ function CatalogRow({ problem, locale, filters }: {
     <div className="catalog-row-summary">
       <div className="catalog-row-main">
         <a href={href} className="catalog-row-link"><strong>{problem.title}</strong></a>
-        <OriginByline locale={locale} origin={problem.literature?.origin} articleHref={href} />
+        <OriginByline locale={locale} literature={problem.literature} articleHref={href} />
         <ProblemContext literature={problem.literature} locale={locale} status={problem.status} />
         <InlineInscriptionBadge locale={locale} status={problem.status} inscription={problem.inscription} />
         <div className="catalog-row-record">
@@ -329,7 +329,7 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
     {back}
     <header className="problem-title">
       <h1>{problem.title}</h1>
-      <OriginByline locale={locale} origin={problem.literature?.origin}
+      <OriginByline locale={locale} literature={problem.literature}
         locator={problem.literature?.origin && problem.references[problem.literature.origin.referenceIndex]?.locator} />
       <div className="problem-actions">
         <a className="primary-button" href={settled ? '#' + action : contributeUrl}>
@@ -459,7 +459,7 @@ function ProofContribution({ locale, problem }: { locale: Locale; problem: Probl
     <header className="problem-title">
       <h1>{problem.acceptedSolution ? t.updateSolution : t.contributeProof}</h1>
       <p className="contribution-problem-name">{problem.title}</p>
-      <OriginByline locale={locale} origin={problem.literature?.origin} articleHref={problemHref(locale, problem.problemId)} />
+      <OriginByline locale={locale} literature={problem.literature} articleHref={problemHref(locale, problem.problemId)} />
       <span className="catalog-identifier">{problem.problemId}</span>
       <SolutionAcceptance problem={problem} copy={t} locale={locale} />
           <a className="catalog-text-link" rel="noreferrer" href={attributionCorrectionHref(
