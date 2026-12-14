@@ -306,7 +306,7 @@ async fn references(
 #[utoipa::path(get,path="/api/v1/account/paper-trees/{id}/locations",operation_id="readPaperLocations",
 params(("id"=String,Path),("revision"=i64,Query),("node"=String,Query)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),
 responses((status=200,description="Own chapter positions, current location revision and authorized original references."),(status=404,description="Inaccessible revision.")))]
-// verus-boundary d80077b4542c4d4493cf435da4e03310f50f731573a474fe4eabc8dcaca78d00 Authenticates the editor and returns one chapter's position, file and source data.
+// verus-boundary 76cffeb1c33030ee091855922a9a6de0d5646470d98a223dc40b121d0e5b985d Authenticates the editor and returns one chapter's positions, file, configured upload availability and source data.
 pub(in crate::papers) async fn read(
     State(a): State<App>,
     h: HeaderMap,
