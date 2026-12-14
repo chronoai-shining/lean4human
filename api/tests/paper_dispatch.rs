@@ -88,8 +88,9 @@ async fn accepted_review_is_preferred_after_existing_tickets_and_can_fall_back()
             .await
             .unwrap()
             .unwrap();
+        let route = ledger::test_route(account);
         for action in ["received", "accept"] {
-            ledger::apply(&app, account, action, &event.delivery_id, action)
+            ledger::apply(&app, &route, action, &event.delivery_id, action)
                 .await
                 .unwrap()
                 .unwrap();

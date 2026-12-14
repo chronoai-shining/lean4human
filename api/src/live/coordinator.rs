@@ -1,5 +1,5 @@
 //! Cross-replica Kameo mailbox for authenticated research offers.
-use super::ledger::{self, Candidate, Delivery};
+use super::ledger::{self, Candidate, Delivery, Route};
 use crate::{ApiError, App, Application, Result, StatusCode};
 use kameo::prelude::*;
 use mongodb::{
@@ -18,7 +18,7 @@ const DOWN: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "research_dispatch_unavailable",
 );
-pub(super) const OWNER: &str = "offer-owner";
+pub(super) const OWNER: &str = "offer-owner-v2";
 const LEASE_MS: i64 = 8_000;
 
 #[derive(Clone, Default)]
@@ -39,7 +39,7 @@ struct Scheduler {
 // Compact event identifiers keep even the largest public snapshot in one RPC.
 #[derive(Serialize, Deserialize)]
 struct Request {
-    account: String,
+    route: Route,
     events: Vec<String>,
 }
 
@@ -57,7 +57,7 @@ impl Actor for Scheduler {
 impl Message<Request> for Scheduler {
     type Reply = std::result::Result<Option<Delivery>, ()>;
 
-    // verus-boundary e904ff1d2051ec393478f20775858d8ddf6662ccba2d96486ef150a4fc2cdb49 Renew the conditional MongoDB owner lease and decode Kameo event identifiers for the time-fenced ledger call.
+    // verus-boundary deb29300a01bafbec1111268284ec0b91fc98e1892c17f1238b49c41844f0f9a Renew the conditional MongoDB owner lease and decode Kameo event identifiers for the time-fenced ledger call.
     async fn handle(&mut self, msg: Request, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let app = self.app.upgrade().ok_or(())?;
         let row = app
@@ -65,7 +65,12 @@ impl Message<Request> for Scheduler {
             .durable_collection("researchDispatch")
             .find_one_and_update(
                 doc! {"_id":OWNER,"instance":&self.id,"$expr":{"$gt":["$until","$$NOW"]}},
-                vec![doc! {"$set":{"until":{"$add":["$$NOW",LEASE_MS]}}}],
+                // Check ownership on every offer, but avoid a second journaled
+                // write for each arrival in a burst while the lease is fresh.
+                vec![doc! {"$set":{"until":{"$cond":[
+                    {"$lte":["$until",{"$add":["$$NOW",LEASE_MS / 2]}]},
+                    {"$add":["$$NOW",LEASE_MS]},"$until"
+                ]}}}],
             )
             .return_document(ReturnDocument::After)
             .await
@@ -79,7 +84,7 @@ impl Message<Request> for Scheduler {
             let id = parts.next().ok_or(())?.to_owned();
             choices.push(Candidate { task, id, event_id });
         }
-        ledger::fenced_offer(&app, &msg.account, &choices, until)
+        ledger::fenced_offer(&app, &msg.route, &choices, until)
             .await
             .map_err(|_| ())
     }
@@ -148,13 +153,13 @@ impl Node {
         }
     }
 
-    // verus-boundary 3c9610cc0e549d88e9f0cbb81a1b8a8a0f996354ab7422e32bd9260f23186f8f Send directly or decode and dial the MongoDB-selected Kameo reference and relay the reply.
+    // verus-boundary bdd5876480d2e4bca87faa9ca469a0a2797b034a01367596500fb9ea12bc7667 Send directly or decode and dial the MongoDB-selected Kameo reference and relay the reply.
     async fn send(&self, app: &App, owner: &Document, msg: &Request) -> Result<Option<Delivery>> {
         if owner.get_str("instance").map_err(|_| DOWN)? == self.id {
             return self
                 .actor
                 .ask(Request {
-                    account: msg.account.clone(),
+                    route: msg.route.clone(),
                     events: msg.events.clone(),
                 })
                 .await
@@ -179,10 +184,10 @@ impl Node {
 const UNREACHABLE: ApiError =
     ApiError(StatusCode::SERVICE_UNAVAILABLE, "research_host_unreachable");
 
-// verus-boundary b2dc1f1fa3df5366e00193beaad4ea7d8b3cfaaccc57b2143f93416cbb769d0e Initialize a single mailbox, relay offers, and read the durable ledger after an uncertain transport reply.
+// verus-boundary 5d987c247f4365f3bdfe5d916cc17635f74169da783133155a930a08992a5cc4 Initialize a single mailbox, relay offers, and read the durable ledger after an uncertain transport reply.
 pub(super) async fn offer(
     app: &App,
-    account: &str,
+    route: &Route,
     choices: Vec<Candidate>,
 ) -> Result<Option<Delivery>> {
     let cell = &app.research_coordinator.0;
@@ -195,7 +200,7 @@ pub(super) async fn offer(
     }
     let node = cell.get().ok_or(DOWN)?;
     let msg = Request {
-        account: account.into(),
+        route: route.clone(),
         events: choices.into_iter().map(|c| c.event_id).collect(),
     };
     let owner = node.owner(app).await?;
@@ -210,7 +215,7 @@ pub(super) async fn offer(
     };
     match result {
         Ok(delivery) => Ok(delivery),
-        Err(e) => ledger::current(app, account).await?.map(Some).ok_or(e),
+        Err(e) => ledger::current(app, route).await?.map(Some).ok_or(e),
     }
 }
 
@@ -271,12 +276,16 @@ mod tests {
                         let rows = futures_util::future::join_all((offset..offset + 50).map(|i| {
                             let app = &app;
                             async move {
-                                let start = Instant::now();
                                 let account = format!("user-{i}");
-                                let result = offer(app, &account, proofs()).await.unwrap().unwrap();
+                                let route = ledger::test_route(&account);
+                                ledger::register(app, &route, async || Ok(900_000))
+                                    .await
+                                    .unwrap();
+                                let start = Instant::now();
+                                let result = offer(app, &route, proofs()).await.unwrap().unwrap();
                                 let elapsed = start.elapsed().as_micros();
                                 assert_eq!(
-                                    ledger::current(app, &account).await.unwrap().as_ref(),
+                                    ledger::current(app, &route).await.unwrap().as_ref(),
                                     Some(&result)
                                 );
                                 json!([result.delivery_id, result.candidate.id, elapsed])
@@ -303,7 +312,7 @@ mod tests {
                         }
                         // Exercise full-size remote input while recovering a real delivery.
                         json!(
-                            offer(&app, "user-0", choices)
+                            offer(&app, &ledger::test_route("user-0"), choices)
                                 .await
                                 .unwrap()
                                 .unwrap()
@@ -311,7 +320,7 @@ mod tests {
                         )
                     }
                     account => json!(
-                        offer(&app, account, proofs())
+                        offer(&app, &ledger::test_route(account), proofs())
                             .await
                             .unwrap()
                             .unwrap()
