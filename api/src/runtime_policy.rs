@@ -7,6 +7,21 @@ pub fn publish_live_frame(same_payload: bool, unavailable: bool) -> bool {
     !same_payload || unavailable
 }
 
+/// A receipt notification can only describe the complete suffix of this generation.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (sequence <= 9007199254740991 && valid_ids &&
+        ((sequence < 128 && length == sequence) || (sequence >= 128 && length == 128))),
+))]
+pub fn receipt_window(sequence: u64, length: usize, valid_ids: bool) -> bool {
+    sequence <= 9007199254740991
+        && valid_ids
+        && (if sequence < 128 {
+            length as u64 == sequence
+        } else {
+            length == 128
+        })
+}
+
 /// A truncated review list could hide the only round an account may review.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (rows <= 4096)))]
 pub fn complete_research_page(rows: usize) -> bool {

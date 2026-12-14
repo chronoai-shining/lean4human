@@ -1,0 +1,147 @@
+//! Bounded invalidation hints. Consumers always fetch evidence from the public API.
+use super::{App, Feed, State, WebSocketUpgrade};
+use crate::{problem_ids, problems, runtime_policy};
+use axum::response::Response;
+use mongodb::{bson::doc, options::ReturnDocument};
+use serde::{Deserialize, Serialize};
+use std::time::Duration;
+use tokio::{
+    sync::{watch, Notify},
+    time::{timeout, Instant},
+};
+use uuid::Uuid;
+
+const CHANGES: &str = "publicReceiptChanges";
+const DEADLINE: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+pub(crate) struct Changes {
+    feed: Feed,
+    refreshed: watch::Sender<Option<Instant>>,
+    pub(crate) wake: Notify,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Window {
+    epoch: String,
+    sequence: u64,
+    problem_ids: Vec<String>,
+}
+
+// verus-boundary 59a8c8c1cc2a7967efc1d37c43ecded8fb42fb04eb62c8c9a6c8e29ced03f399 Check public evidence in MongoDB, append a bounded change atomically and wake local and Redis subscribers.
+async fn append(app: &App, id: &str) -> crate::Result<()> {
+    let mut public = problems::published_evidence();
+    public.extend(doc! {
+        "problemId":id, "publicEvidence.status":{"$in":["proved","disproved"]}
+    });
+    if app
+        .store
+        .problems_with_decisions()
+        .find_one(public)
+        .projection(doc! {"_id":1})
+        .await?
+        .is_none()
+    {
+        return Ok(());
+    }
+    app.store
+        .db
+        .collection::<Window>(CHANGES)
+        .update_one(
+            doc! {"_id":"latest"},
+            doc! {
+                "$setOnInsert":{"epoch":Uuid::new_v4().to_string()},
+                "$inc":{"sequence":1_i64},
+                "$push":{"problemIds":{"$each":[id],"$slice":-128}}
+            },
+        )
+        .upsert(true)
+        .await?;
+    app.public_problems.receipts.wake.notify_one();
+    if let Some(redis) = app.public_stats.redis() {
+        if redis.receipts_changed().await.is_err() {
+            summer::tracing::warn!(event = "receipt_wakeup_failed");
+        }
+    }
+    Ok(())
+}
+
+// verus-boundary 9f3a961948f8c7a2a59574867232567489bceb9a10aec807391047a1f74b935f Bound the post-commit notification work independently of the durable receipt.
+pub(crate) async fn changed(app: &App, id: &str) {
+    if !matches!(timeout(DEADLINE, append(app, id)).await, Ok(Ok(()))) {
+        summer::tracing::warn!(event = "receipt_notification_failed");
+    }
+}
+
+// verus-boundary 0a3a46dceca29b9dc80f32247d3383aaf5862939eec502ae709fd4d7af63ad95 Decode the shared MongoDB window and check the identifiers and receipt_window before sending.
+async fn latest(app: &App) -> Option<Window> {
+    let windows = app.store.db.collection::<Window>(CHANGES);
+    let key = doc! {"_id":"latest"};
+    let value = match windows.find_one(key.clone()).await.ok()? {
+        Some(window) => window,
+        None => windows
+            .find_one_and_update(
+                key,
+                doc! {"$setOnInsert":{
+                    "epoch":Uuid::new_v4().to_string(),"sequence":0_i64,"problemIds":[]
+                }},
+            )
+            .upsert(true)
+            .return_document(ReturnDocument::After)
+            .await
+            .ok()??,
+    };
+    runtime_policy::receipt_window(
+        value.sequence,
+        value.problem_ids.len(),
+        value.problem_ids.iter().all(|id| problem_ids::valid(id))
+            && Uuid::try_parse(&value.epoch)
+                .is_ok_and(|id| id.get_version_num() == 4 && id.to_string() == value.epoch),
+    )
+    .then_some(value)
+}
+
+impl Changes {
+    // verus-boundary d124939b10345aebac9e788faa6b0019fcc30c121148905a001334e0ea50e841 Read the window on a wake or one quiet heartbeat for active sockets and acknowledge the shared read.
+    pub(crate) async fn run(&self, app: &App) {
+        loop {
+            tokio::select! {
+                _ = self.wake.notified() => (),
+                _ = tokio::time::sleep(super::HEARTBEAT), if self.feed.0.receiver_count() > 0 => (),
+            }
+            if self.feed.0.receiver_count() == 0 {
+                continue;
+            }
+            let started = Instant::now();
+            match timeout(DEADLINE, latest(app)).await {
+                Ok(Some(window)) => self.feed.publish_distinct(&window),
+                _ => self
+                    .feed
+                    .publish_distinct(&serde_json::json!({"type":"unavailable"})),
+            }
+            self.refreshed.send_replace(Some(started));
+        }
+    }
+}
+
+// verus-boundary 2e3dafb4a8cef6d01c34e7be3c6b33bcfa5308675f2925eed15f267e45d23a84 Upgrade the Axum socket under the existing shared limit and request a fresh window.
+pub(crate) async fn subscribe(
+    State(app): State<App>,
+    upgrade: WebSocketUpgrade,
+) -> crate::Result<Response> {
+    let slots = app.live_slots.clone();
+    super::connect(upgrade, &slots, move |socket| async move {
+        let changes = &app.public_problems.receipts;
+        let mut updates = changes.feed.0.subscribe();
+        let mut refreshed = changes.refreshed.subscribe();
+        // A cached frame can belong to a different epoch. Join the next shared read.
+        let opened = Instant::now();
+        changes.wake.notify_one();
+        let next = refreshed.wait_for(|start| start.is_some_and(|t| t >= opened));
+        if matches!(timeout(3 * DEADLINE, next).await, Ok(Ok(_))) {
+            updates.mark_changed();
+            super::stream(socket, updates, Duration::ZERO, None).await;
+        }
+    })
+}
