@@ -74,6 +74,10 @@ case "$1" in
     rollout)
         kubectl rollout restart deployment/api
         kubectl rollout status deployment/api --timeout=120s
+        # Deployment availability can precede completion of preStop on the last old pod.
+        for name in $(jq -r '.items[].metadata.name' "$run/before"); do
+            kubectl wait --for=delete "pod/$name" --timeout=60s
+        done
         ;;
     scale)
         kubectl wait --for='jsonpath={.status.conditions[?(@.type=="ScalingActive")].status}=True' hpa/api --timeout=90s
