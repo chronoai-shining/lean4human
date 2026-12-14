@@ -1189,8 +1189,8 @@ async fn prepare_research_fixture(app: &App) {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn research_live_pushes_public_candidates_and_recovers_current_state() {
-    use crate::live::tests::frame;
+async fn research_snapshot_filters_candidates_and_recovers_current_state() {
+    use crate::live::research_snapshot;
     use mongodb::bson::{doc, oid::ObjectId, Document};
 
     let (env, db) = mongo_fixture().await;
@@ -1221,23 +1221,17 @@ async fn research_live_pushes_public_candidates_and_recovers_current_state() {
         .await
         .unwrap();
     prepare_research_fixture(&app).await;
-    let server = MockServer::start(router(app.clone()).await.unwrap()).await;
-    let path = "/api/v1/research/live";
-    let mut first = server.live(path).await;
-    let mut second = server.live(path).await;
-    let mut expected = json!({"type":"research", "presenceVersion":1, "papers":[{"id":id.to_hex(), "status":"pending"}],
+    let mut expected = json!({"type":"research", "papers":[{"id":id.to_hex(), "status":"pending"}],
         "discoveryDay":crate::identity::now() / 86_400,
         "revisions":[{"id":latest.to_hex(),"status":"changes-requested"}],
         "problems":[{"problemId":proof,"status":"unproved"}]});
-    assert_eq!(frame(&mut first).await, expected);
-    assert_eq!(frame(&mut second).await, expected);
-    first.close(None).await.unwrap();
+    assert_eq!(research_snapshot(&app).await.unwrap().0, expected);
     papers
         .update_one(doc! {"_id":id}, doc! {"$set":{"status":"adjudicating"}})
         .await
         .unwrap();
     expected["papers"][0]["status"] = json!("adjudicating");
-    assert_eq!(frame(&mut second).await, expected);
+    assert_eq!(research_snapshot(&app).await.unwrap().0, expected);
     papers
         .update_one(doc! {"_id":id}, doc! {"$set":{"status":"withdrawn"}})
         .await
@@ -1247,77 +1241,33 @@ async fn research_live_pushes_public_candidates_and_recovers_current_state() {
         {"id":ObjectId::from_bytes([255;12]).to_hex(),"status":"changes-requested"},
         {"id":latest.to_hex(),"status":"changes-requested"}
     ]);
-    assert_eq!(frame(&mut second).await, expected);
-    let mut reconnect = server.live(path).await;
-    assert_eq!(frame(&mut reconnect).await, expected);
-    reconnect.close(None).await.unwrap();
+    assert_eq!(research_snapshot(&app).await.unwrap().0, expected);
     // A malformed ID must not be forwarded or turn a read error into an empty list.
     papers
         .insert_one(doc! {"_id":"malformed", "status":"pending", "owner":"hidden"})
         .await
         .unwrap();
-    assert_eq!(frame(&mut second).await, json!({"type":"unavailable"}));
+    assert!(research_snapshot(&app).await.is_err());
     papers.delete_one(doc! {"_id":"malformed"}).await.unwrap();
-    assert_eq!(frame(&mut second).await, expected);
-    second.close(None).await.unwrap();
+    assert_eq!(research_snapshot(&app).await.unwrap().0, expected);
     db.drop().await.unwrap();
 }
 
 #[tokio::test]
-#[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
-async fn research_stream_registers_only_declared_sessions_across_replicas() {
-    use crate::live::tests::{frame, Client};
-    use crate::test_http::public_stats::enable_redis;
-    use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::tungstenite::Message;
-    const SUMMARY: &str = "/api/v1/research/presence";
-    async fn declare(socket: &mut Client, session: &str, state: &str) {
-        let message = json!({"type":"presence","session":session,"state":state,"family":"gpt"});
-        socket
-            .send(Message::Text(message.to_string().into()))
-            .await
-            .unwrap();
-        // The following ping crosses the same stream after the declaration.
-        socket
-            .send(Message::Ping(Default::default()))
-            .await
-            .unwrap();
-        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), socket.next()).await;
-        assert!(matches!(reply, Ok(Some(Ok(Message::Pong(_))))));
-    }
-    let (mut env, db) = mongo_fixture().await;
-    enable_redis(&mut env);
-    let a = Application::new(defaults(), &env).await.unwrap();
-    let b = Application::new(defaults(), &env).await.unwrap();
-    prepare_research_fixture(&a).await;
-    prepare_research_fixture(&b).await;
-    let first = MockServer::start(router(a.clone()).await.unwrap()).await;
-    let second = MockServer::start(router(b.clone()).await.unwrap()).await;
-    let mut old = first.live("/api/v1/research/live").await;
-    let mut new = second.live("/api/v1/research/live").await;
-    for socket in [&mut old, &mut new] {
-        assert_eq!(frame(socket).await["presenceVersion"], 1);
-    }
-    let headers = HeaderMap::new();
-    let read = |app| expect(app, M::GET, SUMMARY, &headers, Value::Null, 200);
-    assert_eq!(read(&a).await["online"], 0);
-    let id = uuid::Uuid::new_v4().to_string();
-    declare(&mut old, &id, "waiting").await;
-    assert_eq!(read(&b).await["waiting"], 1);
-    declare(&mut old, &id, "working").await;
-    assert_eq!(read(&b).await["working"], 1);
-    declare(&mut new, &id, "waiting").await;
-    declare(&mut old, &id, "waiting").await;
-    old.close(None).await.unwrap();
-    declare(&mut new, &id, "working").await;
-    let sample = read(&a).await;
-    assert_eq!(
-        sample,
-        json!({"online":1,"waiting":0,"working":1,"families":[],
-        "observedAt":sample["observedAt"],"familiesObservedAt":sample["familiesObservedAt"]})
-    );
-    new.close(None).await.unwrap();
-    db.drop().await.unwrap();
+async fn anonymous_research_endpoint_requires_nyxid_login() {
+    let app = Application::new(defaults(), &Settings::new())
+        .await
+        .unwrap();
+    let body = expect(
+        &app,
+        M::GET,
+        "/api/v1/research/live",
+        &HeaderMap::new(),
+        Value::Null,
+        401,
+    )
+    .await;
+    assert!(body.to_string().contains("nyxid login"));
 }
 
 pub(crate) struct MockServer {
@@ -1442,8 +1392,41 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
     prepare_research_fixture(b).await;
     let first = MockServer::start(router(a.clone()).await.unwrap()).await;
     let second = MockServer::start(router(b.clone()).await.unwrap()).await;
+    let headers = HeaderMap::new();
+    let presence = |app| {
+        expect(
+            app,
+            M::GET,
+            "/api/v1/research/presence",
+            &headers,
+            Value::Null,
+            200,
+        )
+    };
+    for (path, bearer) in [
+        ("/api/v1/research/live", None),
+        ("/api/v1/research/dispatch", None),
+        ("/api/v1/research/dispatch", Some("Bearer invalid")),
+        (
+            "/api/v1/research/dispatch",
+            Some("Bearer 6570f408-4185-4e51-977a-6d702ee48b19"),
+        ),
+    ] {
+        let mut url = first.url.join(path).unwrap();
+        url.set_scheme("ws").unwrap();
+        let mut request = url.as_str().into_client_request().unwrap();
+        if let Some(value) = bearer {
+            request
+                .headers_mut()
+                .insert("authorization", value.parse().unwrap());
+        }
+        assert!(matches!(connect_async(request).await,
+            Err(WsError::Http(reply)) if reply.status() == StatusCode::UNAUTHORIZED));
+    }
+    assert_eq!(presence(b).await["online"], 0);
     let session = uuid::Uuid::new_v4().to_string();
     let (mut old, alice) = open(a, &second, "alice", signed_user("alice"), &session).await;
+    assert_eq!(presence(a).await["online"], 1);
     let (mut other, bob) = open(b, &first, "bob", signed_user("bob"), &session).await;
     assert!(alice["deliveryId"].is_string() && bob["deliveryId"].is_string());
     assert_ne!(alice["deliveryId"], bob["deliveryId"]);
@@ -1481,6 +1464,14 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
     let status = frame(&mut sibling).await;
     assert_eq!(status["action"], "status");
     assert!(status["delivery"].is_null());
+    // Each status reply follows the initial subscription on its actor. The old
+    // socket is fenced, and the two accounts may reuse the same session UUID.
+    let sample = presence(b).await;
+    assert_eq!(
+        sample,
+        json!({"online":3,"waiting":1,"working":2,"families":[],
+        "observedAt":sample["observedAt"],"familiesObservedAt":sample["familiesObservedAt"]})
+    );
     sibling.close(None).await.unwrap();
     let subscribe = |request: &str, task: &str| {
         json!({
@@ -1503,15 +1494,12 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
         ]})
         .await
         .unwrap();
-    let mut public = first.live("/api/v1/research/live").await;
-    let mut public_frame = frame(&mut public).await;
-    if public_frame["papers"] == json!([]) {
-        public_frame = frame(&mut public).await;
-    }
+    let (before, seats) = crate::live::research_snapshot(a).await.unwrap();
     assert_eq!(
-        public_frame["papers"],
+        before["papers"],
         json!([{"id":round.to_hex(),"status":"pending"}])
     );
+    assert_eq!(seats, [(0, 2)]);
     send(
         &mut active,
         json!({"type":"skip","requestId":"skip1","deliveryId":alice["deliveryId"]}),
@@ -1535,12 +1523,9 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
     assert_eq!(wake["delivery"]["candidate"]["id"], round.to_hex());
     let ticket = papers.find_one(doc! {"_id":round}).await.unwrap().unwrap();
     assert_eq!(ticket.get_array("tickets").unwrap().len(), 2);
-    assert!(tokio::time::timeout(
-        std::time::Duration::from_millis(150),
-        futures_util::StreamExt::next(&mut public)
-    )
-    .await
-    .is_err());
+    let (after, seats) = crate::live::research_snapshot(b).await.unwrap();
+    assert_eq!(after["papers"], before["papers"]);
+    assert_eq!(seats, [(0, 1)]);
     for (action, state) in [
         ("received", "received"),
         ("accept", "accepted"),
@@ -1557,7 +1542,6 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
     assert_eq!(frame(&mut active).await["requestId"], "s3");
     assert_eq!(frame(&mut active).await, json!({"type":"idle"}));
     papers.delete_one(doc! {"_id":round}).await.unwrap();
-    public.close(None).await.unwrap();
     active.close(None).await.unwrap();
     other.close(None).await.unwrap();
 }

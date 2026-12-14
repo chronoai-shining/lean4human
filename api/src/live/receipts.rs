@@ -144,7 +144,7 @@ impl Changes {
     }
 }
 
-// verus-boundary 2e3dafb4a8cef6d01c34e7be3c6b33bcfa5308675f2925eed15f267e45d23a84 Upgrade the Axum socket under the existing shared limit and request a fresh window.
+// verus-boundary 7cbd199a50ca6f693e0c5645ce0b1abda86fb3c71f73002dab1c4a5085fddd62 Upgrade the Axum socket under the existing shared limit and request a fresh window.
 pub(crate) async fn subscribe(
     State(app): State<App>,
     upgrade: WebSocketUpgrade,
@@ -160,7 +160,7 @@ pub(crate) async fn subscribe(
         let next = refreshed.wait_for(|start| start.is_some_and(|t| t >= opened));
         if matches!(timeout(3 * DEADLINE, next).await, Ok(Ok(_))) {
             updates.mark_changed();
-            super::stream(socket, updates, Duration::ZERO, None).await;
+            super::stream(socket, updates, Duration::ZERO).await;
         }
     })
 }
