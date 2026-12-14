@@ -621,7 +621,8 @@ async fn paper_contributor_attribution_requires_public_round_and_original_commen
     // A competing version, a newer submission and raw private claims are not attributions.
     rounds.insert_many([
         doc! {"_id":original,"decisionSlot":"a","title":"Previous","status":"superseded","owner":"first"},
-        doc! {"_id":revision,"decisionSlot":"a","title":"Revision","status":"completed","owner":author,
+        doc! {"_id":revision,"decisionSlot":"a","title":"$x$","status":"completed","owner":author,
+            "paperIdentity":"https://doi.org/10.2307/2323918","pointCount":2,
             "supersedes":original.to_hex(),"addressedComments":[&comment,&comment,&wrong],
             "credits":[author,corrector,reviewer],"commentAuthors":[corrector],
             "votes":[{"account":reviewer,"report":{"coverage":"restricted report"}}],
@@ -654,6 +655,10 @@ async fn paper_contributor_attribution_requires_public_round_and_original_commen
     assert_eq!(entries[0]["adoptedCorrections"], 0);
     assert_eq!(entries[0]["representative"]["roundId"], revision.to_hex());
     assert_eq!(
+        entries[0]["representative"]["title"],
+        "https://doi.org/10.2307/2323918"
+    );
+    assert_eq!(
         entries[0]["edgeCounts"],
         json!({"create":0,"local":0,"external":1,"derived":1})
     );
@@ -673,7 +678,7 @@ async fn paper_contributor_attribution_requires_public_round_and_original_commen
     assert_eq!(entry["contributor"], corrected);
     assert_eq!(entry["acceptedRounds"], 0);
     assert_eq!(entry["adoptedCorrections"], 1);
-    let evidence = json!({"roundId":revision.to_hex(),"title":"Revision",
+    let evidence = json!({"roundId":revision.to_hex(),"title":"https://doi.org/10.2307/2323918",
         "commentId":comment,"previousRoundId":original.to_hex()});
     assert_eq!(entry["representative"], evidence);
     let corrector_path = format!("/{corrected}");
