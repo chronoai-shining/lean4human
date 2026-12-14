@@ -9,6 +9,13 @@ import zhProblems from './messages/zh/problems.json' with { type: 'json' }
 import type { ProblemDetail, ProofInscription } from './problems.ts'
 import { dispositions, paperHref } from './paperRoutes.ts'
 
+test('reject partial or malformed original author lists', () => {
+  assert.ok(validLiterature({ roles: [], originalAuthors: ['Tong Niu'] }))
+  for (const originalAuthors of [[], ['A', ' '], ['A', null], 'A']) {
+    assert.equal(validLiterature({ roles: [], originalAuthors }), false)
+  }
+})
+
 test('the footer opens the public log for the current deployment', () => {
   for (const host of ['lean4human.org', 'www.lean4human.org', 'lean4human-lean4human.apps.nyxid.ai']) {
     assert.equal(transparencyHref(host), 'https://transparency.lean4human.org/explorer/')

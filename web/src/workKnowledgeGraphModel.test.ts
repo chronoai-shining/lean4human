@@ -7,7 +7,7 @@ import type { PaperPoint, PlanResult, TopologyEdge } from './papers.ts'
 import {
   countGraphItems, derivationChain, filterGraph, graphAction,
   graphParents, graphView, itemsFromPaper, itemsFromTopology, itemsFromWorkProblems, layoutKnowledgeGraph, maxGraphItems,
-  orbitLimit, shortLabel, type GraphItem,
+  orbitLimit, shortLabel, workGraph, type GraphItem,
 } from './workKnowledgeGraphModel.ts'
 
 const edge = (locator: string, kind: TopologyEdge['kind'], fields: Partial<TopologyEdge> = {}): TopologyEdge =>
@@ -67,6 +67,23 @@ test('topology edges keep public problem status and mark unready new problems as
   assert.equal(itemsFromTopology(Array.from({ length: 230 }, (_, i) => edge('P' + i, 'external'))).length, maxGraphItems)
 })
 
+test('failed or removed problems stay distinct from admission and never open an unpublished problem', () => {
+  for (const stage of ['failed', 'preparation-failed', 'deleted'] as const) {
+    const locator = 'Page 5, Section 6, rooted gluing formula'
+    const [work] = itemsFromTopology([edge(locator, 'create', { publicationStage: stage })])
+    const [round] = itemsFromPaper([{ locator, form: 'proved-in-source', quote: 'q', statement: 's' }], [
+      { locator, kind: 'create', publicationStage: stage, problemId: 'L4H-9C66' },
+    ])
+    assert.equal(work.status, stage)
+    assert.equal(round.status, stage)
+    assert.deepEqual(graphAction(work, true), { type: 'round' })
+    assert.deepEqual(graphAction(round, false), { type: 'point', number: 1 })
+  }
+  const [unavailable] = itemsFromTopology([edge('Lost receipt', 'create')])
+  assert.equal(unavailable.status, 'unknown')
+  assert.equal(graphAction(unavailable, false), null)
+})
+
 test('a round contributes only executed, decided items in inventory order', () => {
   const point = (locator: string): PaperPoint => ({ locator, quote: 'q', statement: 's', form: 'conjecture' })
   const points = ['A', 'B', 'C', 'D', 'E'].map(point)
@@ -108,6 +125,31 @@ test('work and round graphs distinguish citations, old source links and named de
   const [mismatch] = itemsFromPaper(points, [{ locator: 'A', kind: 'external', target: paper }])
   assert.deepEqual(mismatch.source, { type: 'unknown' })
   assert.deepEqual(graphAction(mismatch, false), { type: 'external', url: paper })
+})
+
+test('the work graph and share attribution come only from the charted round', () => {
+  const work = {
+    id: 'work', title: 'Work', sourceUrl: null, identityConfirmed: true, roundCount: 2,
+    problemCounts: { proved: 1, unproved: 0, disproved: 0, unknown: 0 },
+    latestRoundId: 'B', contributor: 'second-submitter', addressedCommentCount: 3,
+  }
+  const problems = [{ problemId: 'L4H-A', title: 'First', status: 'proved' as const, locator: null, sourceUrl: null }]
+  const topology = { roundId: 'A', status: 'completed', edges: zeroNew }
+  const charted = workGraph({ work, problems, topology: { ...topology, contributor: 'first-submitter', addressedCommentCount: 1 } })
+  assert.equal(charted.roundId, 'A')
+  assert.equal(charted.contributor, 'first-submitter')
+  assert.equal(charted.corrections, 1)
+  const anonymous = workGraph({ work, problems, topology })
+  assert.equal(anonymous.roundId, 'A')
+  assert.equal(anonymous.contributor, undefined)
+  assert.equal(anonymous.corrections, 0)
+  for (const empty of [undefined, { ...topology, contributor: 'first-submitter', edges: [] }]) {
+    const uncharted = workGraph({ work, problems, topology: empty })
+    assert.equal(uncharted.roundId, undefined)
+    assert.equal(uncharted.contributor, undefined)
+    assert.equal(uncharted.corrections, 0)
+    assert.equal(uncharted.items[0].problemId, 'L4H-A')
+  }
 })
 
 test('catalog problems that cite a work become linked site nodes', () => {

@@ -25,6 +25,7 @@ function octagonPoints(cx: number, cy: number, radius: number) {
 function statusLabel(item: GraphItem, copy: Copy) {
   if (item.source) return copy['external-' + item.source.type]
   if (!item.status) return undefined
+  if (item.status === 'failed' || item.status === 'preparation-failed' || item.status === 'deleted') return copy['stage-' + item.status]
   return item.status === 'admission' ? copy['graphStatus-admission'] : copy['proof-' + item.status]
 }
 

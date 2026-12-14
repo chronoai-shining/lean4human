@@ -14,7 +14,7 @@ import type { Locale } from './locale'
 import { ShareHonorBar } from './ShareHonorBar'
 import { buildPaperWorkTrophySubject } from './trophyCard'
 import { WorkKnowledgeGraph } from './WorkKnowledgeGraph'
-import { countGraphItems, itemsFromTopology, itemsFromWorkProblems } from './workKnowledgeGraphModel'
+import { workGraph } from './workKnowledgeGraphModel'
 import { usePaperRefresh } from './usePaperRefresh'
 
 type Props = { locale: Locale; copy: Record<string, string> }
@@ -97,14 +97,10 @@ export function RoundRows({ rounds, locale, copy, mine = false, from }: Props & 
 // from, the cartographer alias and adopted corrections, then the graph itself.
 function WorkTopology({ data, locale, copy, route }: Props & { data: PaperWorkDetail; route: Route<'work'> }) {
   const edgeCopy = messages(locale, 'knowledgeEdges')
-  const { work, topology } = data
-  const items = topology ? itemsFromTopology(topology.edges) : itemsFromWorkProblems(data.problems)
-  const counts = work.edgeCounts ?? (topology ? countGraphItems(items) : undefined)
-  const roundId = topology?.roundId ?? work.latestRoundId
+  const { work } = data
+  const { items, counts, roundId, contributor, corrections } = workGraph(data)
   const roundTitle = roundId ? data.rounds.find(round => round.id === roundId)?.title : undefined
   const roundHref = roundId ? paperHref(locale, { id: roundId, from: route }) : undefined
-  const contributor = topology?.contributor ?? work.contributor
-  const corrections = topology?.addressedCommentCount ?? work.addressedCommentCount ?? 0
   const share = buildPaperWorkTrophySubject({
     locale, workId: work.id, title: work.title, identityConfirmed: work.identityConfirmed, sourceUrl: work.sourceUrl,
     edgeCounts: counts, problemCounts: work.problemCounts, contributor, addressedCommentCount: corrections,
@@ -112,7 +108,6 @@ function WorkTopology({ data, locale, copy, route }: Props & { data: PaperWorkDe
     publicWork: true, includesPrivateReview: false,
   })
   const total = edgeTotal(counts)
-  if (!total && !items.length) return null
   return <>
     {(total > 0 || roundHref || contributor) && <section className="work-topology" aria-labelledby="work-topology-title">
       <h2 id="work-topology-title">{copy.topologyTitle}</h2>
@@ -125,7 +120,7 @@ function WorkTopology({ data, locale, copy, route }: Props & { data: PaperWorkDe
       {counts && total > 0 && counts.create === 0 && <p className="work-zero-new">{copy.zeroNewCharted}</p>}
     </section>}
     {items.length > 0 && <WorkKnowledgeGraph items={items} title={work.title} locale={locale} copy={copy} roundHref={roundHref}
-      sourceNote={topology ? copy.graphFromTopology.replace('{round}', roundTitle ?? topology.roundId) : copy.graphFromProblems} />}
+      sourceNote={roundId ? copy.graphFromTopology.replace('{round}', roundTitle ?? roundId) : copy.graphFromProblems} />}
     {share && <ShareHonorBar variant="featured" subject={share} />}
   </>
 }

@@ -1,4 +1,5 @@
 {
+  "originalAuthors": "原作者为{names}",
   "proposedByYear": "{names} 于 {year} 年提出",
   "proposedBy": "{names} 提出，年份待考",
   "proposedInYear": "{year} 年提出，提出者待考",

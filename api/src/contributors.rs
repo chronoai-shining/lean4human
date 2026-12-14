@@ -238,7 +238,7 @@ fn contribution_reference(problem: &Document) -> Option<(&str, &str)> {
     ))
 }
 
-// verus-boundary 5280cce7869de6277145db3cebde774021580c31c46002591c0f80e06d7713c2 Join MongoDB records and use credited_contribution and public_literature to project the public page.
+// verus-boundary 88c0787477d43a8948515a6d6b3f597881b47f2875c80805439d3c24ecee32bd Join MongoDB records and use credited_contribution and public_literature to project the public page.
 async fn page_works(
     store: &store::Store,
     locale: &str,
@@ -255,7 +255,7 @@ async fn page_works(
     let mut projection = proofs::problem_projection(false);
     projection.extend(doc! {
         "title": 1, "translations.en.title": 1, "translations.zh.title": 1,
-        "publishedAt": 1, "references": 1,
+        "publishedAt": 1, "references": 1, "targetRegistration.authors": 1,
     });
     let rows = proofs::flat_find(&store.problems_with_decisions(), filter, projection).await?;
     let problems: HashMap<_, _> = rows
@@ -338,6 +338,7 @@ async fn page_works(
             let has_literature = crate::catalog_policy::portal::public_literature(
                 !literature.roles.is_empty(),
                 literature.origin.is_some(),
+                !literature.original_authors.is_empty(),
                 literature.contribution.is_some(),
             );
             Ok(ContributorWork {

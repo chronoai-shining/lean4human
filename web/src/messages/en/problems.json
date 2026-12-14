@@ -1,4 +1,5 @@
 {
+  "originalAuthors": "Original authors: {names}",
   "proposedByYear": "Proposed by {names} in {year}",
   "proposedBy": "Proposed by {names} (year unconfirmed)",
   "proposedInYear": "Proposed in {year} (proposer unconfirmed)",
