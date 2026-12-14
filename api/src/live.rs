@@ -21,6 +21,7 @@ pub(crate) mod history;
 pub(crate) mod ledger;
 pub(crate) mod monitor;
 pub(crate) mod observation;
+pub(crate) mod receipts;
 
 const UNAVAILABLE: &str = r#"{"type":"unavailable"}"#;
 pub(super) const MAX_CONNECTIONS: usize = 4096;

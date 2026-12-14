@@ -106,6 +106,7 @@ pub(crate) use crate::catalog_policy::FeedKind;
 pub(crate) enum Notice {
     #[serde(skip)]
     Connected,
+    Receipts,
     Invalidated(FeedKind),
     Published(FeedKind),
 }
@@ -421,6 +422,17 @@ return {redis.call('ZCARD', KEYS[1]), now}
         tokio::time::timeout(COMMAND_TIMEOUT, cmd.query_async(&mut self.commands.clone()))
             .await
             .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+    }
+
+    // verus-boundary 9312189912b63837d38d0e256fcbf5e5d94c3224f54f86d116eb0429f78d8282 Signal receipt window changes over the deployment-scoped Redis channel.
+    pub(crate) async fn receipts_changed(&self) -> RedisResult<()> {
+        self.execute::<i64>(
+            redis::cmd("PUBLISH")
+                .arg(&self.channel)
+                .arg(Notice::Receipts.encode()?),
+        )
+        .await
+        .map(drop)
     }
 
     // verus-boundary 7ac3bae8c77bdb297bc8f23bbbae5931a3ef96e75b1220fa5d8d03f14b2cc9df Publish the catalog notification or mark the shared feed dirty according to shared_stats_payload.

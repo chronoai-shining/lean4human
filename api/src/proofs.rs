@@ -1370,7 +1370,7 @@ async fn process(
     Ok(outcome)
 }
 
-// verus-boundary 42646aedfd273773b503a54a7bcbc8e242deb9f89fbcdb5e4b9ea26177ab9d7e Persists verified MongoDB evidence, notifies public statistics after a first durable decision, and delivers the resolved ID to Kameo.
+// verus-boundary 7d5c5b023e9db20ea2f7b44e914ca9295516164dca329cc036513b270d63a58e Persists verified MongoDB evidence, notifies public statistics after a first durable decision, and delivers the resolved ID to Kameo.
 async fn publish_receipt(
     app: &App,
     attempt: &receipt::Attempt<'_>,
@@ -1403,6 +1403,7 @@ async fn publish_receipt(
         .store
         .insert_verified_proof(attempt.registration.proof_filter(), citation)
         .await?;
+    crate::live::receipts::changed(app, &attempt.registration.problem_id).await;
     if settled {
         app.public_stats.settled().await;
     }
