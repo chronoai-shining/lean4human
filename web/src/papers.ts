@@ -84,7 +84,8 @@ const personalFinding = findingResult.extend({ role: z.enum(['raised', 'reviewed
 const feedbackCheck = finding.extend({ faithful: z.boolean(), disposition: disposition.optional() })
 export const paperDetail = summary.extend({
   contentLicense: text.nullish(),
-  sourceSha256: text, sourceUrl: text, points: z.array(point), history: history.optional(),
+  sourceSha256: text, sourceUrl: optionalText, points: z.array(point), history: history.optional(),
+  treeScope: z.object({ node: text.min(1), public: z.boolean().optional() }).optional(),
   canWithdraw: z.boolean().optional(), canProposeRevision: z.boolean().optional(), canComment: z.boolean().optional(),
   isOwner: z.boolean().optional(), canReportConcern: z.boolean().optional(), approvalThreshold: count.optional(),
   contributor: optionalText, paperIdentity: optionalText, supersedes: optionalText,
@@ -96,7 +97,7 @@ export const paperDetail = summary.extend({
     coverage: text, checks: z.array(finding), objectionResponse: text.nullish(),
   })).optional(),
   feedback: z.array(z.object({ coverage: text, checks: z.array(feedbackCheck) })).optional(),
-})
+}).refine(round => round.sourceUrl !== undefined || round.treeScope !== undefined)
 export const paperList = z.object({ papers: z.array(summary), nextCursor: text.nullable() })
 export const countedPaperList = paperList.extend({ statusCounts: z.record(z.enum(roundStatuses), count) })
 const observation = z.strictObject({ agents: count, observedAt: z.iso.datetime({ offset: true }) })

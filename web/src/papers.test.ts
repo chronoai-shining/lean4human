@@ -194,6 +194,17 @@ const paper: Paper = {
   sourceSha256: 'e'.repeat(64), sourceUrl: 'https://example.org/v1', points: [],
 }
 
+test('only a tree node may lack its own source URL in the round detail', () => {
+  const { sourceUrl, ...row } = paper
+  assert.equal(paperDetail.safeParse(row).success, false)
+  assert.equal(paperDetail.safeParse({ ...row, treeScope: {} }).success, false)
+  const scope = { node: 'chapter', public: false }
+  const detail = paperDetail.parse({ ...row, treeScope: scope })
+  assert.equal(detail.sourceUrl, undefined)
+  assert.deepEqual(detail.treeScope, scope)
+  assert.equal(paperDetail.parse({ ...row, sourceUrl, treeScope: scope }).sourceUrl, sourceUrl)
+})
+
 test('paper round links return to the originating search, proof filter and independent cursors', () => {
   const id = '6b17ecd029676c97f0c62451'
   const routes: PaperDirectoryRoute[] = [
