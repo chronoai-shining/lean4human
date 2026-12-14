@@ -79,10 +79,54 @@ pub(crate) fn cancel(account: Option<&str>, at: DateTime) -> Document {
     push(doc! {"kind":"cancel","at":at,"account":account})
 }
 
-// verus-boundary 0eb123dc4d891ca49cbd3fb0f96aa7c8bf52936999b014c965829a8318ded4ef Bound the separate attempt write and record a coverage gap when MongoDB fails.
+// verus-boundary 9290f47279f05847e5df57f77bfaca4963d06920350d64255839ab094a253455 Encode the original dispatch response as a bounded, anonymous claim_reply marker.
+fn reply_marker(answer: &Result<Value>) -> (&'static str, &'static str) {
+    use crate::runtime_policy::{claim_reply, ClaimReply};
+    let value = answer.as_ref().ok();
+    match claim_reply(
+        value.is_some(),
+        value.is_some_and(|v| {
+            v["paper"].is_object() && v["assignmentId"].as_str().is_some_and(|id| !id.is_empty())
+        }),
+        value.is_some_and(|v| {
+            v.get("assignmentId").is_none() && v.get("paper").is_some_and(Value::is_null)
+        }),
+        matches!(
+            answer,
+            Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "paper_participation_restricted"
+            ))
+        ),
+    ) {
+        ClaimReply::Ticket => ("requests", "ticket"),
+        ClaimReply::Empty => ("empty", "empty"),
+        ClaimReply::Restricted => ("requests", "restricted"),
+        ClaimReply::Unconfirmed => ("requests", "unconfirmed"),
+    }
+}
+
+// verus-boundary 7641a7565c8d8fd1ebbb89367aa5c3497c9d5639a9c3b5f660412cebd4a806f9 Record one reply marker in the existing attempt document and return the original result.
+pub(crate) async fn observe_claim(
+    app: &App,
+    account: &str,
+    answer: Result<Value>,
+) -> Result<Value> {
+    let (kind, reply) = reply_marker(&answer);
+    record(app, account, doc! {"kind":kind, "reply":reply}).await;
+    answer
+}
+
+// verus-boundary bb4e4191f8c4cc0c161af60273f44c2761787a7af4c6959d0af2e425d4ad9c84 Append a ticket recovery observation to the original MongoDB attempt document.
 pub(crate) async fn notice(app: &App, account: &str, kind: &str) {
+    record(app, account, doc! {"kind":kind}).await;
+}
+
+// verus-boundary 3659b87d09222f18b7b314b0788437b090bf9db92ae8cbe9afa46fbd01fdffcd Bound the separate attempt write and record a coverage gap when MongoDB fails.
+async fn record(app: &App, account: &str, mut marker: Document) {
     let requests = app.store.durable_collection(REQUESTS);
-    let event = push(doc! {"at":DateTime::now(),"kind":kind});
+    marker.insert("at", DateTime::now());
+    let event = push(marker);
     let record = requests
         .update_one(
             doc! {"_id":account},
@@ -109,6 +153,7 @@ struct Row {
 #[derive(Deserialize)]
 struct Event {
     kind: String,
+    reply: Option<String>,
     at: DateTime,
     task: Option<String>,
     account: Option<String>,
@@ -168,7 +213,7 @@ struct Summary {
 impl Summary {
     // A document is one delivery account, one paper round or one HTTP account.
     // Markers are kept in commit order even when calls had overlapping start times.
-    // verus-boundary 03fe7273220e1d69f9a9699f0e430bd49384dbd407d95530c5b77b9171589151 Decode commit-ordered MongoDB markers, applying history_window to events, acceptance cohorts and unclosed deadlines.
+    // verus-boundary 3de012df72ddb7c07aa28baad8dd2de91cd26ed473b9fb9835268d77b72d048b Decode commit-ordered MongoDB markers, applying history_window to events, acceptance cohorts and unclosed deadlines.
     fn fold(&mut self, row: Row) -> Result<()> {
         let now = self.now;
         let within = |at| history_window(now - DAY, at, now);
@@ -186,6 +231,13 @@ impl Summary {
                 totals.count(&event.kind, account.ok_or(DATA)?, at);
                 if event.kind == "empty" {
                     totals.count("requests", account.ok_or(DATA)?, at);
+                } else if event.kind == "requests" {
+                    let reply = event
+                        .reply
+                        .as_deref()
+                        .filter(|name| matches!(*name, "ticket" | "restricted" | "unconfirmed"))
+                        .unwrap_or("unclassified");
+                    totals.count(reply, account.ok_or(DATA)?, at);
                 }
             }
             match event.kind.as_str() {
@@ -235,7 +287,7 @@ impl Summary {
         Ok(())
     }
 
-    // verus-boundary 9dedebcc355bc5dedd62b8c767c8e36516d238552b9caba97bf856ef31fefa18 Serialize four task summaries and ticket outcomes using history_complete and MongoDB coverage fields.
+    // verus-boundary d5d0cfbe98aab92ca7405b0aeb5a05eafd2fcc580632b8cdf73f98c4c3fc36cc Serialize four task summaries and ticket outcomes using history_complete and MongoDB coverage fields.
     fn render(mut self, since: Option<DateTime>, gap: bool) -> Result<Value> {
         let warmup = since.is_none_or(|d| d.timestamp_millis() > self.now - LOOKBACK);
         let complete = crate::runtime_policy::history_complete(warmup, gap, self.truncated);
@@ -268,7 +320,18 @@ impl Summary {
             "expired",
             "cancelled",
         ])?;
+        let (mut replies, times) = tickets.fields(&[
+            "ticket",
+            "empty",
+            "restricted",
+            "unconfirmed",
+            "unclassified",
+        ])?;
+        for (key, count) in replies.as_object_mut().ok_or(DATA)? {
+            count["lastAt"] = times[key.as_str()].clone();
+        }
         Ok(json!({
+            "claimReplies":replies,
             "lastReviewAt":latest,
             "windowStart": DateTime::from_millis(self.now - DAY).try_to_rfc3339_string().map_err(|_|DATA)?,
             "coverage":{"warmup":warmup,"gap":gap,"truncated":self.truncated},
@@ -329,6 +392,81 @@ mod tests {
     use crate::live::ledger;
     use crate::Application;
     use mongodb::bson::{deserialize_from_document, oid::ObjectId};
+
+    #[test]
+    fn marker_only_describes_the_dispatch_reply() {
+        assert_eq!(
+            reply_marker(&Ok(json!({"assignmentId":"private","paper":{}}))),
+            ("requests", "ticket")
+        );
+        assert_eq!(reply_marker(&Ok(json!({"paper":null}))), ("empty", "empty"));
+        assert_eq!(reply_marker(&Ok(json!({}))), ("requests", "unconfirmed"));
+        assert_eq!(
+            reply_marker(&Ok(json!({"paper":null,"assignmentId":"x"}))),
+            ("requests", "unconfirmed")
+        );
+        assert_eq!(
+            reply_marker(&Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "paper_participation_restricted"
+            ))),
+            ("requests", "restricted")
+        );
+        assert_eq!(
+            reply_marker(&Err(ApiError(StatusCode::FORBIDDEN, "other"))),
+            ("requests", "unconfirmed")
+        );
+        assert_eq!(reply_marker(&Err(DATA)), ("requests", "unconfirmed"));
+    }
+
+    #[test]
+    fn claim_replies_are_per_call_and_independent_of_committed_tickets() {
+        let now = 2 * DAY;
+        let mut summary = Summary {
+            now,
+            truncated: false,
+            tasks: HashMap::new(),
+        };
+        let dt = DateTime::from_millis;
+        let events = [
+            doc! {"kind":"requests","at":dt(now-1),"reply":"ticket"},
+            doc! {"kind":"requests","at":dt(now-2),"reply":"ticket"},
+            doc! {"kind":"empty","at":dt(now-3)},
+            doc! {"kind":"requests","at":dt(now-4),"reply":"restricted"},
+            doc! {"kind":"requests","at":dt(now-5),"reply":"unconfirmed"},
+            doc! {"kind":"requests","at":dt(now-6)},
+            doc! {"kind":"requests","at":dt(now-7),"reply":"future"},
+            doc! {"kind":"requests","at":dt(DAY),"reply":"ticket"},
+            doc! {"kind":"resumed","at":dt(now-2)},
+            doc! {"kind":"issued","at":dt(now-3),"id":"private","due":now+1},
+        ];
+        summary
+            .fold(Row {
+                account: Some("private".into()),
+                truncated: false,
+                events: events
+                    .into_iter()
+                    .map(|e| deserialize_from_document(e).unwrap())
+                    .collect(),
+            })
+            .unwrap();
+        let v = summary.render(None, false).unwrap();
+        let outcomes = &v["claimReplies"];
+        assert_eq!(
+            outcomes["ticket"],
+            json!({
+                "events":2,"accounts":1,"lastAt":dt(now-1).try_to_rfc3339_string().unwrap()
+            })
+        );
+        for name in ["empty", "restricted", "unconfirmed"] {
+            assert_eq!(outcomes[name]["events"], 1);
+        }
+        assert_eq!(outcomes["unclassified"]["events"], 2);
+        assert_eq!(v["review"]["requests"]["events"], 7);
+        assert_eq!(v["review"]["issued"]["events"], 1);
+        assert_eq!(v["review"]["resumed"]["events"], 1);
+        assert!(!v.to_string().contains("private"));
+    }
 
     #[test]
     fn cross_window_accepts_are_not_new_offers_and_timeouts_need_no_sweep() {
@@ -509,6 +647,10 @@ mod tests {
         for field in ["issued", "resumed", "empty"] {
             assert_eq!(result["review"][field], json!({"events":1,"accounts":1}));
         }
+        assert_eq!(result["claimReplies"]["ticket"]["events"], 2);
+        assert_eq!(result["claimReplies"]["ticket"]["accounts"], 1);
+        assert_eq!(result["claimReplies"]["empty"]["events"], 1);
+        assert_eq!(result["claimReplies"]["unclassified"]["events"], 0);
         assert!(!result.to_string().contains("alice"));
         db.drop().await.unwrap();
     }

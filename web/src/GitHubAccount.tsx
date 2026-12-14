@@ -21,6 +21,13 @@ export function GitHubAccount({ locale, subject, onIdentity }: {
   const channel = useRef<BroadcastChannel | null>(null)
 
   useEffect(() => {
+    // The account page mounts this section only after checking the session.
+    if (location.hash === '#github-heading' && window.scrollY === 0) {
+      document.getElementById('github-heading')?.scrollIntoView({ block: 'start' })
+    }
+  }, [])
+
+  useEffect(() => {
     const controller = new AbortController()
     void requestGitHubAccount('status', subject, { signal: controller.signal }).then(next => {
       if (!controller.signal.aborted) setStatus(next)

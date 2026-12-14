@@ -1,25 +1,25 @@
 import { Fragment, useEffect, useState } from 'react'
 import { ArrowLeft } from 'lucide-react'
-import { authNotice, signInHref } from './account'
+import { authNotice, honorEvidenceHref, signInHref } from './account'
 import { PaperStandingStrip } from './AccountHonors'
 import { AgentDisclosures } from './AgentDisclosures'
 import { formatEventTime, pageHref, type Locale } from './locale'
 import { messages } from './messages'
 import enPapers from './messages/en/papers.json'
 import zhPapers from './messages/zh/papers.json'
-import { activityList, activityReport, paperRequest, type ActivityPage, type StoredReport } from './papers'
+import { activityEvidence, activityList, activityReport, hasPublicProblem, paperRequest, type ActivityPage, type StoredReport } from './papers'
 import { paperHref } from './paperRoutes'
 import { PaperStatus } from './PaperProgress'
 import { FindingResults } from './PaperHistory'
-import { problemHref } from './problems'
+import { problemHref, validProblemId } from './problems'
 import type { BrowserAccount } from './useBrowserAccount'
 
 type ActivityRound = ActivityPage['papers'][number]
 type Copy = Record<string, string>
 
-function EventTime({ label, value, locale }: { label: string; value: string | null; locale: Locale }) {
+function EventTime({ label, value, locale, missing }: { label: string; value: string | null; locale: Locale; missing: string }) {
   const formatted = formatEventTime(locale, value)
-  return formatted ? <span>{label} <time dateTime={value!}>{formatted}</time></span> : null
+  return formatted ? <span>{label} <time dateTime={value!}>{formatted}</time></span> : <span>{missing}</span>
 }
 
 function ReviewDetails({ roundId, subject, copy, paperCopy }: { roundId: string; subject: string; copy: Copy; paperCopy: Copy }) {
@@ -67,35 +67,50 @@ function Round({ row, subject, locale, copy, paperCopy }: { row: ActivityRound; 
     <span>{copy.activityRound} <code>{row.id}</code></span>
     {credit}
   </li>
+  const { roundId, report } = activityEvidence(row)
+  const href = roundId && honorEvidenceHref(locale, { targetKind: 'paper_round', targetId: roundId })
+  const assignment = row.assignment
   return <li>
-    <h2>{row.canReadPaper ? <a href={paperHref(locale, { id: row.id })}>{row.title}</a> : row.title}</h2>
+    <h2>{href ? <a href={href}>{row.title}</a> : row.title}</h2>
     <div className="account-contribution-links">
       <span>{copy.activityRound} <code>{row.id}</code></span>
-      <EventTime label={copy.activityCreated} value={row.createdAt} locale={locale} />
-      <PaperStatus status={row.status} copy={paperCopy} />
+      <EventTime label={copy.activityCreated} value={row.createdAt} locale={locale} missing={copy.activityCreatedUnknown} />
     </div>
-    {row.submission && <p>{copy['activitySubmit-' + row.submission.attribution]}</p>}
+    <dl className="activity-evidence">
+      {row.submission && <><dt>{copy.activitySubmission}</dt><dd>{copy['activitySubmit-' + row.submission.attribution]}</dd></>}
+      {assignment && <><dt>{copy.activityAssignment}</dt><dd>
+        <strong>{assignment.claimed ? copy.activityAssigned : paperCopy.assignmentInvites}</strong>{' '}
+        <EventTime label={copy.activityAssignedAt} value={assignment.at} locale={locale} missing={copy.activityAssignedUnknown} />{' '}
+        <EventTime label={copy.activityExpires} value={assignment.expiresAt} locale={locale} missing={copy.activityExpiryUnknown} />
+        <p>{!assignment.claimed ? paperCopy.assignmentInviteRule
+          : assignment.timeoutPenalty ? paperCopy.assignmentDebitRule : paperCopy.assignmentLegacyRule}</p>
+      </dd></>}
+      {report && <><dt>{copy.activityReturn}</dt><dd>
+        <strong>{copy[report]}</strong>{' '}
+        {review && <EventTime label={copy.activityReviewedAt} value={review.at} locale={locale} missing={copy.activityReviewedUnknown} />}
+      </dd></>}
+      <dt>{copy.activityOutcome}</dt>
+      <dd className="account-contribution-links">
+        <PaperStatus status={row.status} copy={paperCopy} />
+        {href ? <>
+          <a href={href + '#paper-timeline'}>{copy.activityTimeline}</a>
+          <a href={href + '#paper-plan'}>{copy.activityPlan}</a>
+        </> : <span>{copy.activityDetailsRestricted}</span>}
+      </dd>
+    </dl>
     {credit}
-    {row.assignment && <p>
-      {row.assignment.claimed ? copy.activityAssigned : paperCopy.assignmentInvites}{' '}
-      {row.assignment.at && <EventTime label={copy.activityAssignedAt} value={row.assignment.at} locale={locale} />}{' '}
-      <EventTime label={copy.activityExpires} value={row.assignment.expiresAt} locale={locale} />{' '}
-      {!row.assignment.claimed ? paperCopy.assignmentInviteRule
-        : row.assignment.timeoutPenalty ? paperCopy.assignmentDebitRule : paperCopy.assignmentLegacyRule}
-    </p>}
     {review && <div>
-      <p>{review.materialOnly ? copy.activityMaterialOnly : review.approved === null ? copy.activityReviewUnknown : review.approved ? copy.activitySupported : copy.activityObjected}
-        {review.at && <> · <EventTime label={copy.activityReviewedAt} value={review.at} locale={locale} /></>}</p>
       <p>{review.coverage}</p>
       {review.objectionResponse && <p><strong>{copy.activityObjection}</strong> {review.objectionResponse}</p>}
       {review.findings && review.findings.length > 0 && <FindingResults findings={review.findings} copy={paperCopy} />}
       <ReviewDetails roundId={row.id} subject={subject} copy={copy} paperCopy={paperCopy} />
     </div>}
-    {row.receipts.length > 0 && <details><summary>{copy.activityReceipts} ({row.receipts.length})</summary>
+    {row.submission && row.receipts.length > 0 && <details><summary>{copy.activityReceipts} ({row.receipts.length})</summary>
       <ul>{row.receipts.map(receipt => <li key={receipt.locator}>
         <strong>{receipt.locator}</strong>{' · '}
-        {receipt.problemId && (receipt.publicationStage === 'ready' ? <a href={problemHref(locale, receipt.problemId)}>{receipt.problemId}</a> : <code>{receipt.problemId}</code>)}
-        {receipt.publicationStage && <> · {paperCopy['stage-' + receipt.publicationStage] ?? receipt.publicationStage}</>}
+        {receipt.problemId && (hasPublicProblem(receipt) && validProblemId(receipt.problemId)
+          ? <a href={problemHref(locale, receipt.problemId)}>{receipt.problemId}</a> : <code>{receipt.problemId}</code>)}
+        {' · '}{receipt.publicationStage ? paperCopy['stage-' + receipt.publicationStage] ?? receipt.publicationStage : paperCopy.unknown}
       </li>)}</ul>
     </details>}
   </li>
@@ -156,6 +171,10 @@ export default function AgentActivityPage({ locale, account }: { locale: Locale;
         : <p>{copy.disabled}</p>)
       : <Fragment key={'papers-' + session.user.subject}>
         <h2>{copy.paperActivityHeading}</h2>
+        <div className="account-contribution-links">
+          <a href={paperHref(locale, { mine: true })}>{copy.activityCurrentTasks}</a>
+          <a href={pageHref(locale, 'account') + '#github-heading'}>{copy.activityProofs}</a>
+        </div>
         <PaperStandingStrip locale={locale} subject={session.user.subject} />
         <p>{copy.activityBalanceRules}</p>
         <ActivityList subject={session.user.subject} locale={locale} copy={copy} /></Fragment>}

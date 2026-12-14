@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { BookCheck } from 'lucide-react'
-import { readContributions, type ContributionPage } from './account'
+import { honorEvidenceHref, readContributions, type ContributionPage } from './account'
 import type { Locale } from './locale'
 import { messages } from './messages'
 import { problemHref } from './problems'
@@ -60,14 +60,19 @@ export function AccountContributions({ locale, subject, githubId, bindingChanged
               </a>
               <div className="account-contribution-tags">
                 <p>{row.firstAccepted ? copy.firstAccepted : copy.verifiedContribution}</p>
-                {row.verdict && <VerdictBadge locale={locale} verdict={row.verdict} />}
+                {row.verdict ? <VerdictBadge locale={locale} verdict={row.verdict} /> : <p>{copy.contributionVerdictUnknown}</p>}
                 {row.category && <HonorCategoryPill locale={locale} category={row.category} otherSourceForm={row.otherSourceForm} />}
               </div>
               <div className="account-contribution-links">
                 <a href={row.pullRequestUrl}>{copy.contributionPr.replace('{number}', row.pullRequestNumber)}</a>
                 <ProblemTime locale={locale} label={prTimeLabel} value={row.pullRequestCreatedAt} />
+              </div>
+              <div className="account-contribution-links">
                 <a href={row.commitUrl}>{copy.contributionCommit} <code>{row.proofSha}</code></a>
                 <a href={row.runUrl}>{copy.contributionRun}</a>
+                {row.verdict && <a href={honorEvidenceHref(locale, {
+                  targetKind: 'problem', targetId: row.problemId, verdict: row.verdict,
+                }) ?? undefined}>{row.verdict === 'proved' ? copy.contributionProofs : copy.contributionDisproofs}</a>}
               </div>
             </li>)}
           </ul>}

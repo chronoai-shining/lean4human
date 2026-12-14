@@ -241,6 +241,18 @@ export function unresolvedPoints(points: Paper['points']) {
       : [])
 }
 export type ActivityPage = z.infer<typeof activityList>
+
+// A round decision or past debit cannot stand in for the caller's report.
+export function activityEvidence(row: ActivityPage['papers'][number]) {
+  if (row.balanceOnly) return { roundId: null, report: null }
+  const { review } = row
+  const report = !review ? (row.assignment?.claimed ? 'activityAwaitingReport' : null)
+    : review.materialOnly ? 'activityMaterialOnly'
+    : review.approved === null ? 'activityReviewUnknown'
+    : review.approved ? 'activitySupported' : 'activityObjected'
+  return { roundId: row.canReadPaper ? row.id : null, report }
+}
+
 export type EdgeCounts = z.infer<typeof edgeCounts>
 export type PaperSummary = z.infer<typeof summary>
 export type PaperWork = z.infer<typeof work>

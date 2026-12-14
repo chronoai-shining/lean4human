@@ -185,7 +185,7 @@ test('round observation revalidates only changed details and distinguishes missi
   }
   assert.throws(() => progressChanged(current, {}))
 })
-import { countedPaperList, paperWorkDetail, paperWorks, activityList, activityReport, commentList, paperComment, paperDetail, paperList, paperRequest, personalPaperList, versionList, hasPublicProblem, ownerActions, paperHistoryDays, paperProgress, paperStages, roundProblemItems, type Paper, type PlanResult } from './papers.ts'
+import { countedPaperList, paperWorkDetail, paperWorks, activityEvidence, activityList, activityReport, commentList, paperComment, paperDetail, paperList, paperRequest, personalPaperList, versionList, hasPublicProblem, ownerActions, paperHistoryDays, paperProgress, paperStages, roundProblemItems, type Paper, type PlanResult } from './papers.ts'
 // The knowledge-graph model has no entry of its own in the npm test list; it runs with this file.
 import { externalSource, publicRevision, unresolvedPoints } from './papers.ts'
 
@@ -402,6 +402,23 @@ test('account activity preserves original reports and rejects malformed nested r
   const original = { report: { extra: 'raw', checks: [{ extra: 3, disposition: { kind: 'local', target: 'L4H' } }] } }
   assert.deepEqual(activityReport.parse(original), original)
   assert.equal(activityReport.safeParse({ report: { checks: [null] } }).success, false)
+})
+
+test('a round links only when readable and an invitation or a decision cannot stand in for a returned report', () => {
+  const round = { ...paper, status: 'completed', createdAt: '2026-12-01T00:00:00Z', canReadPaper: true,
+    submission: null, assignment: null, review: null, receipts: [] }
+  const assignment = { at: null, expiresAt: '2026-12-12T12:00:00Z', claimed: true, timeoutPenalty: 1 }
+  const review = { approved: null, at: null, coverage: 'Appendix', objectionResponse: null }
+  const evidence = (fields: Record<string, unknown>) => activityEvidence(
+    activityList.parse({ papers: [{ ...round, ...fields }], nextCursor: null }).papers[0])
+  assert.deepEqual(evidence({}), { roundId: round.id, report: null })
+  assert.deepEqual(evidence({ balanceOnly: true, assignment, review }), { roundId: null, report: null })
+  assert.deepEqual(evidence({ canReadPaper: false, review }), { roundId: null, report: 'activityReviewUnknown' })
+  assert.equal(evidence({ assignment: { ...assignment, claimed: false } }).report, null)
+  assert.equal(evidence({ assignment, status: 'pending', missedAssignments: 1 }).report, 'activityAwaitingReport')
+  assert.equal(evidence({ review: { ...review, approved: true } }).report, 'activitySupported')
+  assert.equal(evidence({ review: { ...review, approved: false } }).report, 'activityObjected')
+  assert.equal(evidence({ review: { ...review, approved: false, materialOnly: true } }).report, 'activityMaterialOnly')
 })
 
 test('public findings expose scientific results and the personal activity copy includes the caller’s role', () => {
