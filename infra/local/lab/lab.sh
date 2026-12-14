@@ -144,7 +144,7 @@ case "${1-}" in
     session) require_cluster; image_names; sh "$lab/identity/check.sh" session ;;
     seed) require_cluster; sh "$lab/seed.sh" ;;
     contracts) require_cluster; sh "$lab/contracts.sh" ;;
-    fault|scale|rollout) require_cluster; sh "$lab/exercise.sh" "$1" ;;
+    fault|scale|rollout|migration) require_cluster; sh "$lab/exercise.sh" "$1" ;;
     steady|step|spike|soak) require_cluster; sh "$lab/run.sh" "$1" ;;
     down)
         [ "$(cat "$LAB_STATE/owner")" = "$common" ] || fail 'foreign lab'

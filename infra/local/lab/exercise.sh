@@ -3,7 +3,7 @@ set -eu
 umask 077
 : "${LAB_STATE:?use the lab entrypoint}"
 case "$1" in
-    fault|rollout) rate=32; seconds=60 ;;
+    fault|rollout|migration) rate=32; seconds=60 ;;
     scale) rate=320; seconds=150 ;;
     *) exit 2 ;;
 esac
@@ -16,6 +16,14 @@ kubectl get pods -o json -l "$selector" >"$run/before"
 jq -e '[.items[]|select(any(.status.conditions[]; .type=="Ready" and .status=="True"))]
     | (map(.spec.nodeName)|unique|length) == 3' "$run/before"
 kubectl top pods >"$run/start"
+if [ "$1" = migration ]; then
+    . infra/local/lab/storage/common.sh
+    # Restore only the missing derived aliases from the original synthetic input.
+    mongo_command "$mongo_uri" lean4human '{"update":"proofProblems","updates":[
+        {"q":{"labFixture":"catalog-v1","tags":[],"tagKeyAliases":[]},"multi":true,
+        "u":{"$unset":{"tagKeyAliases":""}}}]}' >"$run/fixture"
+    jq -e '.ok==1 and .nModified==10000' "$run/fixture"
+fi
 if [ "$1" = scale ]; then
     kubectl apply -f infra/local/lab/hpa.yaml
     kubectl wait --for=condition=AbleToScale hpa/api --timeout=90s
@@ -56,7 +64,7 @@ printf '%s\n' "$window" | jq -e --argjson rate "$rate" '
     (.completed_window.counts | .sent >= $rate*9 and .good == .sent)'
 date -u +%FT%TZ >"$run/trigger"
 case "$1" in
-    fault)
+    fault|migration)
         pod=$(jq -er '.items[0].metadata.name | select(startswith("api-"))' "$run/before")
         uid=$(jq -er '.items[0].metadata.uid' "$run/before")
         [ "$(kubectl get pod "$pod" -o jsonpath='{.metadata.uid}')" = "$uid" ]
@@ -91,7 +99,11 @@ else
     jq -e --slurpfile old "$run/before" --arg mode "$1" '
         [.items[]|select(any(.status.conditions[]; .type=="Ready" and .status=="True"))|.metadata.uid] as $new |
         ($new|length) >= 3 and
-        (([$old[0].items[].metadata.uid] - $new)|length) >= (if $mode=="fault" then 1 else 3 end)' "$run/after"
+        (([$old[0].items[].metadata.uid] - $new)|length) >= (if $mode=="rollout" then 3 else 1 end)' "$run/after"
+    if [ "$1" = migration ]; then
+        mongo_command "$mongo_uri" lean4human '{"count":"proofProblems","query":{"labFixture":"catalog-v1","tagKeyAliases":[]}}' >"$run/restored"
+        jq -e '.ok==1 and .n==10000' "$run/restored"
+    fi
 fi
 kubectl get events -o json >"$run/timeline"
 kubectl top pods >"$run/end"

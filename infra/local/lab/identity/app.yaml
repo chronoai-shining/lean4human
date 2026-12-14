@@ -50,8 +50,10 @@ spec:
             requests: {cpu: 125m, memory: 128Mi}
             limits: {cpu: "2", memory: 1Gi}
           startupProbe:
-            httpGet: {path: /api/app, port: http}
-            failureThreshold: 40
+            # Complete catalog preparation before the gateway can send user traffic.
+            httpGet: {path: "/api/v1/problems?limit=1", port: http}
+            timeoutSeconds: 60
+            failureThreshold: 5
             periodSeconds: 3
           readinessProbe:
             httpGet: {path: /api/app, port: http}
