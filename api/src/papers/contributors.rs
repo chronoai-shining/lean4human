@@ -82,7 +82,7 @@ struct Totals {
     evidence: Vec<PaperEvidence>,
 }
 
-// verus-boundary 6328615778f176156c3acf7fc1f6adee36fac11e80018e122ed4788ddf9de422 Builds an allowlisted BSON pipeline over post-election rounds and joins only ready targets, the direct parent and referenced public comment records.
+// verus-boundary b30950b1cf559403ae863d26c514d920ba8217cd21c2368f926ed84f69afac45 Builds an allowlisted BSON pipeline over post-election rounds and joins only ready targets, the direct parent and referenced public comment records.
 fn projection() -> Vec<Document> {
     let mut filter = corrections::public_filter(&[]);
     filter.extend(doc! {
@@ -93,7 +93,7 @@ fn projection() -> Vec<Document> {
     vec![
         doc! {"$match":filter},
         doc! {"$sort":{"_id":-1}},
-        doc! {"$project":{"status":1,"decisionSlot":1,"owner":1,"title":1,
+        doc! {"$project":{"status":1,"decisionSlot":1,"owner":1,"title":1,"paperIdentity":1,"sourceUrl":1,
         "planResults.kind":1,"planResults.problemId":1,
         "parentId":{"$convert":{"input":"$supersedes","to":"objectId","onError":null,"onNull":null}},
         "addressedComments":1}},
@@ -108,16 +108,16 @@ fn projection() -> Vec<Document> {
             {"$in":["$$r.kind",["external","derived"]]},
             {"$in":["$$r.problemId","$ready.problemId"]}
         ]}}},"$$REMOVE"]}}},
-        doc! {"$project":{"owner":1,"status":1,"decisionSlot":1,"title":1,
+        doc! {"$project":{"owner":1,"status":1,"decisionSlot":1,"title":1,"paperIdentity":1,"sourceUrl":1,
         "edgeCounts":edge_counts_projection(),"parent":{"$first":"$parents"},"comments":1}},
     ]
 }
 
-// verus-boundary 6a94acf43cf17aeee907aa3cd50235ff8ed0ffdb36161ff720df9bd00bb9d0ae Decodes a projected public round, uses the shared readable-title fallback and formats the adopting version and its evidence.
+// verus-boundary 63a6e78166f816e1e941ff59582f63df42777c3cb6894ee9eac066f91ef6e344 Decodes a projected public round, uses the shared readable-title fallback and formats the adopting version and its evidence.
 fn evidence(row: &Document, correction: Option<(String, String)>) -> Result<PaperEvidence> {
     let round_id = id(row)?;
     let mut data = json!({"title":row.get_str("title").map_err(|_|DATA)?});
-    reading_field(&mut data, "title", &round_id);
+    reading_title(row, &mut data)?;
     let edge_counts = if correction.is_none() {
         projected_edge_counts(row)?
     } else {

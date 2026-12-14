@@ -13,6 +13,26 @@ pub(super) fn public_filter(revision_states: &[&str]) -> Document {
     ]}
 }
 
+// Join by the comment's unique ID first. Each matching comment must still
+// belong to the direct parent and that version must still allow public comments.
+// verus-boundary cff72a077f844a4268bdf708da76fe896599bdea4850701c2c56816eafd94f69 Builds an indexed MongoDB join to the public parent and projects only referenced comment identifiers.
+pub(super) fn public_corrections() -> Document {
+    let mut visible = public_filter(&OPEN_REVISION_STATES);
+    visible.insert("decisionSlot", doc! {"$type":"string"});
+    doc! {"$lookup":{
+        "from":"paper_comments","localField":"addressedComments","foreignField":"_id",
+        "let":{"parent":{"$convert":{"input":"$supersedes","to":"objectId","onError":null,"onNull":null}}},
+        "pipeline":[
+            {"$match":{"$expr":{"$eq":["$paperId","$$parent"]}}},
+            {"$lookup":{"from":"papers","localField":"paperId","foreignField":"_id",
+                "pipeline":[{"$match":visible},{"$project":{"_id":1}}],"as":"visibleParent"}},
+            {"$match":{"visibleParent.0":{"$exists":true}}},
+            {"$project":{"_id":1}}
+        ],
+        "as":"publicCorrections"
+    }}
+}
+
 // verus-boundary 3ca3b215d7a322ddba0ef1db551684eb275964a90183455fadcef3c0741c9037 Reads the current phase and source of the superseded milestone for the verified change-request history rule.
 pub(super) fn revision_requested(row: &Document) -> bool {
     let status = row.get_str("status").ok();

@@ -3329,6 +3329,17 @@ async fn attributed_corrections_are_bound_to_the_parent_and_awarded_once() {
     version["addressedComments"] = json!([posted["id"]]);
     version["points"][0]["statement"] = json!("For each n including zero…");
     let revised = expect(&app, M::POST, PAPERS, &agent("editor"), version, 200).await;
+    let revised_path = format!("{PAPERS}/{}", revised["id"].as_str().unwrap());
+    let public = expect(
+        &app,
+        M::GET,
+        &revised_path,
+        &HeaderMap::new(),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(public["addressedComments"], json!([posted["id"]]));
     let versions = expect(
         &app,
         M::GET,
@@ -3387,9 +3398,20 @@ async fn attributed_corrections_are_bound_to_the_parent_and_awarded_once() {
         200,
     )
     .await;
+    let public = expect(
+        &app,
+        M::GET,
+        &revised_path,
+        &HeaderMap::new(),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(public["addressedComments"], json!([]));
     assert!(claim(&app, "reader").await["paper"].is_null());
     let task = claim(&app, "reviewer").await;
     assert_eq!(task["paper"]["id"], revised["id"]);
+    assert_eq!(task["paper"]["addressedComments"], json!([posted["id"]]));
     let vote = ballot(&task);
     for _ in 0..2 {
         expect(&app, M::POST, CAST, &agent("reviewer"), vote.clone(), 200).await;
@@ -4228,6 +4250,17 @@ async fn knowledge_graph_uses_latest_public_receipts_and_only_ready_nodes() {
     let pure = ObjectId::new();
     let mixed = ObjectId::new();
     let pending = ObjectId::new();
+    let parent = ObjectId::new();
+    let comment = auth::sha256("public correction");
+    let wrong = auth::sha256("unrelated correction");
+    app.store
+        .durable_collection("paper_comments")
+        .insert_many([
+            doc! {"_id":&comment,"paperId":parent,"author":"reader","sequence":ObjectId::new()},
+            doc! {"_id":&wrong,"paperId":pure,"author":"other","sequence":ObjectId::new()},
+        ])
+        .await
+        .unwrap();
     let subject = "raw-nyxid-subject-never-public";
     let owner_key = auth::sha256(&json!(["https://issuer.test", subject]).to_string());
     let owner = owner_key.as_str();
@@ -4250,11 +4283,13 @@ async fn knowledge_graph_uses_latest_public_receipts_and_only_ready_nodes() {
     ];
     mixed_edges.extend(pure_edges.iter().take(10).cloned());
     rounds.insert_many([
+        doc! {"_id":parent,"paperIdentity":identity,"title":"Previous","status":"superseded",
+            "decisionSlot":"mixed-decision","pointCount":0,"owner":"previous"},
         doc! {"_id":pure,"paperIdentity":identity,"title":"Pure cartography","status":"completed",
             "pointCount":14,"owner":owner,"planResults":pure_edges},
         doc! {"_id":mixed,"paperIdentity":identity,"title":"Mixed cartography","status":"materializing",
-            "pointCount":15,"decisionSlot":"mixed-decision","owner":owner,"supersedes":pure.to_hex(),
-            "addressedComments":[ObjectId::new().to_hex()],
+            "pointCount":15,"decisionSlot":"mixed-decision","owner":owner,"supersedes":parent.to_hex(),
+            "addressedComments":[&comment,&wrong,&comment,auth::sha256("missing")],
             "points":[{"locator":"Ready","locatorLabel":"Lemma 1","form":"conjecture"},
                 {"locator":"Draft","form":"open-question"},
                 {"locator":"Link","form":"proved-in-source","disposition":{"target":ready}},
@@ -4295,7 +4330,7 @@ async fn knowledge_graph_uses_latest_public_receipts_and_only_ready_nodes() {
     assert_eq!(graph["roundId"], mixed.to_hex());
     assert_eq!(graph["contributor"], expected_contributor);
     assert_eq!(graph["status"], "materializing");
-    assert_eq!(graph["supersedes"], pure.to_hex());
+    assert_eq!(graph["supersedes"], parent.to_hex());
     assert_eq!(graph["addressedCommentCount"], 1);
     let edges = graph["edges"].as_array().unwrap();
     assert_eq!(edges.len(), 15);
@@ -4323,6 +4358,16 @@ async fn knowledge_graph_uses_latest_public_receipts_and_only_ready_nodes() {
         assert!(!response.contains("\"owner\""));
         assert!(!response.contains(unready));
     }
+    rounds
+        .update_one(doc! {"_id":parent}, doc! {"$set":{"status":"returned"}})
+        .await
+        .unwrap();
+    let public = expect(&app, M::GET, PAPERS, &anon, Value::Null, 200).await;
+    assert!(public["papers"][0].get("addressedCommentCount").is_none());
+    let details = expect(&app, M::GET, &detail_url, &anon, Value::Null, 200).await;
+    assert!(details["work"].get("addressedCommentCount").is_none());
+    assert!(details["rounds"][1].get("addressedCommentCount").is_none());
+    assert_eq!(details["topology"]["addressedCommentCount"], 0);
     rounds
         .update_one(doc! {"_id":mixed}, doc! {"$set":{"status":"withdrawn"}})
         .await
