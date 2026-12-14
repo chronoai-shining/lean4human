@@ -128,6 +128,7 @@ pub(crate) struct Mock {
     selected_repositories: bool,
     invalid_installation_permissions: bool,
     lose_response: bool,
+    timeout_before_create: bool,
     reject_creation: bool,
     replace_tree: bool,
     has_parent: bool,
@@ -570,7 +571,9 @@ pub(crate) async fn mock_github(
             ));
             match &mock.repository {
                 Some(repo) => Json(repo.clone()).into_response(),
-                None => StatusCode::NOT_FOUND.into_response(),
+                None => {
+                    (StatusCode::NOT_FOUND, [("x-github-request-id", "AB:42:05")]).into_response()
+                }
             }
         }
         ("POST", p) if p == format!("{SOURCE}/generate") => {
@@ -592,6 +595,9 @@ pub(crate) async fn mock_github(
                 gate.submitted.notify_one();
                 gate.release.notified().await;
                 mock = state.lock().await;
+            }
+            if mock.timeout_before_create {
+                return StatusCode::GATEWAY_TIMEOUT.into_response();
             }
             if mock.reject_creation {
                 return (StatusCode::FORBIDDEN, [("x-github-request-id", "AB:42:CD")])
@@ -1279,6 +1285,101 @@ async fn lost_generation_response_is_recovered_after_restart() {
     fixture.assert_waiting_target().await;
     fixture.service().resume(fixture.id).await.unwrap();
     fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn confirmed_absence_is_bound_to_one_read_and_one_generation_after_restart() {
+    let fixture = Fixture::new(Mock {
+        timeout_before_create: true,
+        ..Mock::default()
+    })
+    .await;
+    let service = fixture.service();
+    let id = fixture.id;
+    service.resume(id).await.unwrap();
+    let original = fixture.saved().await;
+    let marker = original
+        .get_document("provisioning")
+        .unwrap()
+        .get_document("intent")
+        .unwrap()
+        .get_str("description")
+        .unwrap();
+    fixture.mock.lock().await.timeout_before_create = false;
+    let missing = service.resume(id).await.unwrap();
+    assert_eq!(failure(&missing), FailureCode::CreationUnconfirmed);
+    assert_eq!(fixture.mock.lock().await.generate_calls, 1);
+    assert!(service.resume_absent(id, "AB:42:00").await.is_err());
+    let replica = fixture.service();
+    let started = Instant::now();
+    let (a, b) = tokio::join!(
+        service.resume_absent(id, "AB:42:05"),
+        replica.resume_absent(id, "AB:42:05")
+    );
+    assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
+    let generated_at = fixture.mock.lock().await.generated_at.unwrap();
+    assert!(generated_at.duration_since(started) < Duration::from_secs(5));
+    eprintln!(
+        "recovery to Generate {:?}, including initial tree {:?}",
+        generated_at.duration_since(started),
+        started.elapsed()
+    );
+    assert!(service.resume_absent(id, "AB:42:05").await.is_err());
+    assert_eq!(
+        fixture.mock.lock().await.repository.as_ref().unwrap()["description"],
+        marker
+    );
+    fixture.assert_waiting_target().await;
+    fixture.finish(2).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn reconciled_lookup_accepts_a_late_repository_without_reissuing_generation() {
+    let fixture = Fixture::new(Mock {
+        timeout_before_create: true,
+        ..Mock::default()
+    })
+    .await;
+    let service = fixture.service();
+    let id = fixture.id;
+    service.resume(id).await.unwrap();
+    service.resume(id).await.unwrap();
+    let original = fixture.saved().await;
+    let intent = original
+        .get_document("provisioning")
+        .unwrap()
+        .get_document("intent")
+        .unwrap();
+    let marker = intent.get_str("description").unwrap();
+    fixture.mock.lock().await.repository = Some(repository(NAME, REPOSITORY, marker, true));
+    service.resume_absent(id, "AB:42:05").await.unwrap();
+    fixture.assert_waiting_target().await;
+    fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn a_second_ambiguous_write_consumes_the_previous_confirmation() {
+    let fixture = Fixture::new(Mock {
+        timeout_before_create: true,
+        ..Mock::default()
+    })
+    .await;
+    let service = fixture.service();
+    let id = fixture.id;
+    service.resume(id).await.unwrap();
+    service.resume(id).await.unwrap();
+    let failed = service.resume_absent(id, "AB:42:05").await.unwrap();
+    assert_eq!(failure(&failed), FailureCode::CreationUnconfirmed);
+    assert!(service.resume_absent(id, "AB:42:05").await.is_err());
+    let row = fixture.saved().await;
+    assert!(row
+        .get_document("provisioning")
+        .unwrap()
+        .contains_key("generationFailure"));
+    fixture.finish(2).await;
 }
 
 #[tokio::test]

@@ -2934,6 +2934,8 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         "owner_failed_lean",
         "outsider_update",
         "unverified_first_merge",
+        "association_pending",
+        "association_conflict",
         "policy_upgrade",
         "site_review_upgrade",
         "policy_upgrade_with_unknown_field",
@@ -2951,13 +2953,13 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
             "admin_update" => Some("admin"),
             "triage_update" => Some("triage"),
             "no_permission_update" => Some("none"),
-            "outsider_update" => Some("read"),
+            "outsider_update" | "association_pending" | "association_conflict" => Some("read"),
             "unknown_permission" => Some("unexpected"),
             _ => None,
         };
         let should_close = matches!(
             scenario,
-            "triage_update" | "no_permission_update" | "outsider_update"
+            "triage_update" | "no_permission_update" | "outsider_update" | "association_pending"
         );
         let unknown_permission = matches!(
             scenario,
@@ -3026,8 +3028,11 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         let stale = Arc::new(AtomicBool::new(false));
         let regenerated = Arc::new(AtomicBool::new(false));
         let closed = Arc::new(AtomicUsize::new(0));
+        let arrival = Arc::new(AtomicBool::new(false));
         let provider_requests = Arc::new(AtomicUsize::new(0));
         let provider = Router::new().fallback({
+            let arrival = arrival.clone();
+            let worker = app.clone();
             let provider_requests = provider_requests.clone();
             let closed = closed.clone();
             let (posts, downloads, stale) = (posts.clone(), downloads.clone(), stale.clone());
@@ -3173,6 +3178,19 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                             ]
                         })
                     }
+                    "/pulls/3" if scenario.starts_with("association_") => {
+                        if arrival.swap(false, Ordering::Relaxed) {
+                            pull_work::enqueue(&worker, &registration(), Some(4)).await.unwrap();
+                        }
+                        json!({
+                            "number":3, "state":"closed", "merged":true,
+                            "base":{"ref":"main","repo":{"id":REPOSITORY},"sha":BASE},
+                            "head":{"sha":if scenario == "association_conflict" { LATER_HEAD } else { FIRST_HEAD }},
+                            "user":{"id":234}, "merged_at":"2026-12-01T23:33:00Z",
+                            "merge_commit_sha":FIRST_MERGE
+                        })
+                    }
+                    path if scenario.starts_with("association_") && path == format!("/commits/{FIRST_MERGE}/pulls") => json!([]),
                     path if base != BASE && path == format!("/commits/{FIRST_MERGE}/pulls") => {
                         assert_eq!(query.as_deref(), Some("per_page=100"));
                         json!([
@@ -3438,7 +3456,9 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 || unknown_permission
                 || matches!(
                     scenario,
-                    "unverified_first_merge" | "proof_during_policy_upgrade"
+                    "unverified_first_merge"
+                        | "proof_during_policy_upgrade"
+                        | "association_conflict"
                 ) =>
             {
                 assert_eq!(
@@ -3649,10 +3669,21 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                         .await
                         .unwrap();
                 }
-                let (a, b) =
-                    tokio::join!(pull_work::process_one(&app), pull_work::process_one(&app));
-                assert_ne!(a.unwrap(), b.unwrap());
-                if unknown_permission {
+                if scenario == "association_pending" && action == "reopened" {
+                    arrival.store(true, Ordering::Relaxed);
+                    assert!(pull_work::process_one(&app).await.unwrap());
+                    let newer = queue.find_one(doc! {}).await.unwrap().unwrap();
+                    assert_eq!(
+                        newer.get_array("pending").unwrap(),
+                        &[Bson::String("4".into())]
+                    );
+                    assert!(pull_work::process_one(&app).await.unwrap());
+                } else {
+                    let (a, b) =
+                        tokio::join!(pull_work::process_one(&app), pull_work::process_one(&app));
+                    assert_ne!(a.unwrap(), b.unwrap());
+                }
+                if unknown_permission || scenario == "association_conflict" {
                     let retry = queue.find_one(doc! {}).await.unwrap().unwrap();
                     assert!(retry.get_datetime("dueAt").unwrap() > &DateTime::now());
                     // Trigger this same pending job at its retry deadline before
