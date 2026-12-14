@@ -2,6 +2,8 @@
   "schema_version": 2,
   "status": "active",
   "owners": [
+    "lab-load",
+    "lab-load-tests",
     "host",
     "web",
     "web-tests",
