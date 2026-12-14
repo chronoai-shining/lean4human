@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Activity, ArrowRight, ArrowUpRight, BookOpenText, Bot, ChevronRight, RefreshCw, Search } from 'lucide-react'
 import type { ZodType } from 'zod'
 import { EdgeBreakdown } from './EdgeBreakdown'
@@ -35,6 +35,7 @@ function PublicPage<T>({ path, schema, copy, children, intervalMs = 0, restore =
   intervalMs?: number; restore?: boolean
 }) {
   const [result, setResult] = useState<{ data: T; received: Date } | { error: string }>()
+  const errorId = useId()
   const restored = useRef(false)
   const read = useCallback(async (signal: AbortSignal) => {
     try {
@@ -60,9 +61,13 @@ function PublicPage<T>({ path, schema, copy, children, intervalMs = 0, restore =
     restored.current = true
   }, [result, restore])
   if (!result) return <p role="status">{intervalMs ? copy.progressLoading : copy.loading}</p>
-  if ('error' in result) return <p role="alert">{result.error === 'not_found' ? copy.workUnavailable
-    : result.error === 'missing_data' ? copy.dataIncomplete : intervalMs ? copy.progressUnavailable : copy.unavailable}{' '}
-    <button className="secondary-button" onClick={retry}><RefreshCw size={16} aria-hidden="true" />{copy.retry}</button></p>
+  if ('error' in result) return <p role="alert">
+    <span id={errorId}>{result.error === 'not_found' ? copy.workUnavailable
+      : result.error === 'missing_data' ? copy.dataIncomplete : intervalMs ? copy.progressUnavailable : copy.unavailable}</span>{' '}
+    <button className="secondary-button" aria-describedby={errorId} onClick={retry}>
+      <RefreshCw size={16} aria-hidden="true" />{copy.retry}
+    </button>
+  </p>
   return children(result.data, result.received)
 }
 
