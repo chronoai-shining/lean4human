@@ -28,14 +28,16 @@ The architecture guide follows requests from the browser through chrono-cd to th
 
 ## Run Lean4Human locally
 
-Clone this repository or your fork. Install rustup, Node.js 24 LTS, npm and mise. Cargo uses the toolchain pinned in `api/rust-toolchain.toml`. Run the following commands at the repository root.
+Install Git, mise, Docker Engine with Buildx and Compose v2 or later, curl 7.70+, jq and OpenSSL. Start local Docker and run the following commands at the repository root.
 
 ```sh
 mise trust
 mise run app-dev
 ```
 
-Open <http://localhost:5173>. The first start installs both packages. Vite forwards same-origin HTTP and WebSocket API requests to the port selected by `PORT` (default 3001). The same task installs and runs MongoDB 7.0.34 on loopback port 27018. Data persists under `.local/mongodb/`. Press Ctrl+C to stop the local services. [Use an existing database](infra/chrono-cd/README.md#mongodb)
+Open <http://localhost:5173>. The task builds a development image and sets up [local NyxID](http://localhost:3000), two accounts and an OAuth client. Vite distributes HTTP requests and WebSocket connections across ports 3001, 3002 and 3003. Rerun after Rust changes. `mise run app-dev check` starts the cluster, checks both accounts, runs concurrent requests and stops and restores replica B. `mise run app-dev down` stops the project and keeps its data.
+
+Run one worktree at a time. Docker volumes keep databases and signing keys. The OAuth settings and test accounts live under `$(git rev-parse --path-format=absolute --git-common-dir)/lean4human/dev-cluster/docker`. Keep the initial NyxID administrator (`keys/account.json`) and regular user (`keys/second.json`) private. An optional `context` file in that directory selects the local Docker context. [Local cluster checks](docs/deployment.md#local-cluster-checks)
 
 ## Connect identity
 

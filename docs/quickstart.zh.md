@@ -5,7 +5,7 @@
 ## 创建并运行应用
 
 1. 克隆 Lean4Human 或你的 fork。
-2. 安装 rustup、Node.js 24 LTS、npm 和 mise。在新仓库根目录运行已登记的开发命令。[本地启动与数据库选项](../README.zh.md#本地启动)
+2. 按本地启动说明准备工具并启动本机 Docker。在新仓库根目录运行已登记的开发命令。[本地启动与数据库选项](../README.zh.md#本地启动)
 
    ```sh
    mise trust

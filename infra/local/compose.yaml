@@ -1,0 +1,118 @@
+x-api: &api
+  image: lean4human-local-api:dev
+  network_mode: service:nyxid
+  env_file: ${L4H_STATE}/api.env
+  environment: &settings
+    MONGODB_URI: mongodb://mongo:27017/lean4human?replicaSet=local
+    REDIS_URL: redis://redis:6379
+    EVENT_STORE_PROVIDER: redis
+    PUBLIC_BASE_URL: http://localhost:5173
+    NYXID_BASE_URL: http://localhost:13921
+    NYXID_OAUTH_DISCOVERY_URL: http://localhost:13921/.well-known/openid-configuration
+  depends_on:
+    nyxid: {condition: service_healthy}
+    redis: {condition: service_healthy}
+  healthcheck:
+    test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:$$PORT/api/app >/dev/null"]
+    interval: 5s
+    timeout: 3s
+    retries: 8
+
+services:
+  mongo:
+    image: mongo:7.0.34
+    ulimits:
+      nofile: {soft: 64000, hard: 64000}
+    command: [mongod, --replSet, local, --bind_ip_all]
+    volumes: [mongo:/data/db]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand({ping:1})"]
+      interval: 5s
+      timeout: 4s
+      retries: 10
+  init:
+    image: mongo:7.0.34
+    depends_on:
+      mongo: {condition: service_healthy}
+    entrypoint: [mongosh, "mongodb://mongo:27017/?directConnection=true", --quiet, --eval]
+    command:
+      - |
+        if (!db.hello().setName) {
+          const result = rs.initiate({_id:"local", members:[{_id:0,host:"mongo:27017"}]})
+          if (!result.ok && result.codeName !== "AlreadyInitialized") quit(1)
+        }
+  redis:
+    image: redis:8.6.2-alpine
+    command: [redis-server, --appendonly, "yes", --appendfsync, always, --maxmemory-policy, noeviction]
+    volumes: [redis:/data]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+  nyxid:
+    image: ghcr.io/chronoaiproject/nyxid/backend:0.78.0
+    env_file: ${L4H_STATE}/nyxid.env
+    environment:
+      ENVIRONMENT: development
+      EMAIL_AUTH_ENABLED: "true"
+      AUTO_VERIFY_EMAIL: "true"
+      DATABASE_URL: mongodb://mongo:27017/nyxid?replicaSet=local
+      BASE_URL: http://localhost:13921
+      PORT: "13921"
+      INTERNAL_BIND_ADDR: 127.0.0.1:13922
+      FRONTEND_URL: http://localhost:3000
+    volumes: [signing:/app/keys]
+    depends_on:
+      init: {condition: service_completed_successfully}
+    healthcheck:
+      test: [CMD, curl, -fsS, http://localhost:13921/api/v1/public/config]
+      interval: 5s
+      timeout: 4s
+      retries: 24
+    # One loopback namespace keeps the OIDC issuer identical in browsers and APIs.
+    ports:
+      - "127.0.0.1:13921:13921"
+      - "127.0.0.1:3001:3001"
+      - "127.0.0.1:3002:3002"
+      - "127.0.0.1:3003:3003"
+      - "127.0.0.1:5173:5173"
+  nyxid-web:
+    image: ghcr.io/chronoaiproject/nyxid/frontend:0.78.0
+    environment:
+      BACKEND_URL: http://nyxid:13921
+      NYXID_PUBLIC_ORIGIN: http://localhost:3000
+    ports: ["127.0.0.1:3000:8080"]
+    depends_on:
+      nyxid: {condition: service_healthy}
+  api-a:
+    <<: *api
+    environment: {<<: *settings, PORT: "3001"}
+  api-b:
+    <<: *api
+    environment: {<<: *settings, PORT: "3002"}
+  api-c:
+    <<: *api
+    environment: {<<: *settings, PORT: "3003"}
+  web:
+    image: node:24-alpine
+    network_mode: service:nyxid
+    working_dir: /app/web
+    volumes:
+      - ../../web:/app/web:ro
+      - ../../locales.json:/app/locales.json:ro
+      - modules:/app/web/node_modules
+    environment:
+      L4H_API_PORTS: 3001,3002,3003
+    command: [sh, -ec, "npm ci --no-audit --no-fund && exec npm run dev -- --host 0.0.0.0 --strictPort"]
+    depends_on:
+      api-a: {condition: service_healthy}
+      api-b: {condition: service_healthy}
+      api-c: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, wget, -qO-, http://127.0.0.1:5173/api/app]
+      interval: 5s
+      retries: 24
+volumes:
+  mongo:
+  redis:
+  signing:
+  modules:

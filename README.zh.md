@@ -28,14 +28,16 @@ Lean4Human 基于 Chrono App Template。网页使用 React、TypeScript 和 Vite
 
 ## 本地启动
 
-克隆本仓库或你的 fork。准备 rustup、Node.js 24 LTS、npm 和 mise 后，在仓库根目录运行以下命令。
+准备 Git、mise、Docker Engine（含 Buildx 和 Compose v2 或更高版本）、curl 7.70+、jq 和 OpenSSL。启动本机 Docker 后，在仓库根目录执行以下命令。
 
 ```sh
 mise trust
 mise run app-dev
 ```
 
-首次启动会安装两个应用的依赖。打开 <http://localhost:5173/zh/> 即可进入题库。页面从同源的 `/api/app` 读取配置，本地开发时 Vite 向 `PORT` 选定的 API 端口转发 HTTP 和 WebSocket 请求，默认端口为 3001。该命令还会安装 MongoDB 7.0.34，在本机回环地址的 27018 端口启动数据库。按 Ctrl+C 结束本地进程，数据保存在 `.local/mongodb/`。[使用已有开发数据库](infra/chrono-cd/README.zh.md#mongodb)
+打开 <http://localhost:5173/zh/>。首次启动构建开发镜像，配置[本地 NyxID](http://localhost:3000)、两个测试账号和 OAuth 客户端。Vite 将 HTTP 请求和 WebSocket 握手轮流交给 3001、3002、3003 上的三个 API。修改 Rust 后重新执行启动命令。执行 `mise run app-dev check` 会启动集群、验证双账号登录、施加并发负载，并短暂停掉再恢复 B 副本。`mise run app-dev down` 停止项目并保留数据。
+
+同仓工作树共用一个环境，一次运行一棵工作树。Docker 卷保存数据库和签名密钥。OAuth 配置和测试账号保存在 `$(git rev-parse --path-format=absolute --git-common-dir)/lean4human/dev-cluster/docker`。其中 `keys/account.json` 为本地 NyxID 初始管理员，`keys/second.json` 为普通账号。仅限本机开发，勿上传。可在该目录的 `context` 文件指定本机 Docker 上下文。[分布式验收与故障恢复](docs/deployment.zh.md#本地集群验收)
 
 ## 站点配色
 

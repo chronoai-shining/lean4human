@@ -181,7 +181,7 @@ pub struct Application {
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary 3fa5e4c20255d06dc2b15f5bdc9aa3f72dd32d3cf745f4ff5eb6aeb934586e51 Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
+    // verus-boundary a7f9b29bdc7949d28dc539953976370431096b72bdd58d01de6e35d0b5f4cb63 Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
@@ -205,7 +205,8 @@ impl Application {
                 b.discovery.origin().ascii_serialization()
             })
         });
-        let org_base = identity::endpoint(&base, false).map_err(|_| "nyxid_origin")?;
+        let org_base =
+            identity::endpoint(&base, identity::LOCAL_CLUSTER).map_err(|_| "nyxid_origin")?;
         let deployed_org = env.get("NYXID_ORG_ID");
         let publisher_org = env.get("L4H_PUBLISHER_ORG_ID");
         let organization_id = deployed_org.or(publisher_org).cloned();

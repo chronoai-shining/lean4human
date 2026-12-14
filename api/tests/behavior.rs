@@ -889,6 +889,37 @@ async fn public_catalog_inscription_and_overview_require_the_first_landed_receip
 }
 
 #[tokio::test]
+async fn local_nyxid_is_limited_to_loopback_in_cluster_builds() {
+    let mut env = settings();
+    for (base, local) in [
+        ("http://localhost:13001", true),
+        ("http://127.0.0.1:13001", true),
+        ("http://localhost.example.org", false),
+        ("http://localhost@remote.test", false),
+        ("http://user@localhost", false),
+    ] {
+        for (name, suffix) in [
+            ("NYXID_BASE_URL", ""),
+            (
+                "NYXID_OAUTH_DISCOVERY_URL",
+                "/.well-known/openid-configuration",
+            ),
+            ("NYXID_JWT_ISSUER", ""),
+            ("NYXID_JWKS_URL", "/.well-known/jwks.json"),
+        ] {
+            env.insert(name.into(), format!("{base}{suffix}"));
+        }
+        env.insert("NYXID_JWT_AUDIENCE".into(), ORIGIN.into());
+        env.insert("NYXID_SERVICE_ID".into(), "dev".into());
+        assert_eq!(
+            Application::new(defaults(), &env).await.is_ok(),
+            local && cfg!(all(feature = "local-cluster", debug_assertions)),
+            "{base}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn account_links_follow_the_hosted_deployment_identity() {
     let mut env = Settings::from([
         ("NYXID_SERVICE_ID".into(), "custom".into()),

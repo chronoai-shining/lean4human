@@ -133,9 +133,9 @@
       "acceptance": [
         "Both health endpoints respond and /api/app serves the chosen name and appearance to the same-origin website.",
         "The protected read-only operation verifies a NyxID assertion for this service. API replicas atomically claim scoped assertion IDs once across restarts using the configured durable Redis or MongoDB store. The upgrade preserves outstanding claims. Valid cached signing keys remain available during a network refresh until snapshot expiry. The architecture guide compares document writes, volatile actors, durable-first streams, write-behind queues and query projections, including their acknowledgement and recovery guarantees. The public site also works without identity configuration.",
-        "The API registers its shared application with summer-rs. The mounted public configuration endpoint uses that instance. The service listens on PORT (default 3001) and exits with an error if the port cannot be bound. The Vite development proxy forwards same-origin HTTP and WebSocket requests to the same port.",
+        "The API registers its shared application with summer-rs. The mounted public configuration endpoint uses that instance. The service listens on PORT (default 3001) and exits with an error if the port cannot be bound. Docker Compose runs the local cluster on API ports 3001 through 3003. Vite rotates HTTP and WebSocket connections across replicas sharing MongoDB, Redis and a local NyxID issuer. Only debug builds with local-cluster may use loopback HTTP for NyxID.",
         "A derived portal renders account, admin and permission-guide through the shared account shell. Product routes, including account subpages, use the same browser session and remain under the host's control.",
-        "The local development task starts a persistent MongoDB on loopback or uses the supplied MONGODB_URI. Restarting the API preserves discussions."
+        "The local development task keeps MongoDB and Redis on private volumes. Restarting preserves discussions and local test identities."
       ]
     },
     {

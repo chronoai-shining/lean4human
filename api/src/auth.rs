@@ -110,7 +110,7 @@ fn cookie(r: &mut Response, value: String) {
         .append(SET_COOKIE, value.parse().expect("ASCII cookie"));
 }
 impl Browser {
-    // verus-boundary 28b6b53f631d36e732e822662e9eb017c3fda938faf08c413b9bb27d5576f995 Reads environment settings, parses endpoints through trusted_endpoint, selects cookie_flags for the parsed origin, and constructs the ring AES key from base64.
+    // verus-boundary b9035b68e2cbb9ea7b07fc86767db08736229b8e3953b484cbf9d6897090397d Reads environment settings, parses endpoints through trusted_endpoint, selects cookie_flags for the parsed origin, and constructs the ring AES key from base64.
     pub fn new(env: &Settings) -> std::result::Result<Option<Self>, Box<dyn Error>> {
         if !env.keys().any(|k| k.starts_with("NYXID_OAUTH_")) {
             return Ok(None);
@@ -128,7 +128,7 @@ impl Browser {
         let discovery = endpoint(
             env.get("NYXID_OAUTH_DISCOVERY_URL")
                 .map_or(DISCOVERY, String::as_str),
-            false,
+            identity::LOCAL_CLUSTER,
         )?;
         let key = STANDARD.decode(field("NYXID_OAUTH_ENCRYPTION_KEY")?)?;
         let key = aead::UnboundKey::new(&aead::AES_256_GCM, &key)
@@ -144,7 +144,7 @@ impl Browser {
             keys: Keys::new(),
         }))
     }
-    // verus-boundary b5bd349c3cf26c6f8f32ab9c2c8337cc61d176fc88e831d35212d8b757effce4 Fetches the discovery JSON in a Tokio OnceCell and validates the issuer, authorization endpoint, token endpoint and JWKS URL individually through endpoint/trusted_endpoint; any invalid URL aborts initialization.
+    // verus-boundary ec13a7b59f4e23826e743dca6632bef1eb21d72d5b106c63029a90b6d4d756c0 Fetches the discovery JSON in a Tokio OnceCell and validates the issuer, authorization endpoint, token endpoint and JWKS URL individually through endpoint/trusted_endpoint; any invalid URL aborts initialization.
     async fn provider(&self, http: &reqwest::Client) -> Result<&Provider> {
         self.provider
             .get_or_try_init(|| async {
@@ -164,7 +164,7 @@ impl Browser {
                     p.token_endpoint.as_str(),
                     p.jwks_uri.as_str(),
                 ] {
-                    endpoint(s, false).map_err(|_| BAD)?;
+                    endpoint(s, identity::LOCAL_CLUSTER).map_err(|_| BAD)?;
                 }
                 Ok(p)
             })
