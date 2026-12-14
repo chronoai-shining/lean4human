@@ -322,7 +322,8 @@ export function honorEvidenceHref(
   if (visibility === 'private_only' || evidence.targetKind === 'paper_activity') return activityHref(locale)
   if (evidence.targetKind === 'problem') {
     if (!validProblemId(evidence.targetId)) return null
-    return problemHref(locale, evidence.targetId) + (evidence.verdict === 'disproved' ? '#disproofs' : '#proofs')
+    const section = evidence.verdict === 'disproved' ? '#disproofs' : evidence.verdict === 'proved' ? '#proofs' : ''
+    return problemHref(locale, evidence.targetId) + section
   }
   return roundId.test(evidence.targetId) ? paperHref(locale, { id: evidence.targetId.toLowerCase() }) : null
 }
