@@ -9,9 +9,11 @@
       "acceptance": [
         "Only one verified affiliation interval may cover the full receipt second. Changing organizations leaves historical credit in place.",
         "An independent receipt consumer repairs missing notifications and changed evidence without delaying acceptance or personal honors.",
-        "Public bilingual profiles and the independently aggregated category boards enforce current disclosure choices even on previously computed totals."
+        "Public bilingual profiles and the independently aggregated category boards enforce current disclosure choices even on previously computed totals.",
+        "The bilingual navigation opens a searchable, sortable, paginated directory. Current NyxID administrators manage profiles, HTTPS sites, directory consent and ranking independently. Existing profiles remain outside the directory unless opted in.",
+        "Visitors can find opted-in teams with zero results, filter published first solutions by subject, category and verdict, and verify historic authors against problem evidence."
       ],
-      "evidence": ["https://github.com/the-omega-institute/lean4human/issues/1382", "docs/PRD-research-organizations.zh.md"]
+      "evidence": ["https://github.com/the-omega-institute/lean4human/issues/1382", "https://github.com/the-omega-institute/lean4human/issues/1426", "docs/PRD-research-organizations.zh.md"]
     },
     {
       "id": "lean4human/agent-disclosures",

@@ -5,7 +5,12 @@ import { edgeSummaryText, shownEdges } from './knowledgeEdges.ts'
 import enEdges from './messages/en/knowledgeEdges.json' with { type: 'json' }
 import zhEdges from './messages/zh/knowledgeEdges.json' with { type: 'json' }
 import { paperList, readPaperBoard, readPaperProfile } from './papers.ts'
-import { affiliationChange, readAffiliation, readOrganization, readOrganizationBoard, saveOrganizationSettings } from './researchOrganizations.ts'
+import {
+  affiliationChange, directoryParams, profileParams, readAffiliation, readOrganization, readOrganizationBoard,
+  readOrganizationDirectory, saveOrganizationSettings, validPublication,
+} from './researchOrganizations.ts'
+
+const identity = { description: 'Research group', website: 'https://math.example/', avatarUrl: '' }
 
 test('research affiliation is scoped to the current account and sharing cannot carry over to another organization', async t => {
   const current = { version: 4, organizationId: 'A', organizationName: 'Lab', share: true, hasShared: true,
@@ -18,7 +23,8 @@ test('research affiliation is scoped to the current account and sharing cannot c
   assert.deepEqual(switched, { version: 4, organizationId: 'B', share: false, revokeHistory: false })
   assert.equal(affiliationChange(current, null).share, false)
   await saveOrganizationSettings('甲', switched, signal)
-  await assert.rejects(saveOrganizationSettings('甲', { id: 'B', version: 1, published: true, listed: false }, signal), /conflict/)
+  const publication = { version: 1, published: true, listed: false, discoverable: true, description: identity.description, website: identity.website }
+  await assert.rejects(saveOrganizationSettings('甲', { id: 'B', ...publication }, signal), /conflict/)
   assert.deepEqual(request.mock.calls.map(c => c.arguments[0]), [
     '/api/v1/account/research-affiliation', '/api/v1/account/research-affiliation', '/api/v1/account/research-organizations/B',
   ])
@@ -28,7 +34,37 @@ test('research affiliation is scoped to the current account and sharing cannot c
     assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), encodeURIComponent('甲'))
   }
   assert.deepEqual(JSON.parse(request.mock.calls[1].arguments[1]?.body as string), switched)
-  assert.deepEqual(JSON.parse(request.mock.calls[2].arguments[1]?.body as string), { version: 1, published: true, listed: false })
+  assert.deepEqual(JSON.parse(request.mock.calls[2].arguments[1]?.body as string), publication)
+})
+
+test('publication is independent from directory and ranking permission, with HTTPS and Unicode limits', () => {
+  const settings = { published: true, discoverable: false, listed: true, description: '𐀀'.repeat(500), website: '' }
+  assert.equal(validPublication(settings), true)
+  assert.equal(validPublication({ ...settings, listed: false, discoverable: true }), true)
+  assert.equal(validPublication({ ...settings, published: false }), false)
+  assert.equal(validPublication({ ...settings, description: settings.description + 'x' }), false)
+  assert.equal(validPublication({ ...settings, description: 'abc\u202e' }), false)
+  for (const website of ['javascript:alert(1)', 'https://x@host.com', 'https://@host.com', 'https://x.test/a b', 'http://example.test', 'https://example.test/' + '中'.repeat(700)]) {
+    assert.equal(validPublication({ ...settings, website }), false)
+  }
+})
+
+test('directory keeps a zero-result team, search and sorting but never sends unrelated parameters', async t => {
+  const entry = { ...identity, id: 'a'.repeat(24), name: 'M & M', total: 0, contributors: 0, latest: null, subjects: [] }
+  const page = { total: 21, nextOffset: null, subjects: [{ key: 'algebra', count: 3 }], entries: [entry] }
+  const responses = [page, { ...page, nextOffset: 20 }, { ...page, entries: [{ ...entry, website: 'javascript:alert(1)' }] }]
+  const request = t.mock.method(globalThis, 'fetch', async () => Response.json(responses.shift()))
+  const search = directoryParams('?q=M+%26+M&sort=name&subject=algebra&offset=20&private=1')
+  assert.deepEqual(Object.fromEntries(search), { q: 'M & M', sort: 'name', subject: 'algebra', offset: '20' })
+  const signal = new AbortController().signal
+  assert.deepEqual(await readOrganizationDirectory(search, signal), page)
+  assert.equal(request.mock.calls[0].arguments[0], '/api/v1/research-organizations?' + search)
+  assert.equal(request.mock.calls[0].arguments[1]?.credentials, 'omit')
+  await assert.rejects(readOrganizationDirectory(search, signal))
+  await assert.rejects(readOrganizationDirectory(search, signal))
+  assert.equal(directoryParams('?offset=-5&sort=invalid').toString(), '')
+  assert.equal(profileParams('?offset=20&verdict=proved&category=other&contributorOffset=40&q=lab').toString(),
+    'offset=20&verdict=proved&category=other&contributorOffset=40')
 })
 
 test('organization rankings and pages stay anonymous and reject stale or private evidence', async t => {
@@ -38,18 +74,21 @@ test('organization rankings and pages stay anonymous and reject stale or private
   const ranking = { updatedAt, formalizations: [], openResolutions: [row, { ...row, id: 'b'.repeat(24) }] }
   const entry = { problemId: 'L4H-20261207-133000-2ABC-First-Solution', title: 'Proof', login: 'lee', githubId: '300',
     category: 'openResolutions', verdict: 'proved', verifiedAt: updatedAt }
-  const page = { id, name: row.name, total: 2, contributors: 1, formalizations: 0, openResolutions: 2, nextOffset: null, entries: [entry] }
-  const bad = [{ ...page, id: 'f'.repeat(24) }, { ...page, nextOffset: 1 }, { ...page, entries: [{ ...entry, subject: 'private' }] }]
+  const page = { ...identity, id, name: row.name, total: 2, contributors: 1, formalizations: 0, openResolutions: 2, nextOffset: null, entries: [entry],
+    matched: 2, subjects: [], authors: [{ githubId: entry.githubId, login: entry.login, count: 2 }], nextContributorOffset: null }
+  const bad = [{ ...page, id: 'f'.repeat(24) }, { ...page, nextOffset: 1 }, { ...page, entries: [{ ...entry, subject: 'private' }] },
+    { ...page, nextContributorOffset: 0 }, { ...page, authors: [{ ...page.authors[0], role: 'admin' }] }]
   const responses = [Response.json(ranking), Response.json(page), ...bad.map(value => Response.json(value)), new Response(null, { status: 404 }),
     new Response(null, { status: 503 })]
   const request = t.mock.method(globalThis, 'fetch', async () => responses.shift()!)
   const signal = new AbortController().signal
   assert.deepEqual(await readOrganizationBoard(signal), ranking)
-  assert.equal(await readOrganization('../bad', 0, signal), null)
-  assert.deepEqual(await readOrganization(id, 1, signal), page)
+  const query = profileParams('?offset=1')
+  assert.equal(await readOrganization('../bad', query, signal), null)
+  assert.deepEqual(await readOrganization(id, query, signal), page)
   assert.equal(request.mock.calls[1].arguments[0], '/api/v1/research-organizations/' + id + '?offset=1')
-  for (const value of bad) await assert.rejects(readOrganization(id, 1, signal), undefined, JSON.stringify(value))
-  assert.equal(await readOrganization(id, 0, signal), null)
+  for (const value of bad) await assert.rejects(readOrganization(id, query, signal), undefined, JSON.stringify(value))
+  assert.equal(await readOrganization(id, profileParams(''), signal), null)
   await assert.rejects(readOrganizationBoard(signal))
   for (const { arguments: [, init] } of request.mock.calls) {
     assert.equal(init?.credentials, 'omit')

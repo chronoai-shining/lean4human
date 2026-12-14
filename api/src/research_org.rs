@@ -20,9 +20,10 @@ const CONTRIBUTIONS: &str = "organizationContributions";
 const UNAVAILABLE: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "organization_unavailable");
 const LIMIT: u64 = 20;
 
-// verus-boundary 1155d0fdb5472aa76282cb81371a640312d464322208b2df47a3b2248a9e4801 Register the research organization routes with Axum.
+// verus-boundary 03a49a469d9c15debafde9b1d5b1eac84d22ea14dc1a03781f60911ce215f78e Register the research organization routes with Axum.
 pub(crate) fn routes() -> Router<App> {
     account::routes()
+        .route("/api/v1/research-organizations", get(directory))
         .route("/api/v1/research-organizations/leaderboard", get(board))
         .route("/api/v1/research-organizations/{id}", get(profile))
 }
@@ -50,7 +51,7 @@ fn collection(store: &store::Store, name: &str) -> mongodb::Collection<Document>
 }
 
 // Ignore tombstones and require a current, published match for the accepted pointer.
-// verus-boundary f6f1651075bb34754a0b231649ed512b019500d5c2f0e96092b783877400414d Encode the MongoDB lookup for ready problems and the accepted proof and author pointer.
+// verus-boundary 0f5fae0417383f979e1eb85b2c835605a974146c53f70e818c544c33bde5b960 Encode the MongoDB lookup for ready problems and the accepted proof and author pointer.
 fn active_rows(mut filter: Document) -> Vec<Document> {
     filter.insert("receiptId", doc! {"$type":"objectId"});
     vec![
@@ -61,7 +62,7 @@ fn active_rows(mut filter: Document) -> Vec<Document> {
             "pipeline":[{"$match":{"stage":"ready","$expr":{"$and":[
                 {"$eq":["$acceptedSolution.proofId","$$receipt"]},
                 {"$eq":["$publicEvidence.acceptedProof.author.githubId","$$author"]}
-            ]}}},{"$project":{"_id":1}}],"as":"active"
+            ]}}},{"$project":{"_id":1,"subjects":1,"tags":1}}],"as":"active"
         }},
         doc! {"$match":{"active.0":{"$exists":true}}},
     ]
@@ -108,6 +109,12 @@ struct Published {
     name: String,
     published: bool,
     listed: bool,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    website: String,
+    #[serde(default, rename = "avatarUrl")]
+    avatar_url: String,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -193,7 +200,7 @@ fn ranks(
 #[utoipa::path(get,path="/api/v1/research-organizations/leaderboard",
     responses((status=200,description="Published organizations by accepted solutions",body=OrganizationBoard),
     (status=503,description="Snapshot or visibility data unavailable")))]
-// verus-boundary 0cb93a4639387709fcc396357a8021387cfdb4410a3f6c583e27aaa0585f4f2f Ask the snapshot actor for counts and join current MongoDB disclosure records before responding.
+// verus-boundary e208aae7104591435a544d92712f146c6385c8dfa56c6ffe8e96e615f4d3d98c Ask the snapshot actor for counts and join current MongoDB disclosure records before responding.
 pub(crate) async fn board(State(app): State<App>) -> Result<Json<OrganizationBoard>> {
     let counts = app
         .research_board
@@ -210,6 +217,7 @@ pub(crate) async fn board(State(app): State<App>) -> Result<Json<OrganizationBoa
         .db
         .collection::<Published>(PROFILES)
         .find(doc! {"published":true,"listed":true})
+        .projection(doc! {"name":1,"published":1,"listed":1})
         .max_time(problems::MAX_TIME)
         .await?
         .map_ok(|p| (p.id.clone(), p))
@@ -238,17 +246,38 @@ pub(crate) struct OrganizationWork {
     title_en: Option<String>,
 }
 
+#[derive(Deserialize, Serialize, ToSchema)]
+pub(crate) struct ResearchSubject {
+    key: String,
+    count: u64,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OrganizationAuthor {
+    github_id: String,
+    login: String,
+    count: u64,
+}
+
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OrganizationProfile {
     id: String,
     name: String,
+    description: String,
+    website: String,
+    avatar_url: String,
     total: u64,
     formalizations: u64,
     open_resolutions: u64,
     contributors: u64,
+    subjects: Vec<ResearchSubject>,
+    matched: u64,
     next_offset: Option<u64>,
     entries: Vec<OrganizationWork>,
+    authors: Vec<OrganizationAuthor>,
+    next_contributor_offset: Option<u64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -261,71 +290,340 @@ struct Summary {
 }
 
 #[derive(Deserialize)]
-struct Page {
-    summary: Vec<Summary>,
-    entries: Vec<OrganizationWork>,
+struct Size {
+    count: u64,
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+struct Page {
+    summary: Vec<Summary>,
+    subjects: Vec<ResearchSubject>,
+    matched: Vec<Size>,
+    entries: Vec<OrganizationWork>,
+    authors: Vec<OrganizationAuthor>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct OrgQuery {
-    #[serde(default)]
     offset: u32,
+    contributor_offset: u32,
+    subject: String,
+    category: Option<WorkCategory>,
+    verdict: Option<Verdict>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum WorkCategory {
+    Formalizations,
+    OpenResolutions,
+    Other,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Verdict {
+    Proved,
+    Disproved,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+enum Sort {
+    #[default]
+    Recent,
+    Total,
+    Name,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct DirectoryQuery {
+    offset: u32,
+    q: String,
+    subject: String,
+    sort: Sort,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DirectoryEntry {
+    id: String,
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    website: String,
+    #[serde(default)]
+    avatar_url: String,
+    total: u64,
+    contributors: u64,
+    subjects: Vec<ResearchSubject>,
+    latest: Option<OrganizationWork>,
+    #[serde(skip_serializing)]
+    #[schema(ignore)]
+    published: bool,
+    #[serde(skip_serializing)]
+    #[schema(ignore)]
+    discoverable: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OrganizationDirectory {
+    total: u64,
+    next_offset: Option<u64>,
+    subjects: Vec<ResearchSubject>,
+    entries: Vec<DirectoryEntry>,
+}
+
+#[derive(Deserialize)]
+struct DirectoryPage {
+    totals: Vec<Size>,
+    subjects: Vec<ResearchSubject>,
+    entries: Vec<DirectoryEntry>,
+}
+
+// verus-boundary a0dd98c6ece887f3038de36dfe54baf6bb5809deed1c35bd81f39101f19daf88 Pass raw query byte lengths and control character classification to valid_filters.
+fn validate_filters(name: &str, subject: &str) -> Result<()> {
+    if !policy::valid_filters(
+        name.len(),
+        subject.len(),
+        name.chars().chain(subject.chars()).any(char::is_control),
+    ) {
+        return Err(invalid("invalid_research_filters"));
+    }
+    Ok(())
+}
+
+// Never count a term without matching the same organization and GitHub author.
+// verus-boundary 47cb31340af1c50114baa125e0bfc56578a0635f92baea5d84094df1f4538a41 Encode the BSON join from current first solutions to matching published consent intervals and subject tags.
+fn visible_works(filter: Document) -> Vec<Document> {
+    let mut stages = active_rows(filter);
+    stages.extend([
+        doc! {"$lookup":{"from":AFFILIATIONS,"localField":"termId","foreignField":"terms.id",
+        "let":{"term":"$termId","author":"$githubId","org":"$publicId"},
+        "pipeline":[{"$unwind":"$terms"},{"$match":{"terms.shared":true,
+            "$expr":{"$and":[{"$eq":["$terms.id","$$term"]},{"$eq":["$terms.githubId","$$author"]},
+                {"$eq":["$terms.publicId","$$org"]}]}}},
+            {"$project":{"_id":1}}],"as":"grant"}},
+        doc! {"$match":{"grant.0":{"$exists":true}}},
+        doc! {"$set":{"problem":{"$first":"$active"}}},
+        doc! {"$set":{"subjects":{"$setUnion":[{"$ifNull":["$problem.subjects",
+        {"$map":{"input":{"$filter":{"input":{"$ifNull":["$problem.tags",[]]},"as":"tag",
+            "cond":{"$eq":["$$tag.category","subject"]}}},"as":"item","in":"$$item.key"}}]},[]]}}},
+        doc! {"$unset":["problem","grant","active"]},
+    ]);
+    stages
+}
+
+// verus-boundary ed2adaeaa216c6f3b9446a98fdb220cd47b84a04a9960466d6540c6ebde93aef Build BSON group and sort stages for distinct subject keys.
+fn subject_counts(field: &str) -> Vec<Document> {
+    vec![
+        doc! {"$unwind":"$subjects"},
+        doc! {"$group":{"_id":field,"count":{"$sum":1}}},
+        doc! {"$match":{"_id":{"$type":"string","$ne":""}}},
+        doc! {"$sort":{"count":-1,"_id":1}},
+        doc! {"$project":{"_id":0,"key":"$_id","count":1}},
+    ]
+}
+
+// verus-boundary e1b266ec0814d65eebe7ce57a56047d61f549043b3642c8e97774d0175ce3da3 Encode MongoDB aggregation by GitHub author with latest verified login and category sums.
+fn author_counts() -> Document {
+    doc! {"$group":{"_id":"$githubId","total":{"$sum":1},
+        "latest":{"$top":{"sortBy":{"verifiedAt":-1,"_id":1},"output":"$login"}},
+        "formalizations":{"$sum":{"$cond":[{"$eq":["$category","formalizations"]},1,0]}},
+        "openResolutions":{"$sum":{"$cond":[{"$eq":["$category","openResolutions"]},1,0]}}
+    }}
+}
+
+// verus-boundary 26192167deb5b3c289c71099bdf627e96db9de6cba8a7bdd6e58068a6b905342 Construct BSON contributor and solution totals from grouped authors.
+fn totals() -> Vec<Document> {
+    vec![
+        author_counts(),
+        doc! {"$group":{"_id":null,"contributors":{"$sum":1},"total":{"$sum":"$total"},
+        "formalizations":{"$sum":"$formalizations"},"openResolutions":{"$sum":"$openResolutions"}}},
+    ]
+}
+
+// verus-boundary 9cf4cc555b7efea7e84c67b9f13e207387ac0780683b0a060771799b46904d94 Encode MongoDB sorting, pagination and projection of public receipt fields.
+fn works_page(filter: &Document, offset: u32, limit: u64) -> Vec<Document> {
+    vec![
+        doc! {"$match":filter},
+        doc! {"$sort":{"verifiedAt":-1,"_id":1}},
+        doc! {"$skip":i64::from(offset)},
+        doc! {"$limit":limit as i64},
+        doc! {"$project":{"_id":0,"problemId":"$_id","githubId":1,"login":1,"title":1,"titleZh":1,"titleEn":1,
+        "verifiedAt":{"$dateToString":{"date":"$verifiedAt"}},"category":1,"verdict":1}},
+    ]
+}
+
+// verus-boundary b802d758878870f06ccf3dc68a130ebc52d3a44f4307b858d830863397c7e7d5 Render only URLs accepted by the same validated HTTPS parser as the profile writer.
+fn safe_link(url: String) -> String {
+    account::safe_https(&url).unwrap_or_default().to_owned()
+}
+
+// verus-boundary 355eaac08d72df866f474321fea3ff3d4fe41712a6b6a609321453adec70af0b Read the optional MongoDB facet count, where no group represents an empty result.
+fn count(rows: &[Size]) -> u64 {
+    rows.first().map_or(0, |s| s.count)
 }
 
 #[utoipa::path(get,path="/api/v1/research-organizations/{id}",
-    params(("id"=String,Path,description="Public organization ID"),("offset"=Option<u32>,Query,description="Number of contributions to skip")),
-    responses((status=200,description="Public research organization and visible accepted solutions",body=OrganizationProfile),
-        (status=404,description="No published organization"),(status=503,description="Organization unavailable")))]
-// verus-boundary 455934e00361a488dd612e44a9dc568ae36a4cee6ef97b337bec1e2577609664 Load the published profile and paginated MongoDB facet, using next_page for its offset.
+    params(("id"=String,Path,description="Public organization ID"),("offset"=Option<u32>,Query,description="Number of contributions to skip"),
+        ("contributorOffset"=Option<u32>,Query,description="Number of contributors to skip"),
+        ("subject"=Option<String>,Query,description="Exact subject key"),
+        ("verdict"=Option<String>,Query,description="proved or disproved"),
+        ("category"=Option<String>,Query,description="formalizations, openResolutions or other")),
+    responses((status=200,description="Public organization, its contributors and accepted solutions",body=OrganizationProfile),
+        (status=400,description="Invalid selection"),(status=404,description="No published organization"),(status=503,description="Organization unavailable")))]
+// verus-boundary c7d0f2945bea18127b48df725c4fbdc04bb9f92d4ca06d4da27fce24897fdf6e Load the published profile and paginated MongoDB facet, using next_page for its offset.
 pub(crate) async fn profile(
     State(app): State<App>,
     Path(id): Path<String>,
     Query(query): Query<OrgQuery>,
 ) -> Result<Json<OrganizationProfile>> {
+    validate_filters("", &query.subject)?;
     let store = &app.store;
     let org = store
         .db
         .collection::<Published>(PROFILES)
         .find_one(doc! {"_id": &id,"published":true})
-        .await?
+        .await
+        .map_err(|_| UNAVAILABLE)?
         .ok_or(MISSING)?;
-    let mut pipeline = active_rows(doc! {"publicId": &id});
-    pipeline.extend([
-        doc!{"$lookup":{"from":AFFILIATIONS,"localField":"termId","foreignField":"terms.id",
-            "let":{"term":"$termId","author":"$githubId"},
-            "pipeline":[{"$unwind":"$terms"},{"$match":{"terms.shared":true,"terms.publicId":&id,
-                "$expr":{"$and":[{"$eq":["$terms.id","$$term"]},{"$eq":["$terms.githubId","$$author"]}]}}},
-                {"$project":{"_id":1}}],"as":"grant"}},
-        doc!{"$match":{"grant.0":{"$exists":true}}},
-        doc!{"$facet":{
-            "summary":[{"$group":{"_id":"$githubId","total":{"$sum":1},
-                "formalizations":{"$sum":{"$cond":[{"$eq":["$category","formalizations"]},1,0]}},
-                "openResolutions":{"$sum":{"$cond":[{"$eq":["$category","openResolutions"]},1,0]}}
-            }},{"$group":{"_id":null,"contributors":{"$sum":1},"total":{"$sum":"$total"},
-                "formalizations":{"$sum":"$formalizations"},"openResolutions":{"$sum":"$openResolutions"}}}],
-            "entries":[{"$sort":{"verifiedAt":-1,"_id":1}},{"$skip":i64::from(query.offset)},{"$limit":LIMIT as i64},
-                {"$project":{"_id":0,"problemId":"$_id","githubId":1,"login":1,"title":1,"titleZh":1,"titleEn":1,
-                    "verifiedAt":{"$dateToString":{"date":"$verifiedAt"}},"category":1,"verdict":1}}]
-        }},
-    ]);
+    let mut filter = doc! {};
+    if !query.subject.is_empty() {
+        filter.insert("subjects", query.subject);
+    }
+    if let Some(category) = query.category {
+        filter.insert(
+            "category",
+            mongodb::bson::serialize_to_bson(&category).map_err(|_| UNAVAILABLE)?,
+        );
+    }
+    if let Some(verdict) = query.verdict {
+        filter.insert(
+            "verdict",
+            mongodb::bson::serialize_to_bson(&verdict).map_err(|_| UNAVAILABLE)?,
+        );
+    }
+    let mut pipeline = visible_works(doc! {"publicId": &id});
+    pipeline.push(doc!{"$facet":{
+        "summary":totals(),
+        "subjects":subject_counts("$subjects"),
+        "matched":[{"$match":&filter},{"$count":"count"}],
+        "entries":works_page(&filter,query.offset,LIMIT),
+        "authors":[author_counts(),{"$sort":{"total":-1,"_id":1}},{"$skip":i64::from(query.contributor_offset)},{"$limit":LIMIT as i64},
+            {"$project":{"_id":0,"githubId":"$_id","login":"$latest","count":"$total"}}]
+    }});
     let page = collection(store, CONTRIBUTIONS)
         .aggregate(pipeline)
         .max_time(problems::MAX_TIME)
         .with_type::<Page>()
         .await?
         .try_next()
-        .await?
+        .await
+        .map_err(|_| UNAVAILABLE)?
         .ok_or(UNAVAILABLE)?;
     let s = page.summary.into_iter().next().unwrap_or_default();
+    let matched = count(&page.matched);
     Ok(Json(OrganizationProfile {
         id,
         name: org.name,
+        description: org.description,
+        website: safe_link(org.website),
+        avatar_url: safe_link(org.avatar_url),
         total: s.total,
         contributors: s.contributors,
         formalizations: s.formalizations,
         open_resolutions: s.open_resolutions,
-        next_offset: policy::next_page(u64::from(query.offset), LIMIT, s.total),
+        subjects: page.subjects,
+        matched,
+        next_offset: policy::next_page(u64::from(query.offset), LIMIT, matched),
+        entries: page.entries,
+        authors: page.authors,
+        next_contributor_offset: policy::next_page(
+            u64::from(query.contributor_offset),
+            LIMIT,
+            s.contributors,
+        ),
+    }))
+}
+
+// verus-boundary a11c1c4dc6aabe2d6d11251ce6c334a3f0953860098b3d74387a660dbe1700dc Encode organization opt-in, literal name search, subject selection and pagination in a MongoDB pipeline.
+fn catalog_pipeline(query: DirectoryQuery) -> Vec<Document> {
+    let mut filter = doc! {"published":true,"discoverable":true};
+    if !query.q.trim().is_empty() {
+        filter.insert("$expr",doc!{"$gte":[{"$indexOfCP":[{"$toLower":"$name"},{"$toLower":{"$literal":query.q.trim()}}]},0]});
+    }
+    let mut joined = visible_works(doc! {});
+    joined.push(doc! {"$facet":{
+        "summary":totals(),
+        "subjects":subject_counts("$subjects"),
+        "latest":works_page(&doc!{},0,1)
+    }});
+    let subject = if query.subject.is_empty() {
+        doc! {}
+    } else {
+        doc! {"subjects.key":query.subject}
+    };
+    let order = match query.sort {
+        Sort::Recent => doc! {"latest.verifiedAt":-1,"name":1,"id":1},
+        Sort::Total => doc! {"total":-1,"name":1,"id":1},
+        Sort::Name => doc! {"name":1,"id":1},
+    };
+    vec![
+        doc! {"$match":filter},
+        doc! {"$lookup":{"from":CONTRIBUTIONS,"localField":"_id","foreignField":"publicId","pipeline":joined,"as":"works"}},
+        doc! {"$set":{"works":{"$first":"$works"}}},
+        doc! {"$project":{"_id":0,"id":"$_id","name":1,"website":1,"description":1,"avatarUrl":1,"published":1,"discoverable":1,
+        "subjects":{"$ifNull":["$works.subjects",[]]},
+        "latest":{"$first":"$works.latest"},
+        "total":{"$ifNull":[{"$first":"$works.summary.total"},0]},
+        "contributors":{"$ifNull":[{"$first":"$works.summary.contributors"},0]}}},
+        doc! {"$facet":{
+            "subjects":subject_counts("$subjects.key"),
+            "totals":[{"$match":&subject},{"$count":"count"}],
+            "entries":[{"$match":subject},{"$sort":order},{"$skip":i64::from(query.offset)},{"$limit":LIMIT as i64}]
+        }},
+    ]
+}
+
+#[utoipa::path(get,path="/api/v1/research-organizations",
+    params(("q"=Option<String>,Query,description="Organization name fragment"),
+        ("subject"=Option<String>,Query,description="Exact subject key"),("sort"=Option<String>,Query,description="recent, name or total"),
+        ("offset"=Option<u32>,Query,description="Number of organizations to skip")),
+    responses((status=200,description="Public organizations that opted into discovery",body=OrganizationDirectory),
+        (status=400,description="Invalid query"),(status=503,description="Directory unavailable")))]
+// verus-boundary 3c81f71b6fa0e2ad8eccc528f7c0d286b920b4ae03b807490eb8e57dd2e5bf7b Query the public MongoDB directory and use discoverable and next_page to validate entries and pagination.
+pub(crate) async fn directory(
+    State(app): State<App>,
+    Query(query): Query<DirectoryQuery>,
+) -> Result<Json<OrganizationDirectory>> {
+    validate_filters(&query.q, &query.subject)?;
+    let offset = query.offset;
+    let mut page = collection(&app.store, PROFILES)
+        .aggregate(catalog_pipeline(query))
+        .max_time(problems::MAX_TIME)
+        .with_type::<DirectoryPage>()
+        .await?
+        .try_next()
+        .await
+        .map_err(|_| UNAVAILABLE)?
+        .ok_or(UNAVAILABLE)?;
+    for team in &mut page.entries {
+        if !policy::discoverable(team.published, team.discoverable) {
+            return Err(UNAVAILABLE);
+        }
+        team.website = safe_link(std::mem::take(&mut team.website));
+        team.avatar_url = safe_link(std::mem::take(&mut team.avatar_url));
+    }
+    let total = count(&page.totals);
+    Ok(Json(OrganizationDirectory {
+        total,
+        next_offset: policy::next_page(u64::from(offset), LIMIT, total),
+        subjects: page.subjects,
         entries: page.entries,
     }))
 }

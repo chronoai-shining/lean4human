@@ -42,16 +42,20 @@ test('knowledge graph catalogs have matching keys and placeholders in both langu
   }
 })
 
-test('the organization board and individual profiles retain their own destinations across languages', () => {
+test('the organization directory, rankings and individual profiles retain separate destinations across languages', () => {
   const id = '123456789abcdef012345678'
-  const board = new URL(pageHref('zh', 'research-organizations'), 'https://app.test/')
-  assert.equal(resolveRoute(board, null).page, 'research-organizations')
-  const profile = new URL(organizationHref('en', id), board)
+  const directory = new URL(pageHref('zh', 'research-organizations'), 'https://app.test/')
+  const rankings = new URL(pageHref('zh', 'research-organizations/leaderboard'), directory)
+  assert.equal(resolveRoute(directory, null).page, 'research-organizations')
+  assert.equal(resolveRoute(rankings, null).page, 'research-organizations/leaderboard')
+  assert.equal(languageLocation(rankings, 'en'), '/en/research-organizations/leaderboard')
+  assert.equal(languageLocation(new URL('?q=lab&offset=20', directory), 'en'), '/en/research-organizations?q=lab&offset=20')
+  const profile = new URL(organizationHref('en', id), directory)
   assert.equal(resolveRoute(profile, 'zh').organizationId, id)
-  assert.equal(languageLocation(profile, 'zh'), board.pathname + '/' + id)
+  assert.equal(languageLocation(profile, 'zh'), directory.pathname + '/' + id)
   assert.equal(isPortalPath(profile.pathname), true)
   assert.equal(isPortalPath(profile.pathname + '/extra'), false)
-  assert.equal(isPortalPath(board.pathname + '/bad%2Fid'), false)
+  assert.equal(isPortalPath(directory.pathname + '/bad%2Fid'), false)
 })
 
 test('public messages avoid stock contrasts and promotional clichés', () => {

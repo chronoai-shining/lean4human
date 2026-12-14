@@ -86,8 +86,9 @@ fn invalid_visibility_and_version_combinations_are_rejected() {
     assert_eq!(policy::next_version(0, 0), Some(1));
     assert_eq!(policy::next_version(2, 1), None);
     assert_eq!(policy::next_version(i64::MAX, i64::MAX), None);
-    assert!(policy::valid_profile(false, false));
-    assert!(!policy::valid_profile(false, true));
+    assert_eq!(policy::visibility(false, true, true), (false, false));
+    assert_eq!(policy::visibility(true, false, true), (false, true));
+    assert_eq!(policy::visibility(true, true, false), (true, false));
     assert!(!policy::valid_selection(false, true, false));
     assert!(!policy::valid_selection(true, true, true));
     assert!(policy::valid_selection(false, false, true));
@@ -175,7 +176,8 @@ async fn affiliation_changes_require_membership_and_allow_offline_withdrawal() {
         400,
     )
     .await;
-    let profile = json!({"version":0,"published":true,"listed":true});
+    let profile = json!({"version":0,"published":true,"listed":true,
+        "discoverable":false,"website":"","description":""});
     expect(
         &app,
         Method::PUT,
@@ -239,5 +241,142 @@ async fn affiliation_changes_require_membership_and_allow_offline_withdrawal() {
     let after = expect(&app, Method::GET, PATH, &offline, Value::Null, 200).await;
     assert_eq!(after["hasShared"], false);
     assert_eq!(after["organizationId"], Value::Null);
+    db.drop().await.unwrap();
+}
+
+#[test]
+fn public_profile_text_and_links_are_bounded_and_credential_free() {
+    for rejected in [
+        "javascript:alert(1)",
+        "http://example.org",
+        "https:example.org",
+        "https:///example.org",
+        "https://@example.org",
+        "https://a@example.org",
+        "https://:p@example.org",
+        "https://example.org/path with space",
+        "https://exa\nmple.org",
+        "https://example.org/path\u{7f}",
+        "https://example.org\\fake",
+        "https://example.org/path\u{202e}",
+    ] {
+        assert_eq!(safe_https(rejected), None, "{rejected:?}");
+    }
+    for valid in [
+        "https://example.org",
+        "https://example.org/@team?name=a%20b",
+        "HTTPS://example.org:8443/",
+    ] {
+        assert_eq!(safe_https(valid), Some(valid));
+    }
+    let prefix = "https://example.org/";
+    let limit = format!("{prefix}{}", "x".repeat(2048 - prefix.len()));
+    assert_eq!(safe_https(&limit), Some(limit.as_str()));
+    assert_eq!(safe_https(&(limit + "x")), None);
+    assert!(description(&"研".repeat(500)).is_ok());
+    assert!(description(&"研".repeat(501)).is_err());
+    assert!(description("a\nb").is_err());
+    assert!(description("a\u{2028}b").is_err());
+    assert!(description("a\u{0}b").is_err());
+    assert_eq!(description("  ").unwrap(), "");
+    assert_eq!(description(" Research ").unwrap(), "Research");
+}
+
+#[test]
+fn directory_access_is_never_derived_from_existing_visibility() {
+    let original: Profile = mongodb::bson::deserialize_from_document(doc! {
+        "_id":"profile", "organizationId":"team", "published":true, "listed":true, "version":8_i64
+    })
+    .unwrap();
+    assert!(original.published && original.listed);
+    assert!(!original.discoverable);
+    assert_eq!(original.description, "");
+    assert_eq!(original.website, "");
+    assert!(serde_json::from_value::<ProfileUpdate>(json!({
+        "version":8,"published":true,"listed":true,"discoverable":true,"description":"",
+        "website":"","avatarUrl":"https://example.org/override"
+    }))
+    .is_err());
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn organization_settings_race_clear_and_survive_provider_failure() {
+    use crate::test_http::call;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    const PROFILE: &str = "/api/v1/account/research-organizations/org";
+    let (env, db) = mongo_fixture().await;
+    let mut app = Application::new(defaults(), &env).await.unwrap();
+    let fail = Arc::new(AtomicBool::new(false));
+    let failing = fail.clone();
+    let nyxid = Router::new()
+        .route("/oauth/userinfo",get(||async { Json(json!({"sub":"receipt-reviewer"})) }))
+        .route("/api/v1/orgs",get(||async { Json(json!({"orgs":[
+            {"id":"org","display_name":"Research","your_role":"admin","avatar_url":"https://example.org/avatar"},
+            {"id":"second","display_name":"Other","your_role":"member","avatar_url":"https://bob@example.org/avatar"}
+        ]})) }))
+        .route("/api/v1/orgs/org/members/receipt-reviewer/authorization",get(move || {
+            let down = failing.load(Ordering::SeqCst);
+            async move {
+                if down { return Err(StatusCode::SERVICE_UNAVAILABLE); }
+                Ok(Json(json!({"membership_id":"member","user_id":"receipt-reviewer",
+                    "role":"admin","created_at":"2026-01-01T00:00:00Z","revoked_at":null})))
+            }
+        }));
+    let server = MockServer::start(nyxid).await;
+    Arc::get_mut(&mut app).unwrap().org_base = server.url.clone();
+    let headers = proof_reviewer(&app).await;
+    let profiles = db.collection::<Document>(PROFILES);
+    let update = json!({"version":7,"published":true,"listed":false,"discoverable":true,
+        "website":"https://example.org","description":" Research team "});
+    expect(&app, Method::PUT, PROFILE, &headers, update.clone(), 409).await;
+    assert!(profiles.find_one(doc! {}).await.unwrap().is_none());
+    let legacy = doc! {"_id":"cafecafecafecafecafecafe","organizationId":"org",
+    "issuer":"https://issuer.test","name":"Team","version":7_i64,"published":true,"listed":true};
+    profiles.insert_one(legacy.clone()).await.unwrap();
+    let read = || expect(&app, Method::GET, PATH, &headers, Value::Null, 200);
+    let existing = read().await;
+    assert_eq!(existing["organizations"][0]["discoverable"], false);
+    assert_eq!(existing["organizations"][0]["listed"], true);
+    assert_eq!(existing["organizations"][1]["avatarUrl"], "");
+    let mut invalid = update.clone();
+    invalid["website"] = json!("https://user:secret@example.org");
+    expect(&app, Method::PUT, PROFILE, &headers, invalid, 400).await;
+    fail.store(true, Ordering::SeqCst);
+    expect(&app, Method::PUT, PROFILE, &headers, update.clone(), 503).await;
+    assert_eq!(profiles.find_one(doc! {}).await.unwrap().unwrap(), legacy);
+    fail.store(false, Ordering::SeqCst);
+    let write = || call(&app, Method::PUT, PROFILE, headers.clone(), update.clone());
+    let (a, b) = tokio::join!(write(), write());
+    let mut statuses = [a.0.as_u16(), b.0.as_u16()];
+    statuses.sort();
+    assert_eq!(statuses, [204, 409]);
+    let changed = read().await;
+    let org = &changed["organizations"][0];
+    assert_eq!(org["discoverable"], true);
+    assert_eq!(org["listed"], false);
+    assert_eq!(org["description"], "Research team");
+    assert_eq!(org["website"], "https://example.org");
+    assert_eq!(org["version"], 8);
+    let saved = profiles.find_one(doc! {}).await.unwrap().unwrap();
+    assert_eq!(
+        saved.get_str("avatarUrl").unwrap(),
+        "https://example.org/avatar"
+    );
+    assert_eq!(saved.get_str("name").unwrap(), "Research");
+    let clear = json!({"version":8,"published":false,"listed":true,"discoverable":true,
+        "website":"","description":""});
+    expect(&app, Method::PUT, PROFILE, &headers, clear, 204).await;
+    let cleared = read().await;
+    let org = &cleared["organizations"][0];
+    for key in ["published", "listed", "discoverable"] {
+        assert_eq!(org[key], false);
+    }
+    for key in ["description", "website"] {
+        assert_eq!(org[key], "");
+    }
     db.drop().await.unwrap();
 }

@@ -34,9 +34,31 @@ pub fn valid_selection(selected: bool, share: bool, revoke: bool) -> bool {
     !share || (selected && !revoke)
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (published || !listed)))]
-pub fn valid_profile(published: bool, listed: bool) -> bool {
-    published || !listed
+#[cfg_attr(verus_keep_ghost, verus_spec(output => ensures
+    output.0 == (published && listed),
+    output.1 == (published && discoverable),
+))]
+pub fn visibility(published: bool, listed: bool, discoverable: bool) -> (bool, bool) {
+    (published && listed, published && discoverable)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (length <= 500 && !unsafe_chars),
+))]
+pub fn description_allowed(length: usize, unsafe_chars: bool) -> bool {
+    length <= 500 && !unsafe_chars
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (0 < bytes <= 2048 && !unsafe_chars && valid_https && clean_authority),
+))]
+pub fn link_allowed(
+    bytes: usize,
+    unsafe_chars: bool,
+    valid_https: bool,
+    clean_authority: bool,
+) -> bool {
+    bytes > 0 && bytes <= 2048 && !unsafe_chars && valid_https && clean_authority
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(next => ensures

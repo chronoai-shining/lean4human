@@ -1420,8 +1420,12 @@ impl Actor {
         verify_userinfo(a, &self.user, &token).await?;
         Ok(token)
     }
-    // verus-boundary ad8af210925785b3c3d77da73b97dfba1dff204fd63c5574ee716c1772477aec Parses the organizations API response, validates each identifier and role and serializes the public rows.
+    // verus-boundary 51865f2125a37d17b2850ba04077e3abbe5f0a4f9af813dce104da29a5c3616f Parses the organizations API response, validates each identifier and role and serializes the public rows.
     pub async fn organizations(&self, a: &App) -> Result<Vec<Value>> {
+        self.organization_rows(a, false).await
+    }
+    // verus-boundary 60bdf37ebe7ec47413c21f556dd1d6a3e0db2b6a8cb5dbf460a779b938077e7d Decode the verified NyxID organization list and optionally include avatar data for administrator settings.
+    pub(crate) async fn organization_rows(&self, a: &App, with_avatar: bool) -> Result<Vec<Value>> {
         let data = read_org(a, "/api/v1/orgs", &self.verified_token(a).await?, false).await?;
         data["orgs"]
             .as_array()
@@ -1437,7 +1441,11 @@ impl Actor {
                 if !r["id"].as_str().is_some_and(org_id) {
                     return Err(ORG_DOWN);
                 }
-                Ok(json!({"id":r["id"],"role":role(r)?,"name":name}))
+                let mut row = json!({"id":r["id"],"role":role(r)?,"name":name});
+                if with_avatar {
+                    row["avatarUrl"] = r["avatar_url"].clone();
+                }
+                Ok(row)
             })
             .collect()
     }

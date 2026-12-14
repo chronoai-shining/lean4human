@@ -62,6 +62,9 @@ pub(crate) struct ProfileUpdate {
     version: i64,
     published: bool,
     listed: bool,
+    discoverable: bool,
+    description: String,
+    website: String,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -86,6 +89,10 @@ pub(crate) struct ResearchOrganizationChoice {
     public_id: Option<String>,
     published: bool,
     listed: bool,
+    discoverable: bool,
+    description: String,
+    website: String,
+    avatar_url: String,
     version: i64,
 }
 
@@ -97,7 +104,54 @@ struct Profile {
     organization_id: String,
     published: bool,
     listed: bool,
+    #[serde(default)]
+    discoverable: bool,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    website: String,
     version: i64,
+}
+
+// verus-boundary cb6a374affec1f3959e0ddbcb9ee45bd647609c60915e9efa01e70abe0cd9750 Classify Unicode controls and direction overrides in external text.
+fn unsafe_character(ch: char) -> bool {
+    ch.is_control()
+        || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+// verus-boundary 07a9a3b9dd70ee5d6f5b8ddae9b538eb3c08a4357526ea78592695a7e19e1738 Validate the normalized administrator input with description_allowed.
+fn description(text: &str) -> Result<&str> {
+    policy::description_allowed(text.chars().count(), text.chars().any(unsafe_character))
+        .then_some(text.trim())
+        .ok_or_else(|| invalid("invalid_research_description"))
+}
+
+// verus-boundary c1223ab2219f3d48ef8d4b7ee226d9edcef29c8f1fb3513aa7bec03616d519ff Parse the external URL and apply link_allowed to its length, scheme and authority.
+pub(super) fn safe_https(text: &str) -> Option<&str> {
+    let (scheme, rest) = text.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let url = url::Url::parse(text).ok()?;
+    policy::link_allowed(
+        text.len(),
+        text.chars()
+            .any(|ch| unsafe_character(ch) || ch.is_whitespace() || ch == '\\'),
+        crate::catalog_policy::external_url(
+            url.scheme() == "https",
+            url.has_host(),
+            !url.username().is_empty(),
+            url.password().is_some(),
+        ),
+        scheme.eq_ignore_ascii_case("https") && !authority.is_empty() && !authority.contains('@'),
+    )
+    .then_some(text)
+}
+
+// verus-boundary cbfc7831ff00b229f1dff3b85f83093785b93c2480eae6f9611cdf468cdfb094 Read an optional NyxID avatar URL and filter it through safe_https.
+fn avatar(row: &Value) -> &str {
+    row["avatarUrl"]
+        .as_str()
+        .and_then(safe_https)
+        .unwrap_or_default()
 }
 
 #[derive(Default, Deserialize)]
@@ -181,8 +235,8 @@ impl Ledger {
     }
 }
 
-// verus-boundary 5776e685465de24b116d42b9270908110ac63fb11523dc27586f150f280bb0f0 Lazily install MongoDB uniqueness and term lookup indexes.
-async fn indexes(app: &App) -> Result<()> {
+// verus-boundary 85cee1bcae6c92cb134f7df1f24d08be8f4ef398ad39a2ddb9b8e278e21eead1 Lazily install MongoDB uniqueness and term lookup indexes.
+pub(super) async fn indexes(app: &App) -> Result<()> {
     let db = &app.store.db;
     app.research_indexes
         .get_or_try_init(|| async {
@@ -203,6 +257,9 @@ async fn indexes(app: &App) -> Result<()> {
                         .options(unique)
                         .build(),
                 )
+                .await?;
+            db.collection::<Document>(super::CONTRIBUTIONS)
+                .create_index(IndexModel::builder().keys(doc! {"publicId":1}).build())
                 .await?;
             Ok::<_, ApiError>(())
         })
@@ -241,13 +298,13 @@ async fn ensure_profile(app: &App, issuer: &str, org: &str, name: &str) -> Resul
     }
 }
 
-// verus-boundary a28ff3b2405ae3be428d7def8a4013cb20c6206aaf5ce3d2f2b4e2a9725c9974 Join the caller's NyxID memberships to their MongoDB organization preferences.
+// verus-boundary 9cef1f1d3707bc40642844ae76dc5ed0b3cfd75d80c7c5bcf2344daeb75db464 Join the caller's NyxID memberships to their MongoDB organization preferences.
 async fn choices(
     app: &App,
     actor: &Actor,
     issuer: &str,
 ) -> Result<Vec<ResearchOrganizationChoice>> {
-    let rows = actor.organizations(app).await?;
+    let rows = actor.organization_rows(app, true).await?;
     let ids: Vec<&str> = rows.iter().filter_map(|row| row["id"].as_str()).collect();
     let profiles: Vec<Profile> = app
         .store
@@ -263,6 +320,7 @@ async fn choices(
             let profile = profiles
                 .iter()
                 .find(|profile| profile.organization_id == id);
+            let visible = profile.filter(|p| p.published || row["role"] == "admin");
             Ok(ResearchOrganizationChoice {
                 id: id.to_owned(),
                 name: row["name"].as_str().ok_or(DOWN)?.to_owned(),
@@ -270,6 +328,13 @@ async fn choices(
                 public_id: profile.map(|p| p.public_id.clone()),
                 published: profile.is_some_and(|p| p.published),
                 listed: profile.is_some_and(|p| p.listed),
+                discoverable: profile.is_some_and(|p| p.published && p.discoverable),
+                description: visible.map(|p| p.description.clone()).unwrap_or_default(),
+                website: visible
+                    .and_then(|p| safe_https(&p.website))
+                    .unwrap_or_default()
+                    .to_owned(),
+                avatar_url: avatar(&row).to_owned(),
                 version: profile.map_or(0, |p| p.version),
             })
         })
@@ -489,13 +554,13 @@ pub(crate) async fn put_affiliation(
     security(("BrowserSession"=[])),params(("id"=String,Path,description="NyxID organization ID")),
     request_body=ProfileUpdate,responses(
         (status=204,description="Organization visibility saved"),
-        (status=400,description="Listing requires a public profile"),
+        (status=400,description="Invalid profile description or HTTPS website"),
         (status=401,description="Browser sign-in required"),
         (status=403,description="Current NyxID administrator required"),
         (status=409,description="Account or organization changed"),
         (status=503,description="Organization unavailable")
     ))]
-// verus-boundary a6ec8145a82118728ce2b04b702f95fa954ac7d241c3a9531d4d74d6eadac60c Verify current NyxID administrator evidence and compare-and-set valid_profile settings in MongoDB.
+// verus-boundary c2a183e959f4d18fd7769c30fbdcd55b24903dc6fe984c8c82b9e0a99d5bb341 Verify current NyxID administrator evidence and compare-and-set valid_profile settings in MongoDB.
 pub(crate) async fn put_profile(
     State(app): State<App>,
     headers: HeaderMap,
@@ -506,10 +571,15 @@ pub(crate) async fn put_profile(
     let actor = auth::actor(&app, &headers, &Method::PUT)
         .await?
         .ok_or(DENIED)?;
-    if !policy::valid_profile(input.published, input.listed) {
-        return Err(invalid("invalid_research_listing"));
-    }
-    let rows = actor.organizations(&app).await?;
+    let (listed, discoverable) =
+        policy::visibility(input.published, input.listed, input.discoverable);
+    let description = description(&input.description)?;
+    let website = if input.website.is_empty() {
+        ""
+    } else {
+        safe_https(&input.website).ok_or_else(|| invalid("invalid_research_website"))?
+    };
+    let rows = actor.organization_rows(&app, true).await?;
     let org = rows
         .iter()
         .find(|r| r["id"] == id && r["role"] == "admin")
@@ -518,14 +588,27 @@ pub(crate) async fn put_profile(
     let evidence = actor.own_membership(&app, &id).await?;
     member(&evidence, &session.subject, true)?;
     indexes(&app).await?;
-    let profile = ensure_profile(&app, &session.issuer, &id, name).await?;
-    let version = policy::next_version(profile.version, input.version).ok_or(STALE)?;
-    let result = app.store.db.collection::<Document>(PROFILES).update_one(
-        doc! {"_id":&profile.public_id,"version":input.version},
-        doc! {"$set":{"name":name,"published":input.published,"listed":input.listed,"version":version}},
-    ).await?;
-    if result.matched_count == 0 {
-        return Err(STALE);
+    let key = doc! {"issuer":&session.issuer,"organizationId":&id,"version":input.version};
+    let public_id = uuid::Uuid::new_v4().simple().to_string();
+    let update = doc! {
+        "$setOnInsert":{"_id":&public_id[..24]},
+        "$inc":{"version":1_i64},
+        "$set":{"name":name,"avatarUrl":avatar(org),"description":description,"website":website,
+            "published":input.published,"listed":listed,"discoverable":discoverable},
+    };
+    let result = app
+        .store
+        .db
+        .collection::<Document>(PROFILES)
+        .update_one(key, update)
+        .upsert(input.version == 0)
+        .await;
+    match result {
+        Ok(write) if write.matched_count == 1 || write.upserted_id.is_some() => {
+            Ok(StatusCode::NO_CONTENT)
+        }
+        Ok(_) => Err(STALE),
+        Err(error) if store::duplicate_key(&error) => Err(STALE),
+        Err(error) => Err(error.into()),
     }
-    Ok(StatusCode::NO_CONTENT)
 }

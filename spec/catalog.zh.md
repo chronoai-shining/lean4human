@@ -343,7 +343,8 @@ AI <-> research-watch 0.8.0 <-> 核对代次后投递 <--- researchDeliveries
 
 - 登录用户在用户中心从本人 NyxID 组织中单选、切换或解除科研归属。个人授权公开、组织主页公开、组织参加分类榜分别设置。组织设置沿用 NyxID 本组织现任管理员资格。账户可撤回历史公开。原有部署权限与个人贡献行为保持不变。
 - 独立订阅首解通知并按持久回执及已确认的归属区间增量投影，每题最多一项。回执验证时间所在整秒须在唯一有效区间内。缺证暂不统计，换组和离开不转走旧成果。窗口断档、重启、更正、撤题能校准恢复。首解写入不等待组织模块。
-- 中英文 `/{locale}/research-organizations/{id}` 展示可公开的组织统计和逐题证据。独立 `/{locale}/research-organizations` 榜按原文已证、猜想或开放问题分别比较，十分钟窗口只安排聚合。两者在读取时核对公开授权。匿名论文、私人身份和成员名单不公开。[设计与验收](../docs/PRD-research-organizations.zh.md) · [路线图 #1382](https://github.com/the-omega-institute/lean4human/issues/1382)
+- 中英文一级导航 `/{locale}/research-organizations` 进入公共目录。按组织名称查询、按研究领域筛选，按最近首解、题数或名称排序。允许零成果组织。现任管理员可以维护简介、HTTPS 官网，分别授权主页公开、目录收录和参榜。原有主页和参榜设置保持有效，缺少目录授权默认不收录。关闭主页也会撤出目录和榜单。
+- `/{locale}/research-organizations/{id}` 展示组织领域、按领域、分类和结论筛选的首解，以及可逐题核验的历史贡献者。独立 `/{locale}/research-organizations/leaderboard` 按原文已证、猜想或开放问题分别比较，十分钟窗口只安排聚合。各入口读取时核对公开授权。匿名论文、私人身份和成员名单不公开。[设计与验收](../docs/PRD-research-organizations.zh.md) · [公共栏目 #1426](https://github.com/the-omega-institute/lean4human/issues/1426)
 
 ## 组织权限
 
