@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { ChevronLeft, ChevronRight, RotateCw, ZoomIn, ZoomOut } from 'lucide-react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
-import { rotateRect, type Position, type Rect } from './paperLocations'
+import { paperFileUrl, rotateRect, type Position, type Rect } from './paperLocations'
 
 type Props = {
   source: File | string; copy: Record<string, string>; page: number; changePage: (n: number) => void
@@ -24,6 +24,7 @@ export function PaperPdf({source, copy, page, changePage, positions, active, num
   const canvas = useRef<HTMLCanvasElement>(null)
   const start = useRef<[number, number] | null>(null)
   const [draft,setDraft] = useState<Rect>()
+  const url = typeof source === 'string' ? paperFileUrl(source) : undefined
   useEffect(() => {
     if (typeof source === 'string' && !draw) history.replaceState({...history.state,paperZoom:scale,paperTurn:turn},'')
   }, [scale, turn, draw, source])
@@ -39,7 +40,8 @@ export function PaperPdf({source, copy, page, changePage, positions, active, num
     async function open() {
       const [pdf, worker] = await Promise.all([import('pdfjs-dist'), import('pdfjs-dist/build/pdf.worker.min.mjs?url')])
       pdf.GlobalWorkerOptions.workerSrc = worker.default
-      const input = typeof source === 'string' ? {url: source} : {data: await source.arrayBuffer()}
+      if (typeof source === 'string' && !url) throw new Error('Invalid paper file')
+      const input = typeof source === 'string' ? {url} : {data: await source.arrayBuffer()}
       if (disposed) return
       const load = pdf.getDocument({...input, maxImageSize: 16777216, useSystemFonts: true})
       close = () => { void load.destroy() }
@@ -81,7 +83,7 @@ export function PaperPdf({source, copy, page, changePage, positions, active, num
     return [Math.min(x,r), Math.min(y,b), Math.max(x,r), Math.max(y,b)]
   }
   if (failed) return <div role="alert">{copy.pdfError} <button onClick={() => { changePage(1); setRetry(retry+1) }}>{copy.retry}</button>
-    {typeof source === 'string' && <a href={source} target="_blank" rel="noreferrer">{copy.original}</a>}</div>
+    {url && <a href={url} target="_blank" rel="noreferrer">{copy.original}</a>}</div>
 
   return <div className="reading-file">
     <div className="reading-controls">

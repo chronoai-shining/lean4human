@@ -29,6 +29,22 @@ test('overlapping references split into complete pieces, keep all markers and re
   assert.equal(reading.safeParse({...data, problems:[]}).success, false)
 })
 
+test('PDF links accept only application files or the public paper bucket', () => {
+  const id = 'abcdefabcdefabcdefabcdef'
+  const file = '/api/paper-files/' + id
+  const path = '/lean4human/lean4human/papers/' + id + '.pdf'
+  const accepted = (url: string) => reading.safeParse({
+    locationRevision: 1, locations: [], problems: [], pdf: {url, sha256:'a'.repeat(64), pageCount:1},
+  }).success
+  assert.ok(accepted(file))
+  assert.ok(accepted('https://cdn.unidrop.io' + path))
+  for (const url of ['javascript:void(0)', '//example.org', file + '/../other',
+    'https://cdn.unidrop.io.evil.test' + path, 'https://cdn.unidrop.io' + path + '?other',
+    'https://cdn.unidrop.io/owner/other/papers/' + id + '.pdf']) {
+    assert.equal(accepted(url), false, url)
+  }
+})
+
 test('PDF crop coordinates track the page through four rotations', () => {
   const rect: Rect = [0.125, 0.25, 0.5, 0.75]
   assert.deepEqual(rotateRect(rect, 90), [0.25, 0.125, 0.75, 0.5])

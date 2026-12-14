@@ -12,9 +12,15 @@ const position = z.object({
   pdf: z.array(z.object({ page: integer.positive(), rects: z.array(rect).default([]) })).nullish(),
 })
 const reference = z.object({problemId: z.string(), refIndex: integer, refDigest: z.string()})
+export function paperFileUrl(value: string) {
+  const local = /^\/api\/paper-files\/([a-f0-9]{24})$/.exec(value)
+  if (local) return '/api/paper-files/' + local[1]
+  const cdn = /^https:\/\/cdn\.unidrop\.io\/([a-z0-9-]+)\/lean4human\/papers\/([a-f0-9]{24})\.pdf$/.exec(value)
+  if (cdn) return 'https://cdn.unidrop.io/' + cdn[1] + '/lean4human/papers/' + cdn[2] + '.pdf'
+}
 const file = z.object({
   uploadId: key.optional(),
-  url: z.string().regex(/^(?:https:\/\/|\/api\/paper-files\/[a-zA-Z0-9_-]+$)/),
+  url: z.string().refine(url => paperFileUrl(url) !== undefined),
   sha256: z.string().regex(/^[0-9a-f]{64}$/), pageCount: integer.positive(),
 })
 export const privateLocations = z.object({
