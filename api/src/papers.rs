@@ -9,6 +9,7 @@ mod contributors;
 mod corrections;
 pub(crate) mod decision;
 mod dispatch_monitor;
+pub(crate) mod files;
 pub(crate) mod governance_policy;
 mod overview;
 mod settings;
@@ -1575,6 +1576,14 @@ async fn withdraw(
         works::list,
         works::read,
         works::tree::read,
+        files::prepare,
+        files::receipt,
+        files::withdraw,
+        files::send_bytes,
+        files::download,
+        tree::locations::read,
+        tree::locations::save,
+        tree::locations::receipt,
         tree::points::save,
         tree::points::read,
         tree::points::receipt,
@@ -1592,6 +1601,7 @@ async fn withdraw(
         tree::TreeWrite,
         tree::TreeMaterial,
         tree::TreeSource,
+        tree::locations::LocationWrite,
         tree::points::Batch,
         PaperPoint,
         SourceForm,
@@ -1617,7 +1627,7 @@ pub(crate) struct PaperCatalog;
 pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
     PaperCatalog::openapi().merge_from(community::CommunityCatalog::openapi())
 }
-// verus-boundary 692beff78ff0a94edb58ec3d33965983b1ad9bffa6e4d0c2916c03165cbf0491 Registers the existing Paper routes and uses tree_access for additional tree endpoints.
+// verus-boundary 05ad4bf2b056cc58cc66f4b76fc7d33ffa6c48c0332202b848c52d3a76edbec7 Wires the authorized Axum tree routes and independent bounded PDF transfer to the paused or active application.
 pub(crate) fn routes(paused: bool) -> Router<App> {
     let routes = Router::new()
         .route("/api/v1/admin/papers/overview", get(overview::read))
@@ -1688,6 +1698,14 @@ pub(crate) fn routes(paused: bool) -> Router<App> {
                 get(works::tree::read),
             )
             .route(
+                "/api/v1/account/paper-trees/{id}/locations",
+                get(tree::locations::read).post(tree::locations::save),
+            )
+            .route(
+                "/api/v1/account/paper-trees/{id}/locations/requests/{key}",
+                get(tree::locations::receipt),
+            )
+            .route(
                 "/api/v1/account/paper-trees/{id}/points",
                 get(tree::points::read).post(tree::points::save),
             )
@@ -1707,5 +1725,7 @@ pub(crate) fn routes(paused: bool) -> Router<App> {
     } else {
         routes
     };
-    routes.layer(DefaultBodyLimit::max(1024 * 1024))
+    routes
+        .layer(DefaultBodyLimit::max(1024 * 1024))
+        .merge(files::routes(paused))
 }

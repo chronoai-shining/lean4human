@@ -176,12 +176,13 @@ pub struct Application {
     pull_wakeup: tokio::sync::Notify,
     paper_decisions: papers::decision::Decisions,
     paper_trees_paused: bool,
+    paper_files: papers::files::Storage,
     paper_dispatch: paper_dispatch::Dispatch,
     research_coordinator: live::coordinator::Coordinator,
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary a7f9b29bdc7949d28dc539953976370431096b72bdd58d01de6e35d0b5f4cb63 Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
+    // verus-boundary d6cc5d0a3cc84354844ade585f36d7320f1295dfd19d9839dc89f8dff66dff7b Builds service clients, MongoDB stores, PDF storage and actors using existing organization and configuration checks.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
@@ -280,6 +281,7 @@ impl Application {
             disclosure_requests: agent_disclosures::Requests::default(),
             paper_decisions: Default::default(),
             paper_trees_paused: env.get("PAPER_TREES_DISABLED").is_some_and(|v| v == "1"),
+            paper_files: papers::files::Storage::new(env)?,
             paper_dispatch: Default::default(),
             research_coordinator: Default::default(),
             actor_network,
