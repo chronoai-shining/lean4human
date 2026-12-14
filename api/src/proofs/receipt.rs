@@ -1390,7 +1390,7 @@ impl Registration {
             .map(|solution| solution.owner))
     }
 
-    // verus-boundary fb3a6b2af7ba3af9560dc9318d877b08d9337b6db0e5e5eaaf7c1fb7a03f3df1 Traverses paginated first-parent GitHub history and joins each merged pull to its frozen MongoDB receipt and policy migration.
+    // verus-boundary bd0993762d5353dd3a0d5e3e9cf50f97562a635c8943b0346e489695c39c97f0 Traverses paginated first-parent GitHub history and joins each merged pull to its frozen MongoDB receipt and policy migration.
     pub(super) async fn first_solution(
         &self,
         access: &ProofAccess<'_>,
@@ -1446,10 +1446,20 @@ impl Registration {
         }
         let mut prior_upgrade = None;
         for (merge, previous, head) in merges.into_iter().rev() {
-            let pull = self.merged_pull(access, &prefix, &merge).await?;
             if !sha(&head) {
                 return Err(OWNER_UNVERIFIED);
             }
+            let mut proof = self.proof_filter();
+            proof.extend(doc! {
+                "problemId": &self.problem_id,
+                "verifiedReceipt.citation.proofSha": &head,
+                "verifiedReceipt.citation.receiptEvidence.workflowKind": TOPIC_SOURCE,
+                "verifiedReceipt.citation.receiptEvidence.workflowRevision": &previous,
+                "verifiedReceipt.citation.verdict": {"$in": ["proved", "disproved", POLICY_UPGRADE, TITLE_ERRATUM]},
+            });
+            let pull = self
+                .merged_pull(access, &prefix, &merge, inbox, &proof)
+                .await?;
             let owner = pull.user.id.to_string();
             let solution = FirstSolution {
                 owner: owner.clone(),
@@ -1457,15 +1467,9 @@ impl Registration {
                 head: head.clone(),
                 merge,
             };
-            let mut proof = self.proof_filter();
             proof.extend(doc! {
-                "problemId": &self.problem_id,
-                "verifiedReceipt.citation.proofSha": head,
                 "verifiedReceipt.citation.pullRequestNumber": pull.number.to_string(),
                 "verifiedReceipt.citation.author.githubId": &owner,
-                "verifiedReceipt.citation.receiptEvidence.workflowKind": TOPIC_SOURCE,
-                "verifiedReceipt.citation.receiptEvidence.workflowRevision": previous,
-                "verifiedReceipt.citation.verdict": {"$in": ["proved", "disproved", POLICY_UPGRADE, TITLE_ERRATUM]},
             });
             let evidence = inbox
                 .find_one(proof)
@@ -1513,18 +1517,67 @@ impl Registration {
         Ok(None)
     }
 
-    // verus-boundary 2979ab1b5c66c6ee25b55fe99ee4aac4acda9fe8b1d7cd76e62a83de2b10a959 Reads the commit's associated pulls from GitHub and selects the unique merged main-branch record.
+    // verus-boundary ddf53d84b5b896f396da57ca23f60b7c25265b9619f4339c26be1250fdefd84b Reads GitHub's commit associations and uses receipt_pull_matches to verify a direct GitHub lookup from a unique MongoDB receipt when empty.
     async fn merged_pull(
         &self,
         access: &ProofAccess<'_>,
         prefix: &str,
         merge: &str,
+        inbox: &Collection<Document>,
+        proof: &Document,
     ) -> Verification<MergedPull> {
-        let associated: Vec<MergedPull> = json(access.request(
+        let mut associated: Vec<MergedPull> = json(access.request(
             Method::GET,
             &format!("{prefix}/commits/{merge}/pulls?per_page=100"),
         ))
         .await?;
+        // The commit association can lag the protected branch. A receipt locates
+        // the canonical PR only when the provider returned no associations at all.
+        if associated.is_empty() {
+            let mut rows = inbox
+                .find(proof.clone())
+                .projection(doc! {"verifiedReceipt.citation.pullRequestNumber": 1})
+                .limit(2)
+                .await
+                .map_err(|_| OWNER_UNVERIFIED)?;
+            let row = rows
+                .try_next()
+                .await
+                .map_err(|_| OWNER_UNVERIFIED)?
+                .ok_or(OWNER_UNVERIFIED)?;
+            if rows
+                .try_next()
+                .await
+                .map_err(|_| OWNER_UNVERIFIED)?
+                .is_some()
+            {
+                return Err(OWNER_UNVERIFIED);
+            }
+            let number = row
+                .get_document("verifiedReceipt")
+                .and_then(|r| r.get_document("citation"))
+                .and_then(|r| r.get_str("pullRequestNumber"))
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .filter(|number| *number > 0)
+                .ok_or(OWNER_UNVERIFIED)?;
+            let direct: DirectMerge =
+                json(access.request(Method::GET, &format!("{prefix}/pulls/{number}"))).await?;
+            if !policy::receipt_pull_matches(
+                number,
+                direct.pull.number,
+                direct.merged && direct.state == "closed",
+                proof
+                    .get_str("verifiedReceipt.citation.receiptEvidence.workflowRevision")
+                    .ok()
+                    == Some(direct.pull.base.sha.as_str()),
+                proof.get_str("verifiedReceipt.citation.proofSha").ok()
+                    == Some(direct.head.sha.as_str()),
+            ) {
+                return Err(OWNER_UNVERIFIED);
+            }
+            associated.push(direct.pull);
+        }
         let mut matching = associated.into_iter().filter(|pull| {
             pull.number > 0
                 && pull.user.id > 0
@@ -2002,6 +2055,15 @@ struct MergedPull {
     user: GithubId,
     merged_at: Option<String>,
     merge_commit_sha: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DirectMerge {
+    #[serde(flatten)]
+    pull: MergedPull,
+    head: CommitRef,
+    state: String,
+    merged: bool,
 }
 
 pub(super) struct FirstSolution {
