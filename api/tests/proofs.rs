@@ -1610,6 +1610,10 @@ async fn receipt_window_survives_missed_notices_and_skips_unpublished_problems()
     let settings = mongo_settings();
     let writer = app(&settings).await;
     let peer = app(&settings).await;
+    // Finish the catalog's initial receipt reconciliation before inserting
+    // synthetic evidence without the underlying proof records.
+    writer.hot_problems.wait_for_startup().await;
+    peer.hot_problems.wait_for_startup().await;
     let other = CANONICAL_ID.replace("7A3C", "7A3D");
     let draft = CANONICAL_ID.replace("7A3C", "7A3E");
     let mut rows = vec![];

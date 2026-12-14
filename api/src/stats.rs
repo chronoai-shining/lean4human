@@ -415,7 +415,8 @@ mod namespace_tests {
         let kind = FeedKind::Hot;
         let catalog = db.collection::<Document>("proofProblems");
         let id = "L4H-20261207-120000-ABCD-Retained";
-        let problem = doc! {"problemId":id,"stage":"ready","title":"Retained"};
+        let problem = doc! {"problemId":id,"stage":"ready","title":"Retained",
+        "publicEvidence": {"version": 1_i64, "status": "unproved"}};
         catalog.insert_one(problem.clone()).await.unwrap();
         let mut owner = Replica::default();
         owner.sync(&app, &redis, kind).await.unwrap();
@@ -457,7 +458,8 @@ mod namespace_tests {
             .insert_many([
                 problem,
                 doc! {"problemId":"L4H-20261207-120001-ABCD-Recovered",
-                "stage":"ready","title":"Recovered"},
+                "stage":"ready","title":"Recovered",
+                "publicEvidence": {"version": 1_i64, "status": "unproved"}},
             ])
             .await
             .unwrap();

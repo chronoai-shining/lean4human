@@ -119,7 +119,7 @@ pub struct PublicProblems {
 }
 
 impl PublicProblems {
-    // verus-boundary c0344db5de14bd78364f50beeeb4bd70d38364aac247c11a8b8594d18c255a44 Open the majority-read MongoDB collection and initialize its public catalog index.
+    // verus-boundary 6b68dfa0e5919e655fe21549bd2e3f23487e8c841b5c07dd28e0753c198755ed Open the majority-read MongoDB collection and initialize its public catalog indexes.
     pub(crate) async fn collection(
         &self,
         store: &store::Store,
@@ -134,6 +134,7 @@ impl PublicProblems {
                 );
                 let indexes = [
                     ("public_ready_problem_id_order", doc! {"stage":1, "problemId":-1}),
+                    ("public_hot_recent", doc! {"stage":1, "publicEvidence.status":1, "publishedAt":-1, "problemId":-1}),
                     ("public_status_problem_id_order", doc! {"stage":1, "publicEvidence.status":1, "problemId":-1}),
                     ("public_tag_problem_id_order", doc! {"stage":1, "tags.key":1, "tags.category":1, "problemId":-1}),
                     ("public_alias_problem_id_order", doc! {"stage":1, "tagKeyAliases.alias":1, "tagKeyAliases.category":1, "problemId":-1}),
