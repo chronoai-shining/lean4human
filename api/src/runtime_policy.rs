@@ -451,6 +451,19 @@ pub(crate) fn origin_window_count(same_window: bool, used: u32, limit: u32) -> O
     }
 }
 
+/// Only the two GETs used to start a private watcher can wait for admission.
+#[cfg_attr(verus_keep_ghost, verus_spec(seconds => ensures
+    (get && (access || dispatch)) ==> seconds == 2,
+    (!get || (!access && !dispatch)) ==> seconds == 0,
+))]
+pub(crate) fn research_wait_seconds(get: bool, access: bool, dispatch: bool) -> u64 {
+    if get && (access || dispatch) {
+        2
+    } else {
+        0
+    }
+}
+
 /// Mutations, authentication flows, and administrator exports retain the platform's
 /// five-minute request budget, including reads awaiting the catalog migration.
 #[cfg_attr(verus_keep_ghost, verus_spec(seconds => ensures

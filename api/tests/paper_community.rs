@@ -1494,6 +1494,99 @@ async fn fixture_on(mut env: Settings) -> (App, MockServer) {
         .test_key_url(server.url.join("keys").unwrap());
     (app, server)
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
+async fn fifty_watchers_start_without_retry() {
+    use crate::live::tests::frame;
+    use futures_util::{future::join_all, SinkExt};
+    use std::time::Instant;
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{client::IntoClientRequest, Message},
+    };
+
+    let mut env = mongo_settings();
+    crate::test_http::public_stats::enable_redis(&mut env);
+    let (app, _keys) = fixture_on(env).await;
+    prepare_research_fixture(&app).await;
+    // A new router per request would give each watcher its own admission limit.
+    let server = MockServer::start(router(app.clone()).await.unwrap()).await;
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .build()
+        .unwrap();
+    let requests: Vec<_> = (0..50)
+        .map(|i| {
+            let subject = format!("watcher-{i}");
+            let session = uuid::Uuid::new_v4().to_string();
+            let url = server.url.join("/api/v1/research/access").unwrap();
+            let request = http
+                .get(url)
+                .query(&[("session", &session)])
+                .headers(agent(&subject));
+            (request, subject, session)
+        })
+        .collect();
+    let mut url = server.url.join("/api/v1/research/dispatch").unwrap();
+    url.set_scheme("ws").unwrap();
+    let start = Instant::now();
+    let upgrades = join_all(requests.into_iter().map(|(request, subject, session)| {
+        let mut upgrade = url.as_str().into_client_request().unwrap();
+        async move {
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "access for {subject}");
+            let access: Value = response.json().await.unwrap();
+            assert_eq!(access["subject"], subject);
+            assert_eq!(access["session"], session);
+            let ticket = access["ticket"].as_str().unwrap();
+            upgrade
+                .headers_mut()
+                .insert("authorization", format!("Bearer {ticket}").parse().unwrap());
+            (upgrade, session)
+        }
+    }))
+    .await;
+    let access = start.elapsed();
+    let start = Instant::now();
+    let sockets = join_all(upgrades.into_iter().map(|(upgrade, session)| async move {
+        (connect_async(upgrade).await.unwrap().0, session)
+    }))
+    .await;
+    let handshake = start.elapsed();
+    let start = Instant::now();
+    let deliveries = join_all(sockets.into_iter().map(|(mut socket, session)| async move {
+        let subscribe = json!({"type":"subscribe","version":2,"requestId":"s1",
+            "session":session,"family":"undisclosed","tasks":["discovery"]});
+        socket
+            .send(Message::text(subscribe.to_string()))
+            .await
+            .unwrap();
+        let ready = frame(&mut socket).await;
+        assert_eq!(ready["type"], "ready");
+        assert_eq!(ready["session"], session);
+        let offer = frame(&mut socket).await;
+        assert_eq!(offer["type"], "offer");
+        assert_eq!(offer["delivery"]["candidate"]["task"], "discovery");
+        let id = offer["delivery"]["deliveryId"].as_str().unwrap().to_owned();
+        (socket, id)
+    }))
+    .await;
+    println!(
+        "50 watchers: access={access:?}, handshake={handshake:?}, first offers={:?}",
+        start.elapsed()
+    );
+    let mut ids = std::collections::HashSet::new();
+    for (mut socket, id) in deliveries {
+        assert!(ids.insert(id));
+        socket.close(None).await.unwrap();
+    }
+    assert_eq!(ids.len(), 50);
+    app.store.db.drop().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
 async fn browser_and_agent_observations_share_accounts_across_replicas() {
