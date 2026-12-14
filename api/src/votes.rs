@@ -458,7 +458,7 @@ impl SnapshotSource for HotProblemsSource {
     }
 }
 
-// verus-boundary dac2a9c74f38e79e276cecdcca13583e8b93cd8bf51ba26c91c5b42b0550743d Merge recent verified catalog rows and indexed MongoDB ballots for hot_order and decode the bounded display cursor.
+// verus-boundary 95f87ba79db2f23d020ca78ca7bbfaa5fd01e5bc5a1b3a9c365f9f77d54d39dd Merge recent verified catalog rows and indexed MongoDB ballots for hot_order and decode the bounded display cursor.
 async fn ranked_problems(
     catalog: &Collection<Document>,
     touched: Option<&[String]>,
@@ -527,6 +527,7 @@ async fn ranked_problems(
             problems::display_tag_fields(),
             doc! {"$project": {
                 "problemId": 1, "publishedAt": 1, "voteCount": 1, "references": 1,
+                "targetRegistration.authors": 1,
                 "tags": {"$ifNull": ["$tags", []]}, "localized": localized
             }},
         ])
