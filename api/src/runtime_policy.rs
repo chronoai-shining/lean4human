@@ -352,6 +352,22 @@ pub fn research_transition(
     (offered && receive) || (received && (accept || skip)) || (accepted && (skip || complete))
 }
 
+/// A session can work alongside other sessions, but the review slot and the
+/// daily discovery batch belong to the account.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (!recent && !in_flight && !(review && reviewing) && !(discovery && seen_today)),
+))]
+pub fn research_candidate_allowed(
+    recent: bool,
+    in_flight: bool,
+    review: bool,
+    reviewing: bool,
+    discovery: bool,
+    seen_today: bool,
+) -> bool {
+    !recent && !in_flight && !(review && reviewing) && !(discovery && seen_today)
+}
+
 /// Circular scheduling across four task categories, starting after the last one.
 #[cfg_attr(verus_keep_ghost, verus_spec(rank => requires
     index < 4, previous < 4,
