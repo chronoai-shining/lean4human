@@ -16,6 +16,9 @@ jobs:
   check-api:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    env:
+      # Keep debug assertions and overflow checks, omit debug symbols in CI.
+      CARGO_PROFILE_DEV_DEBUG: "0"
     services:
       redis:
         image: redis:8.6.2-alpine
@@ -49,8 +52,9 @@ jobs:
           TEST_MONGODB_URI: mongodb://127.0.0.1:${{ job.services.mongodb.ports['27017'] }}
         run: |
           cargo fmt --check
-          cargo clippy --all-targets --locked -- -D warnings
           cargo test --locked
+          # Clippy can reuse the dependencies already built for the test binary.
+          cargo clippy --all-targets --locked -- -D warnings
           # Measure the 500 ms budget on this runner before other database fixtures compete for it.
           scale=auth::tests::community_honors_tests::honors_scale_1000_problems_750_solutions_for_one_author
           catalog=auth::tests::community_honors_tests::catalog_scale_10000_problems_indexed_pages

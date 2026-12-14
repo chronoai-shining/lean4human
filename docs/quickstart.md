@@ -5,7 +5,7 @@
 ## Create and run your app
 
 1. Clone Lean4Human or your fork.
-2. Install rustup, Node.js 24 LTS, npm and mise. From the repository root, run the registered development task. [Local setup and database options](../README.md#run-lean4human-locally)
+2. Follow the local setup guide to install prerequisites and start Docker. From the repository root, run the registered development task. [Local setup and database options](../README.md#run-lean4human-locally)
 
    ```sh
    mise trust

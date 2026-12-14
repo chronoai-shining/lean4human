@@ -670,7 +670,7 @@ async fn github_binding_preserves_both_unique_owners_and_updates_the_same_id() {
     app.store.db.drop().await.unwrap();
 }
 
-pub(super) fn problem(id: &str, stage: &str, repository: &str, slug: &str) -> Document {
+pub(crate) fn problem(id: &str, stage: &str, repository: &str, slug: &str) -> Document {
     doc! {
         "problemId": id, "stage": stage, "title": "Proof problem",
         "repository": {"id": repository, "installationId": "123", "url": format!("https://github.com/lean4human/{slug}")},
@@ -680,7 +680,7 @@ pub(super) fn problem(id: &str, stage: &str, repository: &str, slug: &str) -> Do
 }
 
 // Start with exactly the normalized fields from the proof producer.
-pub(super) fn proof(
+pub(crate) fn proof(
     repository: &str,
     pr: &str,
     author: &str,

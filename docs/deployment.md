@@ -38,6 +38,14 @@ Both environments use the project and app `apps/lean4human`. The `main` branch u
 
 Start a separate production release task that states which changes will go live. After release acceptance, close only the issues for that release.
 
+### Local cluster checks
+
+Before merging changes to sign-in, dispatch, idempotency, caches or subscriptions into dev, run `mise run app-dev check` with [local NyxID and isolated data](../README.md#run-lean4human-locally). Verify `/api/app` on ports 3001 through 3003. Use 5173 for HTTP and WebSocket rotation. Only connection failures before sending the request can fail over. Check the outcome of interrupted writes before retrying.
+
+The Compose project `lean4human-local` publishes loopback ports. Three independent APIs and Vite share the network namespace of local NyxID (13921) for a common issuer and actor loopback routing. The NyxID UI runs on 3000. A one-member MongoDB replica set supports transactions in separate databases. Redis uses AOF and noeviction. Preserve the volumes and credentials together. These checks cover process failures. Network partitions, database elections and Kubernetes autoscaling need separate environments.
+
+Exercise applicable paths with the same candidate and keys. Start sign-in on A, complete the callback on B and read the session on C. Check account isolation and logout. Race duplicate assertions and claims, verify a single durable effect, disconnect subscribers, interrupt the owner and verify the original task ID and current snapshot after takeover. When storage changes, interrupt each dedicated store and check failures and recovery. Use the [API workflow](../.github/workflows/api.yml) claims and dispatch cases with exclusive test stores. Record versions, ports, input size, concurrency, timing window, P95, fault and recovered state in the PR. Omit credentials. Resolve missing dependencies and unverified results before merging. Complete staging checks after merge.
+
 ### Release a batch
 
 1. Select a dev snapshot that passed staging acceptance and confirm that every change in it is in scope for the release. Set `STAGED_SHA` to the successful run’s full commit SHA. From a checkout of this repository, create the single `release/current` branch atomically. If it exists, GitHub rejects the create request. Continue the existing release PR or wait until it finishes. Dev can keep updating staging after the batch is frozen.

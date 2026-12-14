@@ -266,7 +266,7 @@ pub(crate) struct Identity {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Binding {
     #[serde(rename = "_id")]
-    id: ObjectId,
+    pub(crate) id: ObjectId,
     pub(crate) github_id: String,
 }
 

@@ -6,6 +6,9 @@ rust-version = "1.97"
 publish = false
 autotests = false
 
+[features]
+local-cluster = []
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)"] }
 

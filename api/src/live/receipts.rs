@@ -23,10 +23,10 @@ pub(crate) struct Changes {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Window {
-    epoch: String,
-    sequence: u64,
-    problem_ids: Vec<String>,
+pub(crate) struct Window {
+    pub(crate) epoch: String,
+    pub(crate) sequence: u64,
+    pub(crate) problem_ids: Vec<String>,
 }
 
 // verus-boundary 59a8c8c1cc2a7967efc1d37c43ecded8fb42fb04eb62c8c9a6c8e29ced03f399 Check public evidence in MongoDB, append a bounded change atomically and wake local and Redis subscribers.
@@ -103,6 +103,25 @@ async fn latest(app: &App) -> Option<Window> {
 }
 
 impl Changes {
+    /// Internal subscribers share the existing socket feed and its recovery reads.
+    // verus-boundary 3fa624ce5b889d58cb928ec0ed615aff85637f5d7f8dc5d9a4bdd874f0eccefd Subscribe to the existing watch channel and decode shared receipt notifications.
+    pub(crate) fn windows(&self) -> impl futures_util::Stream<Item = Option<Window>> {
+        let mut receiver = self.feed.0.subscribe();
+        if receiver.borrow().snapshot.is_some() {
+            receiver.mark_changed();
+        }
+        self.wake.notify_one();
+        futures_util::stream::unfold(receiver, |mut rx| async move {
+            rx.changed().await.ok()?;
+            let next = rx
+                .borrow_and_update()
+                .snapshot
+                .as_ref()
+                .and_then(|frame| serde_json::from_str(frame.as_str()).ok());
+            Some((next, rx))
+        })
+    }
+
     // verus-boundary d124939b10345aebac9e788faa6b0019fcc30c121148905a001334e0ea50e841 Read the window on a wake or one quiet heartbeat for active sockets and acknowledge the shared read.
     pub(crate) async fn run(&self, app: &App) {
         loop {

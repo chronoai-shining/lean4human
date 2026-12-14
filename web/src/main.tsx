@@ -9,6 +9,7 @@ import '@fontsource-variable/inter-tight/wght.css'
 import { ProblemsPage } from './ProblemsPage'
 import { catalogHref, problemRoute } from './problems'
 import { LeaderboardPage } from './LeaderboardPage'
+import { ResearchOrganizations } from './ResearchOrganizationPages'
 import { PaperContributorPage } from './PaperContributors'
 import { ContributorPage } from './ContributorPage'
 import { HomePage } from './HomePage'
@@ -46,19 +47,24 @@ function readRoute() {
 
 function Application() {
   const [route, setRoute] = useState(readRoute)
-  const { page, locale, contributorId } = route
+  const { page, locale, contributorId, organizationId } = route
   const [base, setBase] = useState<AppConfig | null>(null)
   const t = messages(locale, 'shell')
+  const organizations = messages(locale, 'organizations')
+  const atOrganizations = page === 'research-organizations' || page === 'research-organizations/leaderboard' || page === 'research-organization'
   const showService = Boolean(base && (base.agentService || location.protocol === 'https:'))
   const shell = useAccountShell(page, locale, base, showService)
   const { account, serviceChat, subject } = shell
   const title = shell.title ?? (page === 'story' ? messages(locale, 'story').title
     : page === 'contributor' ? messages(locale, 'leaderboard').contributorTitle
     : page === 'paper-contributor' ? messages(locale, 'leaderboard').paperProfile
+    : page === 'research-organizations' ? organizations.directory
+    : page === 'research-organizations/leaderboard' ? organizations.board
+    : page === 'research-organization' ? organizations.organization
     : page === 'account/agent-activity' ? messages(locale, 'account').activityTitle : t[page])
   // Each contributor profile is its own destination for heading focus.
-  const profile = page === 'contributor' || page === 'paper-contributor'
-  const destination = profile ? page + ':' + (contributorId ?? '') : page
+  const profile = page === 'contributor' || page === 'paper-contributor' || page === 'research-organization'
+  const destination = profile ? page + ':' + (contributorId ?? organizationId ?? '') : page
   const previousDestination = useRef(destination)
 
   useEffect(() => {
@@ -85,11 +91,11 @@ function Application() {
   }, [title, base?.name])
 
   useEffect(() => {
-    if (previousDestination.current !== destination && (page === 'leaderboard' || page === 'story' || profile) && !location.hash) {
+    if (previousDestination.current !== destination && (page === 'leaderboard' || atOrganizations || page === 'story' || profile) && !location.hash) {
       document.getElementById(page + '-heading')?.focus({ preventScroll: true })
     }
     previousDestination.current = destination
-  }, [page, destination, profile])
+  }, [page, destination, profile, atOrganizations])
 
   useEffect(() => {
     const request = new AbortController()
@@ -149,8 +155,10 @@ function Application() {
         <BrandMark />Lean4Human
       </a>
       <nav className="main-nav" aria-label={t.nav}>
-        {portalPages.filter(id => id === 'home' || id === 'problems' || id === 'papers' || id === 'leaderboard' || id === 'story').map(id =>
+        {portalPages.filter(id => id === 'home' || id === 'problems' || id === 'papers' || id === 'leaderboard').map(id =>
           <a key={id} aria-current={page === id ? 'page' : undefined} href={pageHref(locale, id)}>{t[id]}</a>)}
+        <a aria-current={atOrganizations ? 'page' : undefined} href={pageHref(locale, 'research-organizations')}>{organizations.nav}</a>
+        <a aria-current={page === 'story' ? 'page' : undefined} href={pageHref(locale, 'story')}>{t.story}</a>
       </nav>
       <div className="portal-tools" key={page + location.hash}>
         <LanguageSwitcher locale={locale} label={t.language} onSelect={selectLanguage} />
@@ -163,6 +171,7 @@ function Application() {
       : page === 'account/agent-activity' ? <Suspense fallback={<main className="shell" aria-busy="true"><h1>{title}</h1></main>}>
         <AgentActivityPage locale={locale} account={account} /></Suspense>
       : page === 'leaderboard' ? <LeaderboardPage locale={locale} subject={account.confirmedSubject} />
+      : atOrganizations ? <ResearchOrganizations key={destination} locale={locale} id={organizationId} ranking={page === 'research-organizations/leaderboard'} search={location.search} />
       : page === 'paper-contributor' ? <PaperContributorPage key={contributorId} locale={locale} alias={contributorId ?? ''} />
       : page === 'contributor' ? <ContributorPage key={JSON.stringify([contributorId, locale])} locale={locale} contributorId={contributorId} />
       : page === 'story' ? <StoryPage locale={locale} />

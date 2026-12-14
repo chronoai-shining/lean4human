@@ -110,7 +110,7 @@ fn cookie(r: &mut Response, value: String) {
         .append(SET_COOKIE, value.parse().expect("ASCII cookie"));
 }
 impl Browser {
-    // verus-boundary 28b6b53f631d36e732e822662e9eb017c3fda938faf08c413b9bb27d5576f995 Reads environment settings, parses endpoints through trusted_endpoint, selects cookie_flags for the parsed origin, and constructs the ring AES key from base64.
+    // verus-boundary b9035b68e2cbb9ea7b07fc86767db08736229b8e3953b484cbf9d6897090397d Reads environment settings, parses endpoints through trusted_endpoint, selects cookie_flags for the parsed origin, and constructs the ring AES key from base64.
     pub fn new(env: &Settings) -> std::result::Result<Option<Self>, Box<dyn Error>> {
         if !env.keys().any(|k| k.starts_with("NYXID_OAUTH_")) {
             return Ok(None);
@@ -128,7 +128,7 @@ impl Browser {
         let discovery = endpoint(
             env.get("NYXID_OAUTH_DISCOVERY_URL")
                 .map_or(DISCOVERY, String::as_str),
-            false,
+            identity::LOCAL_CLUSTER,
         )?;
         let key = STANDARD.decode(field("NYXID_OAUTH_ENCRYPTION_KEY")?)?;
         let key = aead::UnboundKey::new(&aead::AES_256_GCM, &key)
@@ -144,7 +144,7 @@ impl Browser {
             keys: Keys::new(),
         }))
     }
-    // verus-boundary b5bd349c3cf26c6f8f32ab9c2c8337cc61d176fc88e831d35212d8b757effce4 Fetches the discovery JSON in a Tokio OnceCell and validates the issuer, authorization endpoint, token endpoint and JWKS URL individually through endpoint/trusted_endpoint; any invalid URL aborts initialization.
+    // verus-boundary ec13a7b59f4e23826e743dca6632bef1eb21d72d5b106c63029a90b6d4d756c0 Fetches the discovery JSON in a Tokio OnceCell and validates the issuer, authorization endpoint, token endpoint and JWKS URL individually through endpoint/trusted_endpoint; any invalid URL aborts initialization.
     async fn provider(&self, http: &reqwest::Client) -> Result<&Provider> {
         self.provider
             .get_or_try_init(|| async {
@@ -164,7 +164,7 @@ impl Browser {
                     p.token_endpoint.as_str(),
                     p.jwks_uri.as_str(),
                 ] {
-                    endpoint(s, false).map_err(|_| BAD)?;
+                    endpoint(s, identity::LOCAL_CLUSTER).map_err(|_| BAD)?;
                 }
                 Ok(p)
             })
@@ -1383,6 +1383,23 @@ impl Actor {
         Ok(data)
     }
 
+    /// Resolve the current person's direct membership, including rejoin time.
+    // verus-boundary 01cd5a80d947094091c45c77b71b61d614a3e7d4225497052da3b53b8dc02d62 Read membership authorization evidence with the verified browser token for this exact principal.
+    pub(crate) async fn own_membership(&self, a: &App, org: &str) -> Result<Value> {
+        let subject = &self.user.subject;
+        if !org_id(org) || !org_id(subject) || org == subject {
+            return Err(DENIED);
+        }
+        let token = self.verified_token(a).await?;
+        read_org(
+            a,
+            &format!("/api/v1/orgs/{org}/members/{subject}/authorization"),
+            &token,
+            true,
+        )
+        .await
+    }
+
     // verus-boundary 5228ce878a952567ef5c3f9a41cf430823d756f84800de15680a037ff31d1d59 Checks delegated accounts with delegated_profile, loads browser grants when needed, and verifies other token subjects through provider userinfo.
     async fn verified_token(&self, a: &App) -> Result<String> {
         if let Some(ProxyCredential::Delegated(token)) = &self.token {
@@ -1403,8 +1420,12 @@ impl Actor {
         verify_userinfo(a, &self.user, &token).await?;
         Ok(token)
     }
-    // verus-boundary ad8af210925785b3c3d77da73b97dfba1dff204fd63c5574ee716c1772477aec Parses the organizations API response, validates each identifier and role and serializes the public rows.
+    // verus-boundary 51865f2125a37d17b2850ba04077e3abbe5f0a4f9af813dce104da29a5c3616f Parses the organizations API response, validates each identifier and role and serializes the public rows.
     pub async fn organizations(&self, a: &App) -> Result<Vec<Value>> {
+        self.organization_rows(a, false).await
+    }
+    // verus-boundary 60bdf37ebe7ec47413c21f556dd1d6a3e0db2b6a8cb5dbf460a779b938077e7d Decode the verified NyxID organization list and optionally include avatar data for administrator settings.
+    pub(crate) async fn organization_rows(&self, a: &App, with_avatar: bool) -> Result<Vec<Value>> {
         let data = read_org(a, "/api/v1/orgs", &self.verified_token(a).await?, false).await?;
         data["orgs"]
             .as_array()
@@ -1420,7 +1441,11 @@ impl Actor {
                 if !r["id"].as_str().is_some_and(org_id) {
                     return Err(ORG_DOWN);
                 }
-                Ok(json!({"id":r["id"],"role":role(r)?,"name":name}))
+                let mut row = json!({"id":r["id"],"role":role(r)?,"name":name});
+                if with_avatar {
+                    row["avatarUrl"] = r["avatar_url"].clone();
+                }
+                Ok(row)
             })
             .collect()
     }

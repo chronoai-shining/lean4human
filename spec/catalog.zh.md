@@ -49,9 +49,9 @@
 
 - 新检出可启动网页、访问两个服务的健康端点，并从 /api/app 读取自己的应用名称与默认外观。
 - 受保护的只读示例接口校验 NyxID 为当前服务签发的身份。未启用身份接入时，公开网页仍可用。
-- API 在 summer-rs 登记共享应用实例，装配后的公开配置接口使用同一实例。服务监听 PORT（默认 3001），端口绑定失败时进程以错误状态退出。Vite 开发代理将同源 HTTP 和 WebSocket 请求转发到该端口。
+- API 在 summer-rs 登记共享应用实例，装配后的公开配置接口使用同一实例。服务监听 PORT（默认 3001），端口绑定失败时进程以错误状态退出。本地 Docker Compose 集群使用 3001 至 3003 三个 API 端口。Vite 轮转 HTTP 请求和 WebSocket 握手，三个 API 副本共享 MongoDB、Redis 和本机 NyxID。只有启用 `local-cluster` 的调试构建可以通过回环 HTTP 访问 NyxID。
 - 派生应用复用账号外壳渲染账号中心、组织权限管理与权限指南。宿主的产品路由与账号子页面可读取同一浏览器会话。
-- 本地开发入口在回环地址启动可持久保存数据的 MongoDB，或使用开发者提供的 MONGODB_URI。重启 API 后仍能读取讨论。
+- 本地开发入口用独立卷保留 MongoDB 和 Redis 数据，重启后仍可读取讨论并复用本地身份。
 
 ## 应用站点配色
 
@@ -336,6 +336,15 @@ AI <-> research-watch 0.8.0 <-> 核对代次后投递 <--- researchDeliveries
 - 仅故事页（`/{locale}/story`，`StoryPage`）展示完整宣言并懒加载「人类知识图谱 · 跨学科形式化实录」（`LogicSpectrumAtlas`，生产构建的 JavaScript 分块压缩传输前小于 25 kB）。五个视角覆盖量子物理与量子信息、数学物理与统计力学、数论与算术、组合图论与代数对称、分析几何与熵信息。根据 `GET /api/v1/problems/tags` 仅展示有匹配学科且 `problemCount > 0` 的领域，优先呈现有题的数学、量子物理与理论物理。领域选项卡和题库链接均不显示题数。从 `GET /api/v1/problems` 读取当前学科已发布的 `L4H-` 命题，显示题名和结论，并链接对应题页。每个视角展示原文容易遗漏的条件或边界及冻结在 `Target.lean` 中的命题。访客可在经 Lean 4.35 内核核验的证明（`⊢ P`）、否证（`⊢ ¬P`）和含 `sorry` 的拒收样例之间切换。以确定性 SVG 子图展示 `create`、`local`、`external`、`derived` 四条有向知识边。领域切换栏采用 `tablist`，支持 `ArrowLeft`、`ArrowRight`、`Home`、`End` 键。`prefers-reduced-motion: reduce` 生效时关闭过渡动效，保留全部交互。[交互星谱前身 #1075](https://github.com/the-omega-institute/lean4human/issues/1075) · [实证星谱与叙事 #1119](https://github.com/the-omega-institute/lean4human/issues/1119)
 - 首页和故事页的命题账本从 `/api/v1/problems/overview` 的公开快照显示待证、已证、已否证及铭刻人数，沿刻度可进入相应题库筛选。故事页另设文献账本，匿名读取公开轮次或作品的实时核定处置，沿作品和知识边可核对原始依据。[双活账本 #1004](https://github.com/the-omega-institute/lean4human/issues/1004)
 - `GET /api/v1/problems/{problemId}` 从已就绪题目的 `workSources` 与 `references` 派生可选 `chartedWorks`。每项提供 `workId`、`title` 和 `confirmed`，并在可用时提供原文 `locator` 与 `sourceUrl`。已确认来源用来源 ID，待确认来源用「来源 ID + 点号 + 题号」。题页经相同作品键一跳回到上游作品，清楚标注待确认的出处。[API #1003](https://github.com/the-omega-institute/lean4human/issues/1003) · [网页 #1004](https://github.com/the-omega-institute/lean4human/issues/1004) · [跨领域作品与 RFC #1074](https://github.com/the-omega-institute/lean4human/issues/1074)
+
+## 科研组织
+
+`lean4human/research-organizations`
+
+- 登录用户在用户中心从本人 NyxID 组织中单选、切换或解除科研归属。个人授权公开、组织主页公开、组织参加分类榜分别设置。组织设置沿用 NyxID 本组织现任管理员资格。账户可撤回历史公开。原有部署权限与个人贡献行为保持不变。
+- 独立订阅首解通知并按持久回执及已确认的归属区间增量投影，每题最多一项。回执验证时间所在整秒须在唯一有效区间内。缺证暂不统计，换组和离开不转走旧成果。窗口断档、重启、更正、撤题能校准恢复。首解写入不等待组织模块。
+- 中英文一级导航 `/{locale}/research-organizations` 进入公共目录。按组织名称查询、按研究领域筛选，按最近首解、题数或名称排序。允许零成果组织。现任管理员可以维护简介、HTTPS 官网，分别授权主页公开、目录收录和参榜。原有主页和参榜设置保持有效，缺少目录授权默认不收录。关闭主页也会撤出目录和榜单。
+- `/{locale}/research-organizations/{id}` 展示组织领域、按领域、分类和结论筛选的首解，以及可逐题核验的历史贡献者。独立 `/{locale}/research-organizations/leaderboard` 按原文已证、猜想或开放问题分别比较，十分钟窗口只安排聚合。各入口读取时核对公开授权。匿名论文、私人身份和成员名单不公开。[设计与验收](../docs/PRD-research-organizations.zh.md) · [公共栏目 #1426](https://github.com/the-omega-institute/lean4human/issues/1426)
 
 ## 组织权限
 

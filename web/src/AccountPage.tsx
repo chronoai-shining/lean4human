@@ -4,6 +4,7 @@ import { authNotice, cliServicePrompt, githubNotice, signInHref, type GitHubAcco
 import { SkillInvocation } from './SkillInvocation'
 import { AccountHonors } from './AccountHonors'
 import { GitHubAccount } from './GitHubAccount'
+import { AccountOrganization } from './ResearchOrganizationPages'
 import type { AppConfig } from './config'
 import type { BrowserAccount } from './useBrowserAccount'
 
@@ -123,6 +124,8 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
         <ArrowRight size={17} aria-hidden="true" />
       </a>}
       {session?.user && !error && !account.checkingSession && !leaving && <GitHubAccount key={session.user.subject} locale={locale} subject={session.user.subject} onIdentity={githubChanged} />}
+      {session?.user && !error && !account.checkingSession && !leaving && <AccountOrganization
+        key={JSON.stringify([session.user.subject, binding?.revision ?? 0])} locale={locale} subject={session.user.subject} refreshSession={account.refresh} />}
       {(agent || prompt) && <section className="account-card" aria-labelledby="registration-heading">
         <h2 id="registration-heading" tabIndex={-1}><Network aria-hidden="true" />{copy.registration}</h2>
         <div className="account-body">

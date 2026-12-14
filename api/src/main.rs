@@ -33,6 +33,7 @@ mod publication_policy;
 mod publishing;
 mod replay;
 mod repository_policy;
+mod research_org;
 mod runtime_policy;
 mod snapshots;
 mod stats;
@@ -154,6 +155,9 @@ pub struct Application {
     hot_feed: votes::HotFeed,
     live_slots: Arc<tokio::sync::Semaphore>,
     leaderboard: ActorRef<leaderboard::ContributorBoard>,
+    research_board: ActorRef<research_org::Board>,
+    research_indexes: tokio::sync::OnceCell<()>,
+    research_affiliation_changes: tokio::sync::broadcast::Sender<String>,
     contributor_profiles: contributors::ContributorProfiles,
     catalog_overview: problems::overview_view::LedgerView,
     catalog_taxonomy: ActorRef<problems::CatalogTaxonomyBoard>,
@@ -177,7 +181,7 @@ pub struct Application {
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary c6adfea95043f070e78e68e107c5664ff2739cbce782ba356fc45d9ec55ded8a Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
+    // verus-boundary a7f9b29bdc7949d28dc539953976370431096b72bdd58d01de6e35d0b5f4cb63 Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
@@ -201,7 +205,8 @@ impl Application {
                 b.discovery.origin().ascii_serialization()
             })
         });
-        let org_base = identity::endpoint(&base, false).map_err(|_| "nyxid_origin")?;
+        let org_base =
+            identity::endpoint(&base, identity::LOCAL_CLUSTER).map_err(|_| "nyxid_origin")?;
         let deployed_org = env.get("NYXID_ORG_ID");
         let publisher_org = env.get("L4H_PUBLISHER_ORG_ID");
         let organization_id = deployed_org.or(publisher_org).cloned();
@@ -287,6 +292,9 @@ impl Application {
             identity,
             catalog_overview: problems::overview_view::LedgerView::new(store.clone()),
             leaderboard,
+            research_board: research_org::Board::spawn(research_org::Source(store.clone())),
+            research_indexes: Default::default(),
+            research_affiliation_changes: tokio::sync::broadcast::channel(128).0,
             contributor_profiles: contributors::ContributorProfiles::new(store.clone(), 1024),
             catalog_taxonomy: problems::CatalogTaxonomyBoard::spawn(problems::TaxonomySource(
                 store.clone(),
@@ -311,7 +319,7 @@ impl Application {
         }))
     }
 }
-// verus-boundary cfd8065f2efb09ad46e8444b79dfb40ff3e34e0d3ed2e62a3dbf7e0aabdf3beb Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
+// verus-boundary 080f176a7ff673ab1f0ed691aeb6b866b50c114b9d5306b5b68448be750280c9 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
 fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
     let routes = catalog::routes()
         .route("/api/auth/nyxid/login", get(auth::login))
@@ -321,6 +329,7 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
         .route("/api/auth/nyxid/logout", post(auth::logout))
         .route("/api/auth/nyxid/service", post(auth::service_setup::start))
         .merge(github::routes())
+        .merge(research_org::routes())
         .merge(discussions::routes())
         .merge(agent_disclosures::routes())
         .merge(problems::routes())
@@ -507,7 +516,7 @@ async fn rebuild_evidence(id: Option<&str>) -> std::result::Result<(), &'static 
     Ok(())
 }
 
-// verus-boundary c7eb8440b61c41588acb5f0a4f6be522e7ef1c278a36a9dbbfcb82530c57e67a Start and stop the server, actors, and background MongoDB index initialization tasks.
+// verus-boundary 658d84c80d860e417497d7d701b5f11ec5a745016c94f58745c9b43873051175 Start and stop the server, actors, and background MongoDB index initialization tasks.
 async fn serve() -> std::result::Result<(), &'static str> {
     let env = env::vars().collect::<Settings>();
     provisioning::github::configure_repository_owner(
@@ -578,6 +587,9 @@ async fn serve() -> std::result::Result<(), &'static str> {
             }
         },);
     });
+    let projection_app = app.clone();
+    let organization_projection =
+        tokio::spawn(async move { research_org::projection::run(&projection_app).await });
     let publisher = stats::run(&app);
     tokio::pin!(publisher);
     tracing::info!(event = "service_listening", port);
@@ -591,6 +603,8 @@ async fn serve() -> std::result::Result<(), &'static str> {
         _ = papers::execution::run_pending(&app) => unreachable!(),
     };
     indexes.abort();
+    organization_projection.abort();
+    let _ = organization_projection.await;
     let _ = indexes.await;
     let dispatch = app.paper_dispatch.shutdown(&app).await;
     let coordinator = app.research_coordinator.shutdown().await;
@@ -600,11 +614,13 @@ async fn serve() -> std::result::Result<(), &'static str> {
         app.leaderboard.stop_gracefully(),
         app.catalog_taxonomy.stop_gracefully(),
         app.hot_problems.stop_gracefully(),
+        app.research_board.stop_gracefully(),
     );
     tokio::join!(
         app.leaderboard.wait_for_shutdown(),
         app.catalog_taxonomy.wait_for_shutdown(),
         app.hot_problems.wait_for_shutdown(),
+        app.research_board.wait_for_shutdown(),
     );
     provisioner.map_err(|_| "stop_github_actors")?;
     dispatch.map_err(|_| "stop_paper_dispatch")?;
@@ -612,6 +628,7 @@ async fn serve() -> std::result::Result<(), &'static str> {
     stops.0.map_err(|_| "stop_leaderboard")?;
     stops.1.map_err(|_| "stop_catalog_taxonomy")?;
     stops.2.map_err(|_| "stop_hot_problems")?;
+    stops.3.map_err(|_| "stop_research_board")?;
     served.map_err(|_| "serve_http")?;
     tracing::info!(event = "service_stopped");
     Ok(())

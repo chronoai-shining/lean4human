@@ -1,46 +1,10 @@
 [tasks.app-dev]
-description = "Install dependencies and run the database, API and web development servers"
-depends = ["app-dev-redis", "app-dev-mongo", "app-dev-api", "app-dev-web"]
-
-[tasks.app-dev-api]
-hide = true
-dir = "api"
-run = "cargo +1.97.0 run --locked"
-
-[tasks.app-dev-mongo]
-hide = true
-depends = ["app-install-mongo"]
-run = '''
-if [ -z "${MONGODB_URI:-}" ]; then
-    mkdir -p .local/mongodb
-    exec mise exec mongodb@7.0.34 -- mongod --dbpath .local/mongodb --bind_ip 127.0.0.1 --port 27018 --quiet
-fi
-'''
-
-[tasks.app-install-mongo]
-hide = true
-run = '''
-if [ -z "${MONGODB_URI:-}" ]; then
-    mise install mongodb@7.0.34
-fi
-'''
-
-[tasks.app-dev-web]
-hide = true
-depends = ["app-install-web"]
-run = "mise exec node@24 -- npm run dev --prefix web -- --strictPort"
+description = "Start, verify or stop the project-local Compose cluster"
+usage = 'arg "[action]" default="up"'
+run = 'sh infra/local/cluster.sh "$usage_action"'
 
 [tasks.app-install-web]
 hide = true
 sources = ["web/package.json", "web/package-lock.json"]
 outputs = ["web/node_modules/.package-lock.json"]
 run = "mise exec node@24 -- npm ci --prefix web"
-
-[tasks.app-dev-redis]
-hide = true
-run = '''
-if [ "${EVENT_STORE_PROVIDER:-mongo}" = redis ] && [ -n "${NYXID_SERVICE_ID:-}" ] && [ -z "${REDIS_URL:-}" ]; then
-    mkdir -p .local/redis
-    exec mise exec redis@8.6.2 -- redis-server --bind 127.0.0.1 --port 26379 --dir "$PWD/.local/redis" --appendonly yes --appendfsync always --maxmemory-policy noeviction
-fi
-'''
