@@ -6,6 +6,7 @@ import type { Locale } from './locale'
 import { contributionTermsHref, paperHref, type PaperRoute } from './paperRoutes'
 import { paperRequest } from './papers'
 import { MathText } from './MathText'
+import { PaperLocationEditor } from './PaperLocationEditor'
 import {
   base, descendants, forms, heads, limit, moveSection, outlineOf, pendingRequest, pointBatches, readChapter,
   recover, rememberRequest, requestBytes, resolveResults, snapshot, treeId,
@@ -141,6 +142,7 @@ function Editor({ locale, subject, copy, route }: Props) {
   const [rejected, setRejected] = useState(new Map<string, string>())
   const [licensed, setLicensed] = useState(false)
   const [busy, setBusy] = useState(Boolean(id))
+  const [editingLocations, setEditingLocations] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [remote, setRemote] = useState<Chapter>()
@@ -197,7 +199,7 @@ function Editor({ locale, subject, copy, route }: Props) {
   if (nodes.some(n => n.pages && (n.pages[0] <= 0 || n.pages[1] < n.pages[0]))) issue = copy.draftRange
 
   useEffect(() => {
-    if (!changed || pinned || (!head && outline === initial && !texts.size && !edits.size)) return
+    if ((!changed && !editingLocations) || pinned || (!head && outline === initial && !texts.size && !edits.size)) return
     function leave(event: BeforeUnloadEvent) { event.preventDefault() }
     function navigate(event: MouseEvent) {
       const link = event.target instanceof Element && event.target.closest('a')
@@ -209,7 +211,7 @@ function Editor({ locale, subject, copy, route }: Props) {
       window.removeEventListener('beforeunload', leave)
       document.removeEventListener('click', navigate, true)
     }
-  }, [changed, pinned, head, outline, texts, edits, copy])
+  }, [changed, editingLocations, pinned, head, outline, texts, edits, copy])
 
   function changeNode(delta: Partial<Section>) {
     setOutline({ ...outline, nodes: nodes.map(n => n.key === active ? { ...n, ...delta } : n) })
@@ -334,9 +336,9 @@ function Editor({ locale, subject, copy, route }: Props) {
     </header>
     {pinned && <p>{copy.draftReadOnly}</p>}
     <fieldset disabled={busy || Boolean(unknown) || Boolean(remote)} className="draft-grid">
-      <Contents nodes={nodes} active={active} head={head} copy={copy} select={select} />
+      <fieldset disabled={editingLocations}><Contents nodes={nodes} active={active} head={head} copy={copy} select={select} /></fieldset>
       <div className="draft-work">
-        <fieldset disabled={pinned}>
+        <fieldset disabled={pinned || editingLocations}>
           <label>{copy.draftTitle}<input value={node.title} onChange={e => changeNode({ title: e.target.value })} /></label>
           <div className="draft-pair">
             {[copy.draftFirst, copy.draftLast].map((label, i) => <label key={label}>{label}
@@ -386,6 +388,9 @@ function Editor({ locale, subject, copy, route }: Props) {
           {!pinned && !hasPoints && text && <button onClick={() => add(body.current?.selectionStart ?? text.length)}>
             <Scissors size={15} />{copy.draftSplit}</button>}
         </fieldset>
+        {!pinned && head && (changed ? <small>{copy.locationsReady}</small>
+          : <PaperLocationEditor key={head.revision + ':' + active} node={active} head={head} rows={rows}
+            subject={subject} copy={copy} text={text} onDirty={setEditingLocations} />)}
         <section className="draft-preview">
           <h2>{copy.draftPreview}</h2>
           {text && <MathText text={text} confidential />}
@@ -406,7 +411,7 @@ function Editor({ locale, subject, copy, route }: Props) {
             {nodes.find(n => n.key === key)?.title || copy.draftUntitled}</button></li>)}</ol>}
           {missing && <p>{copy.draftNoMaterial}</p>}
         </section>
-        {isLeaf && <fieldset disabled={pinned}>
+        {isLeaf && <fieldset disabled={pinned || editingLocations}>
           <h2>{copy.draftPoints} · {items.size}/512</h2>
           {Array.from(items.values(), p => <PointFields key={p.key} item={p} copy={copy} error={rejected.get(p.key)}
             change={changePoint} undo={edits.has(p.key) ? () => {
@@ -431,7 +436,7 @@ function Editor({ locale, subject, copy, route }: Props) {
           <div className="draft-tools">
             <button className="primary-button" disabled={!changed || Boolean(issue) || (edits.size > 0 && !licensed)} onClick={() => save(false)}>
               <Save size={16} />{copy.draftSave}</button>
-            <button disabled={changed || !licensed || Boolean(head?.frozen)} onClick={() => save(true)}>
+            <button disabled={changed || editingLocations || !licensed || Boolean(head?.frozen)} onClick={() => save(true)}>
               <Lock size={16} />{copy.draftFreeze}</button>
           </div>
         </div>}

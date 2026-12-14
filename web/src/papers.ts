@@ -1,3 +1,4 @@
+import { reading } from './paperLocations.ts'
 import { z } from 'zod'
 import { expectedSubjectHeader } from './account.ts'
 import { dispositions, roundStatuses, workProblemStatuses } from './paperRoutes.ts'
@@ -133,6 +134,8 @@ const treeKey = text.regex(/^[A-Za-z0-9_-]{1,96}$/)
 const pointTarget = z.union([treeKey, text.regex(/^[A-Za-z0-9_-]{1,96}:[a-f0-9]{24}:[1-9][0-9]*:[A-Za-z0-9_-]{1,96}:[A-Za-z0-9_-]{1,96}$/)])
 const pages = z.tuple([count, count])
 export const treePage = versionRef.extend({
+  readingUnavailable: z.boolean().optional(),
+  reading: reading.nullish(),
   rootStatus: text, node: treeKey, text: text.nullish(),
   revisionLocations: z.array(text).optional(),
   source: z.object({ sourceUrl: sourceLink, sourceSha256: text, edition: text.nullish() }).nullish(),
@@ -344,7 +347,7 @@ export async function paperRequest(path: string, subject: string | null, { recei
   const response = await fetch(path, {
     ...options, cache: 'no-store', credentials: subject ? 'same-origin' : 'omit',
     headers: { Accept: 'application/json', ...(subject ? expectedSubjectHeader(subject) : {}),
-      ...(options.body ? { 'Content-Type': 'application/json' } : {}) },
+      ...(options.body ? { 'Content-Type': options.body instanceof Blob ? 'application/pdf' : 'application/json' } : {}) },
   })
   if (!response.ok) {
     const error = await response.json().catch(() => null)

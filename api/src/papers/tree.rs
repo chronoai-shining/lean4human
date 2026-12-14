@@ -1,6 +1,7 @@
 //! Ordered, owner-private Paper revisions.
 use super::*;
 use crate::publication_policy::paper_tree as policy;
+pub(super) mod locations;
 pub(super) mod points;
 mod relations;
 pub(super) mod review;
