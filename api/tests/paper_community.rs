@@ -269,7 +269,7 @@ async fn tree_appendix_omission_is_confirmed_then_repaired_on_a_new_revision() {
         200,
     )
     .await;
-    let (other, _second) = fixture_on(config).await;
+    let (other, _second) = fixture_on(config.clone()).await;
     expect(&other, M::POST, CAST, &agent("finder"), objection, 200).await;
     let witness = claim(&app, "witness").await;
     assert_eq!(witness["paper"]["treeScope"], initial["paper"]["treeScope"]);
@@ -290,6 +290,12 @@ async fn tree_appendix_omission_is_confirmed_then_repaired_on_a_new_revision() {
         200,
     )
     .await;
+    // Lose the response and both replicas after the independent decision.
+    app.paper_dispatch.shutdown(&app).await.unwrap();
+    other.paper_dispatch.shutdown(&other).await.unwrap();
+    drop((app, other, _server, _second));
+    let (app, _server) = fixture_on(config.clone()).await;
+    let (other, _second) = fixture_on(config).await;
     expect(&app, M::POST, CAST, &agent("witness"), confirmation, 200).await;
     let returned = expect(&app, M::GET, &detail, &owner, Value::Null, 200).await;
     assert_eq!(returned["status"], "changes-requested");
@@ -976,6 +982,28 @@ async fn tree_pause_keeps_the_original_work_problem_and_request_receipt_for_reco
     let published = expect(&app, M::GET, &detail, &anon, Value::Null, 200).await;
     let receipt = format!("{base}/requests/{key}");
     let original = expect(&app, M::GET, &receipt, &owner(), Value::Null, 200).await;
+    let revisions = app.store.durable_collection("paperTreeRevisions");
+    let pinned = doc! {"treeId":id,"revision":1_i64};
+    let replace_text = async |text: &str| {
+        let changed = revisions
+            .update_one(pinned.clone(), doc! {"$set":{"material.text":text}})
+            .await
+            .unwrap();
+        assert_eq!(changed.modified_count, 1);
+    };
+    replace_text("unverified replacement").await;
+    let failed = expect(&app, M::GET, &detail, &anon, Value::Null, 503).await;
+    assert_eq!(failed["error"], "invalid_paper_record");
+    assert!(!failed.to_string().contains("unverified replacement"));
+    assert_eq!(
+        expect(&app, M::GET, &old_url, &anon, Value::Null, 200).await,
+        old
+    );
+    replace_text(draft["edit"]["text"].as_str().unwrap()).await;
+    assert_eq!(
+        expect(&app, M::GET, &detail, &anon, Value::Null, 200).await,
+        published
+    );
     draft["treeId"] = json!(id);
     draft["requestId"] = json!(uuid::Uuid::new_v4().to_string());
     draft["expectedRevision"] = json!(1);
