@@ -95,6 +95,21 @@ pub fn pull_work_scope(
     }
 }
 
+/// A receipt can locate a PR. Only the provider's exact merged PR can confirm it.
+#[cfg_attr(verus_keep_ghost, verus_spec(valid =>
+    ensures valid <==> expected > 0 && expected == number && closed_and_merged
+        && base_matches && head_matches,
+))]
+pub fn receipt_pull_matches(
+    expected: u64,
+    number: u64,
+    closed_and_merged: bool,
+    base_matches: bool,
+    head_matches: bool,
+) -> bool {
+    expected > 0 && expected == number && closed_and_merged && base_matches && head_matches
+}
+
 pub enum SourceReviewHead {
     Obsolete,
     AwaitingPull,

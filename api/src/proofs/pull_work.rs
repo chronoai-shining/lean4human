@@ -78,7 +78,7 @@ fn lease_end() -> DateTime {
     DateTime::from_millis(DateTime::now().timestamp_millis() + RECEIPT_LEASE_MS)
 }
 
-// verus-boundary 5ee4d800ceaeff7d207ab52ca8c0f6a207772558e966ac4efd4e0d4f88cf446e Claims an indexed due topic, renews its lease during GitHub I/O and atomically disposes or defers exactly the claimed work.
+// verus-boundary 5e23d317dd887f6fd57202e0a69a734f957d9b9e62b25797e1e6c402756aff21 Claims an indexed due topic, renews its lease during GitHub I/O and records the repository and claimed scopes on deferral.
 pub(super) async fn process_one(app: &App) -> Result<bool> {
     let queue = app.store.pull_work().await?;
     let token = ObjectId::new();
@@ -117,6 +117,8 @@ pub(super) async fn process_one(app: &App) -> Result<bool> {
         tracing::warn!(
             event = "proof_pull_work_deferred",
             code = error.1,
+            repository_id = job.get_document("_id").and_then(|id| id.get_str("repositoryId")).ok(),
+            pulls = ?job.get_array("active").ok(),
             retry_at_ms = retry
         );
         return Ok(true);
