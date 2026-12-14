@@ -1043,7 +1043,9 @@ verus! {
         explicit_marker(c, next, scalar(text,i-1),scalar(text,i-2))
             || (superscript(c) && !superscript(scalar(text, i-1))
                 && !named_power_base(scalar(text,i-4),scalar(text,i-3),scalar(text,i-2),scalar(text,i-1)))
-            || (arithmetic_sign(c) && arithmetic_operands(c, left < i || right > i + 1,
+            || (arithmetic_sign(c) && !compound_hyphen(c, scalar(text,i-1), next,
+                scalar(text,i+2), scalar(text,i+3), scalar(text,i+4))
+                && arithmetic_operands(c, left < i || right > i + 1,
                 scalar(text,left-2),scalar(text,left-1),scalar(text,right),scalar(text,right+1)))
             || (c == '(' && variable(scalar(text,i-1)) && !variable(scalar(text,i-2))
                 && (variable(next) || decimal(next)) && scalar(text,i+2) == ')')
@@ -1102,6 +1104,19 @@ fn explicit_marker(c: char, next: char, previous: char, before: char) -> bool {
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == arithmetic_sign(c)))]
 fn arithmetic_sign(c: char) -> bool {
     matches!(c, '+' | '*' | '/' | '-' | '·' | '=')
+}
+
+// Two letter names joined to a word, as in α-z-relative, form one term.
+// A bare difference, a spaced operator or a numeric operand is still math.
+#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == compound_hyphen(c,left,right,sep,first,second)))]
+fn compound_hyphen(c: char, left: char, right: char, sep: char, first: char, second: char) -> bool {
+    c == '-'
+        && variable(left)
+        && variable(right)
+        && sep == '-'
+        && variable(first)
+        && variable(second)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
@@ -1218,7 +1233,14 @@ fn formula_at(text: &[char], i: usize) -> bool {
     while right < text.len() && formula_space(text[right]) {
         right += 1;
     }
-    arithmetic_operands(
+    !compound_hyphen(
+        c,
+        previous,
+        next,
+        after(text, i, 2),
+        after(text, i, 3),
+        after(text, i, 4),
+    ) && arithmetic_operands(
         c,
         left < i || right > i + 1,
         before(text, left, 2),

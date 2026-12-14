@@ -356,7 +356,7 @@ impl Reference {
         self.role.as_ref().and_then(Option::as_deref)
     }
 
-    // verus-boundary 60506894d82586eb94c68dd89fe62f3f95b1ba15e6e9d541966bf9eb4668315c Projects citation and locator translations into the public reference response for the requested locale.
+    // verus-boundary 13752e7b3a705fce249c13076e2c93f56e6fb74b185358eb74a1027993451766 Projects readable_plain translations and work_sources::identity from the source URL into the localized reference response.
     pub(crate) fn localized(&self, locale: &str) -> problems::Reference {
         let translations =
             || display_locales(locale).filter_map(|code| self.translations.get(code));
@@ -365,12 +365,19 @@ impl Reference {
                 .map(|text| text.citation.as_str())
                 .chain([self.citation.as_str()])
                 .find_map(readable_plain)
-                .unwrap_or(if locale == "zh" {
-                    "参考文献"
-                } else {
-                    "Reference"
+                .map(str::to_owned)
+                .or_else(|| {
+                    let id = crate::papers::work_sources::identity(self.url.as_deref()?, false)?;
+                    readable_plain(&id).map(str::to_owned)
                 })
-                .to_owned(),
+                .unwrap_or_else(|| {
+                    if locale == "zh" {
+                        "参考文献"
+                    } else {
+                        "Reference"
+                    }
+                    .to_owned()
+                }),
             locator: translations()
                 .map(|text| text.locator.as_str())
                 .chain(self.locator.as_deref())
