@@ -27,6 +27,9 @@ async fn withdrawn_grants_hide_details_and_recompute_places_without_next_snapsho
     let (env, db) = mongo_fixture().await;
     let app = Application::new(defaults(), &env).await.unwrap();
     app.research_board.wait_for_startup().await;
+    // Initial catalog reconciliation would overwrite the synthetic author
+    // projection below, which deliberately omits proof records.
+    app.hot_problems.wait_for_startup().await;
     let profiles = db.collection::<Document>(PROFILES);
     let affiliations = db.collection::<Document>(AFFILIATIONS);
     let contributions = db.collection::<Document>(CONTRIBUTIONS);
