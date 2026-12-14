@@ -19,7 +19,7 @@ const TOO_BIG: ApiError = ApiError(StatusCode::PAYLOAD_TOO_LARGE, "paper_pdf_too
 const UNAVAILABLE: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "paper_pdf_unavailable");
 
 pub(crate) struct Storage {
-    enabled: bool,
+    pub(super) enabled: bool,
     cdn: Option<cdn::Storage>,
     records: OnceCell<Collection<Document>>,
     transfers: Semaphore,

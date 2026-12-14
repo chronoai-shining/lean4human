@@ -321,6 +321,7 @@ pub(in crate::papers) async fn read(
     data["treeId"] = json!(tree);
     data["revision"] = json!(q.revision);
     data["node"] = json!(q.node);
+    data["pdfUploadEnabled"] = json!(a.paper_files.enabled && !a.paper_trees_paused);
     data["references"] = json!(references(&a, &view, "en", None).await?);
     if let Some(pdf) = files::reader(&a, &owner, &tree, q.revision).await? {
         data["pdf"] = pdf;

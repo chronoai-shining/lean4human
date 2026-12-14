@@ -3,7 +3,15 @@ import assert from 'node:assert/strict'
 import { paperHref, paperReturnHref, parsePaperRoute, treePath, type PaperDirectoryRoute } from './paperRoutes.ts'
 import { watchPaperRefresh } from './usePaperRefresh.ts'
 import { progressChanged, reviewActivity, submissionGroup, treePage } from './papers.ts'
-import { byteRange, excerpt, fragments, reading, rotateRect, type ReadingLocation, type Rect } from './paperLocations.ts'
+import { byteRange, excerpt, fragments, privateLocations, reading, rotateRect, type ReadingLocation, type Rect } from './paperLocations.ts'
+
+test('PDF publishing requires explicit server support while text editing remains available', () => {
+  const data = { treeId:'t', revision:1, node:'root', locationRevision:0, locations:[] }
+  assert.equal(privateLocations.parse(data).pdfUploadEnabled, false)
+  assert.equal(privateLocations.parse({...data,pdfUploadEnabled:false}).pdfUploadEnabled, false)
+  assert.equal(privateLocations.parse({...data,pdfUploadEnabled:true}).pdfUploadEnabled, true)
+  assert.equal(privateLocations.safeParse({...data,pdfUploadEnabled:'false'}).success, false)
+})
 
 test('selection preserves Unicode byte offsets, complete math, line endings and repeated words', () => {
   const raw = '问$f(n) ≥ n²$是否成立？'

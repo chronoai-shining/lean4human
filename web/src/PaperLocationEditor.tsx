@@ -52,7 +52,7 @@ export function PaperLocationEditor({node, head, text, rows, subject, copy, onDi
       setData(next)
       setLocations(next.locations)
       const pending = pendingRequest(fileScope)
-      if (pending && !next.pdf) {
+      if (pending && !next.pdf && next.pdfUploadEnabled) {
         paperRequest(filePath + '/requests/' + pending, subject, {signal}).then(result => {
           const receipt = fileReceipt.parse(result)
           if (signal.aborted || receipt.requestId !== pending || receipt.revision !== revision) return
@@ -142,7 +142,7 @@ export function PaperLocationEditor({node, head, text, rows, subject, copy, onDi
   }
 
   async function publish() {
-    if (!file || !grant || !data || busy) return
+    if (!file || !grant || !data?.pdfUploadEnabled || busy) return
     setBusy(true)
     setError('')
     const requestId = upload || crypto.randomUUID()
@@ -250,7 +250,7 @@ export function PaperLocationEditor({node, head, text, rows, subject, copy, onDi
         {preview && <PaperPdf key={file ? file.name + file.lastModified : preview.toString()} source={preview}
           copy={copy} page={page} changePage={setPage} positions={locations} active={active} select={choose}
           numbers={new Map(locations.map((r,i) => [r.id,i+1]))} draw={draw ? markPage : undefined} />}
-        {file && head.frozen && (file.size > 12*1024*1024 ? <p role="alert">{copy.pdfTooLarge}</p> : <>
+        {file && head.frozen && data.pdfUploadEnabled && (file.size > 12*1024*1024 ? <p role="alert">{copy.pdfTooLarge}</p> : <>
           <label className="draft-license"><input type="checkbox" checked={grant}
             onChange={e => setGrant(e.target.checked)} />{copy.pdfGrant}</label>
           <button disabled={!grant || isDirty} onClick={publish}><Upload size={16}/>{upload ? copy.draftRecover : copy.pdfUpload}</button>
