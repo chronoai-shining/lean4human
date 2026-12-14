@@ -190,7 +190,7 @@ async fn redeem(redis: &SiteRedis, ticket: &str) -> Result<Binding> {
     })
 }
 
-// verus-boundary 3368d943889e8da4a3cf525a6e76c179eb3412d1e624bda2b0b040f5c42a47d3 Pass an authenticated binding from the Redis redemption operation to the Axum WebSocket upgrade.
+// verus-boundary 6a5087ac6b910f921270d202d4885f6bdb09686c80f68b5426fca515da7a8226 Pass an authenticated binding from the Redis redemption operation to the Axum WebSocket upgrade.
 pub(crate) async fn upgrade(
     State(app): State<App>,
     RawQuery(query): RawQuery,
@@ -203,7 +203,7 @@ pub(crate) async fn upgrade(
     let ticket = bearer(&headers)?;
     let redis = app.public_stats.redis().ok_or(UNAVAILABLE)?;
     let binding = redeem(&redis, ticket).await?;
-    super::open_research(app, upgrade, Some(binding))
+    super::open_research(app, upgrade, binding)
 }
 
 impl Binding {

@@ -1,4 +1,4 @@
-//! Authenticated v2 research delivery. The public feed never contains account data.
+//! Authenticated v2 research delivery. Only the authenticated actor reports research presence.
 use super::{
     binding::Binding,
     ledger::{self, Candidate, Delivery},
@@ -176,10 +176,9 @@ impl Session {
             .map_err(|_| "unavailable")
     }
 
-    // verus-boundary 9f963f8d6c1e8b1afc01b7e605bb51f6b376b3574eafe609c7ab2277bec5dd0d Encode authenticated socket activity in the existing research presence envelope.
+    // verus-boundary 10c570c8e19a02604e930e0b1b155a1c36a11f17ab795d3ae13223ee2ec1b89e Forward the authenticated route and its actual pending state to the Redis observer.
     async fn presence(&mut self, session: Uuid, family: &str, working: bool) -> Outcome<()> {
-        let msg = json!({"type":"presence","session":session,"family":family,"state":if working{"working"}else{"waiting"}});
-        if self.observer.declare(&msg.to_string()).await {
+        if self.observer.declare(session, family, working).await {
             Ok(())
         } else {
             Err("invalid_request")
