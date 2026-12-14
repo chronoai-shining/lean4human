@@ -429,6 +429,20 @@ pub(crate) fn generation_rejected(code: u16) -> bool {
     matches!(code, 400 | 401 | 403 | 404 | 429)
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (administrator && has_lookup),
+))]
+pub(crate) fn confirm_absent_creation(administrator: bool, has_lookup: bool) -> bool {
+    administrator && has_lookup
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(reissue => ensures
+    reissue == (confirmed && missing && same_template),
+))]
+pub(crate) fn reissue_generation(confirmed: bool, missing: bool, same_template: bool) -> bool {
+    confirmed && missing && same_template
+}
+
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct Repository {
     pub id: u64,

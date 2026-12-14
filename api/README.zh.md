@@ -131,6 +131,8 @@ API 通过 `GITHUB_APP_ID`、`GITHUB_APP_INSTALLATION_ID` 和多行 PEM 密钥 `
 
 `POST /api/v1/admin/problems/{id}/publish` 冻结已保存的草稿版本，分配永久题号并启动建仓。重复发送同一草稿 ID 和版本会返回已编号记录。`POST /api/v1/admin/problems/{id}/recover` 使用原 BSON ObjectId 和题号从已保存的步骤继续。建仓响应不明时，服务核对仓库身份和简介中的创建标识。GitHub 返回模板 ID 时，该值也须与已固定的模板 ID 一致。GitHub 返回 404 时，服务保留建仓意图并报告 `creation_unconfirmed`。恢复时会再次核对同一仓库。若服务可能在记录意图后、发送请求前退出，处置前需先核实远端结果。
 
+只有在独立核实原生成请求已经结束且未创建仓库后，拥有发布权限的组织管理员才可在原恢复请求中附带 `?confirmedNoCreation=<requestId>`，值取自最近一次原仓读取返回的 `creation_unconfirmed` 404。这个参数声明管理员已核实原写入结局。仅凭读仓 404、超时或未查到事件不能作此声明。旧记录不匹配返回 409。服务再次读取同名仓，已有仓按原创建标识和根树核验，仍缺仓时仅条件写成功的副本可用原标识从同一模板的当前固定版本生成。补建响应不明时保留新的失败记录，普通恢复继续只查原仓。
+
 NyxID 发现文档列出发布管理操作。连接为每次调用注入新签名断言和带 `account:read` 的短期 `X-NyxID-Delegation-Token`。门户通过 `/api/v1/users/me/authorization` 和 `/api/v1/orgs/{id}/authorization` 核对签名主体的活跃账号和当前组织角色。无委托头时，门户也可用 NyxID 转发的 bearer，经 `/oauth/userinfo` 核对主体后查询当前角色。浏览器写请求需登录并校验同源。代理调用省略 `X-Chrono-Expected-Subject`。
 
 在「账号 → 组织权限」中选择题目查看、编辑、发布或证明复核。例如，编辑「发布或恢复题目」，选择「NyxID 组」，再从 NyxID 为当前登录账号返回的组中选取允许发布的组。权限页的关系图会说明调用者、Key 和组织之间的关系。调用者须同时具备获准的当前组织角色，且已验签的断言须包含该组。两把 Key 代表同一主体且声明相同时，判定结果相同。浏览器会话按当前角色及资源权限访问。清除代理条件后，下次请求按角色授权。

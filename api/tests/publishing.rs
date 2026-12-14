@@ -2478,6 +2478,20 @@ async fn admin_publication(scenario: PublicationPath) {
             "creation_unconfirmed"
         );
         assert_eq!(failed["repository"], Value::Null);
+        let confirmed = format!("{recover}?confirmedNoCreation=AB:42:05");
+        expect(&replica, M::POST, &confirmed, &h, Value::Null, 409).await;
+        *reviewer_role.lock().unwrap() = "member";
+        expect(
+            &replica,
+            M::POST,
+            &confirmed,
+            &publish_agent(),
+            Value::Null,
+            403,
+        )
+        .await;
+        *reviewer_role.lock().unwrap() = "admin";
+        assert_eq!(github_state.lock().await.generate_calls, 1);
         failed
     } else {
         publish_revision(&app, &publish_agent(), &publish, revision, 200).await
