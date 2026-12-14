@@ -46,6 +46,17 @@ pub struct Report {
 }
 
 impl Report {
+    // verus-boundary 8b719ac4dd13632de0ebf431b023822f3d122b5a0d4cc10a1a8beb934807af9e Record capacity's classification in both counters without counting an arrival as sent.
+    pub fn missed(stage: &mut Self, window: &mut Self, pending: usize) {
+        for report in [stage, window] {
+            if policy::capacity(0, pending) {
+                report.late += 1;
+            } else {
+                report.saturated += 1;
+            }
+        }
+    }
+
     // verus-boundary 2ee48655b9548c59802a9a3edf8111b651beb1fc6cc49d607209e13c3dac6a23 Aggregate timings and status codes, applying rejected and expected_body_status to select a bounded diagnostic.
     pub fn record(
         &mut self,

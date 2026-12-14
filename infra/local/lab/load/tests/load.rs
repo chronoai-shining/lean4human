@@ -34,6 +34,21 @@ fn rolling_restart_preserves_receipt_epoch_and_monotonic_sequence() {
 }
 
 #[test]
+fn missed_arrivals_are_visible_in_both_the_window_and_stage() {
+    let mut stage = Report::default();
+    let mut window = Report::default();
+    Report::missed(&mut stage, &mut window, 1);
+    Report::missed(&mut stage, &mut window, 512);
+    for report in [&stage, &window] {
+        let summary = report.summary(Duration::from_secs(10));
+        assert_eq!(summary["late"], 1);
+        assert_eq!(summary["saturated"], 1);
+        assert_eq!(summary["counts"]["sent"], 0);
+        assert_eq!(report.status(2), 2);
+    }
+}
+
+#[test]
 fn incomplete_offered_load_never_passes() {
     assert_eq!(policy::verdict(12, 12, 12, 12, false), 0);
     assert_eq!(policy::verdict(12, 11, 11, 11, false), 2);

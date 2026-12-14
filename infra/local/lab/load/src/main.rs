@@ -32,7 +32,7 @@ fn plan(profile: &str, base: u64, seconds: u64) -> Result<Vec<u64>> {
     })
 }
 
-// verus-boundary c7f19cbab4fbbcbb119c5f5fe9b38d7ca0ce9724cf4e04b7e730c6cc4678574a Schedule monotonic deadlines, refresh credentials, apply capacity and classify Tokio and reqwest transport errors.
+// verus-boundary 613796f3c414761e03b839c4fa3ee6913cba143d3f8a18fc5b01741405bbf82f Schedule monotonic deadlines, refresh credentials, apply capacity and classify Tokio and reqwest transport errors.
 async fn stage(
     lab: &mut Arc<Lab>,
     voting: bool,
@@ -71,11 +71,7 @@ async fn stage(
                 let route = Route::sample(scheduled, voting);
                 scheduled += 1;
                 if !policy::capacity(next.elapsed().as_nanos(), pending.len()) {
-                    if policy::capacity(0, pending.len()) {
-                        stats.late += 1;
-                    } else {
-                        stats.saturated += 1;
-                    }
+                    Report::missed(&mut stats, &mut window, pending.len());
                     continue;
                 }
                 let client = lab.clone();
