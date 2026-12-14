@@ -28,6 +28,8 @@ Lean4Human 基于 Chrono App Template。网页使用 React、TypeScript 和 Vite
 
 ## 本地启动
 
+在 Apple Silicon 上做独立多节点故障与负载验收时，使用[本地可靠性实验室](docs/reliability-lab.zh.md)。下文的日常开发环境保持独立。
+
 准备 Git、mise、Docker Engine（含 Buildx 和 Compose v2 或更高版本）、curl 7.70+、jq 和 OpenSSL。启动本机 Docker 后，在仓库根目录执行以下命令。
 
 ```sh

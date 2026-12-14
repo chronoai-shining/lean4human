@@ -1,5 +1,5 @@
 [tasks.app-dev]
-description = "Start, verify or stop the project-local Compose cluster"
+description = "Run the local Compose cluster or the isolated Kubernetes lab (lab-up, lab-down)"
 usage = 'arg "[action]" default="up"'
 run = 'sh infra/local/cluster.sh "$usage_action"'
 

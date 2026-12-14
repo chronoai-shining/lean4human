@@ -2,6 +2,7 @@
   "schema_version": 2,
   "status": "active",
   "files": [
+    {"path": "docs/reliability-lab.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "api/src/research_org/account_policy.rs", "owner": "api", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}], "verification": {"role": "program", "roots": [{"path": "api/src/research_org/account_policy.rs", "operation": "verify.research-account"}]}},
     {"path": "api/src/research_org/projection_policy.rs", "owner": "api", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}], "verification": {"role": "program", "roots": [{"path": "api/src/research_org/projection_policy.rs", "operation": "verify.research-projection"}]}},
     {"path": "api/src/research_org/policy.rs", "owner": "api", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}], "verification": {"role": "program", "roots": [{"path": "api/src/research_org/policy.rs", "operation": "verify.research-board"}]}},
@@ -51,6 +52,27 @@
     {"path": "infra/local/accept.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
     {"path": "infra/local/api.Dockerfile", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "infra/local/cluster.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": "infra/local/lab/storage/test.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": "infra/local/lab/contracts.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": "infra/local/lab/contracts.yaml", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": "infra/local/lab/storage/restore.yaml", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": "infra/local/lab/hpa.yaml", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": "infra/local/lab/exercise.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": "infra/local/lab/storage/common.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": "infra/local/lab/seed.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": "infra/local/lab/run.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": "infra/local/lab/identity/up.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": "infra/local/lab/identity/check.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": "infra/local/lab/identity/https.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": "infra/local/lab/identity/app.yaml", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": "infra/local/lab/identity/issuer.yaml", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": "infra/local/lab/identity/nyxid.yaml", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": "infra/local/lab/storage/up.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": "infra/local/lab/storage/check.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": "infra/local/lab/storage/mongo.yaml", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": "infra/local/lab/storage/redis.yaml", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": "infra/local/lab/lab.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": "infra/local/lab/isolation.yaml", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
     {"path": "infra/local/compose.yaml", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
     {"path": "infra/local/login.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "infra/local/setup.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
@@ -269,6 +291,13 @@
     {"path": "experiments/paper-review/README.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "experiments/paper-review/proof.rs", "owner": "api-tests", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "infra/chrono-cd/README.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
+    {"path": "infra/local/lab/load/Cargo.toml", "owner": "lab-load", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:lab-load"}, {"kind": "test-execution", "to": "test:lab-load-tests"}]},
+    {"path": "infra/local/lab/load/Cargo.lock", "owner": "lab-load", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:lab-load"}, {"kind": "test-execution", "to": "test:lab-load-tests"}]},
+    {"path": "infra/local/lab/load/src/main.rs", "owner": "lab-load", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:lab-load"}, {"kind": "test-execution", "to": "test:lab-load-tests"}]},
+    {"path": "infra/local/lab/load/src/client.rs", "owner": "lab-load", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:lab-load"}, {"kind": "test-execution", "to": "test:lab-load-tests"}]},
+    {"path": "infra/local/lab/load/src/report.rs", "owner": "lab-load", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:lab-load"}, {"kind": "test-execution", "to": "test:lab-load-tests"}]},
+    {"path": "infra/local/lab/load/src/policy.rs", "owner": "lab-load", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:lab-load"}, {"kind": "test-execution", "to": "test:lab-load-tests"}], "verification": {"role": "program", "roots": [{"path": "infra/local/lab/load/src/policy.rs", "operation": "verify.lab-load"}]}},
+    {"path": "infra/local/lab/load/tests/load.rs", "owner": "lab-load-tests", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:lab-load-tests"}]},
     {"path": "infra/chrono-cd/README.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "infra/chrono-cd/credentials.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "infra/chrono-cd/credentials.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
@@ -482,6 +511,15 @@
       "timeout_seconds": 600,
       "output_limit_bytes": 2097152
     },
+    "test:lab-load-tests": {
+      "operations": [
+        "validate.lab-load-rust-contracts",
+        "test.lab-load",
+        "verify.lab-load"
+      ],
+      "timeout_seconds": 600,
+      "output_limit_bytes": 2097152
+    },
     "test:deploy-spec-tests": {
       "operations": [
         "validate.deploy-spec-rust-contracts",
@@ -518,6 +556,10 @@
     },
     {
       "test": "web-tests",
+      "cost": "unmeasured"
+    },
+    {
+      "test": "lab-load-tests",
       "cost": "unmeasured"
     },
     {

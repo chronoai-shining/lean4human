@@ -1,0 +1,99 @@
+#!/bin/sh
+set -eu
+umask 077
+: "${LAB_STATE:?use the lab entrypoint}"
+case "$1" in
+    fault|rollout) rate=32; seconds=60 ;;
+    scale) rate=320; seconds=150 ;;
+    *) exit 2 ;;
+esac
+mkdir -p "$LAB_STATE/results"
+run=$(mktemp -d "$LAB_STATE/results/$1.XXXXXX")
+printf 'Exercise evidence %s\n' "$run"
+selector=app.kubernetes.io/name=api
+kubectl rollout status deployment/api --timeout=90s
+kubectl get pods -o json -l "$selector" >"$run/before"
+jq -e '[.items[]|select(any(.status.conditions[]; .type=="Ready" and .status=="True"))]
+    | (map(.spec.nodeName)|unique|length) == 3' "$run/before"
+kubectl top pods >"$run/start"
+if [ "$1" = scale ]; then
+    kubectl apply -f infra/local/lab/hpa.yaml
+    kubectl wait --for=condition=AbleToScale hpa/api --timeout=90s
+    kubectl wait --for=jsonpath='{.status.readyReplicas}'=3 deployment/api --timeout=180s
+fi
+target=.chrono-harness/state/lab-load/cargo
+rustup run 1.97.0 cargo build --locked --release --manifest-path infra/local/lab/load/Cargo.toml --target-dir "$target"
+mkfifo "$run/events"
+traffic=
+reader=
+# shellcheck disable=SC2329 # Called by the EXIT trap.
+finish() {
+    status=$?
+    trap - EXIT HUP INT TERM
+    if [ -n "$traffic" ]; then
+        kill "$traffic" 2>/dev/null || :
+        wait "$traffic" || :
+    fi
+    if [ -n "$reader" ]; then wait "$reader" || status=2; fi
+    rm -f "$run/events"
+    printf '%s\n' "$status" >"$run/exit"
+    exit "$status"
+}
+trap finish EXIT
+trap 'exit 130' HUP INT TERM
+"$target/release/l4h-lab-load" steady "$LAB_STATE/ca.crt" "$rate" "$seconds" "$LAB_STATE/voter.json" >"$run/events" &
+traffic=$!
+# Transfer the same stream to the recorder after the first completed window.
+exec 3<"$run/events"
+IFS= read -r start <&3
+IFS= read -r window <&3
+printf '%s\n%s\n' "$start" "$window" >"$run/load.jsonl"
+cat <&3 >>"$run/load.jsonl" &
+reader=$!
+exec 3<&-
+printf '%s\n' "$window" | jq -e --argjson rate "$rate" '
+    .event=="window" and .elapsed_seconds==10 and
+    (.completed_window.counts | .sent >= $rate*9 and .good == .sent)'
+date -u +%FT%TZ >"$run/trigger"
+case "$1" in
+    fault)
+        pod=$(jq -er '.items[0].metadata.name | select(startswith("api-"))' "$run/before")
+        uid=$(jq -er '.items[0].metadata.uid' "$run/before")
+        [ "$(kubectl get pod "$pod" -o jsonpath='{.metadata.uid}')" = "$uid" ]
+        kubectl delete pod "$pod" --wait --timeout=60s
+        kubectl rollout status deployment/api --timeout=90s
+        ;;
+    rollout)
+        kubectl rollout restart deployment/api
+        kubectl rollout status deployment/api --timeout=120s
+        ;;
+    scale)
+        kubectl wait --for='jsonpath={.status.conditions[?(@.type=="ScalingActive")].status}=True' hpa/api --timeout=90s
+        kubectl get deployment api --watch --request-timeout=120s -o json |
+            jq -en 'first(inputs | select(.status.readyReplicas > 3)) | .status.readyReplicas > 3'
+        kubectl get hpa api -o json >"$run/expanded"
+        jq -e '.status.desiredReplicas > 3 and .status.desiredReplicas <= 10' "$run/expanded"
+        ;;
+esac
+date -u +%FT%TZ >"$run/observed"
+kubectl top pods >"$run/during"
+kubectl get pods -o json -l "$selector" >"$run/after"
+rc=0
+wait "$traffic" || rc=$?
+traffic=
+wait "$reader"
+reader=
+if [ "$1" = scale ]; then
+    kubectl wait --for=jsonpath='{.status.readyReplicas}'=3 deployment/api --timeout=300s
+    kubectl get hpa api -o json >"$run/recovered"
+    jq -e '.status.desiredReplicas == 3' "$run/recovered"
+else
+    jq -e --slurpfile old "$run/before" --arg mode "$1" '
+        [.items[]|select(any(.status.conditions[]; .type=="Ready" and .status=="True"))|.metadata.uid] as $new |
+        ($new|length) >= 3 and
+        (([$old[0].items[].metadata.uid] - $new)|length) >= (if $mode=="fault" then 1 else 3 end)' "$run/after"
+fi
+kubectl get events -o json >"$run/timeline"
+kubectl top pods >"$run/end"
+jq -c 'select(.event != "window")' "$run/load.jsonl"
+exit "$rc"

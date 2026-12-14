@@ -1,0 +1,130 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api}
+spec:
+  replicas: 3
+  minReadySeconds: 5
+  selector: {matchLabels: {app.kubernetes.io/name: api}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: api}
+      annotations: {lab-config: "CONFIG_VERSION"}
+    spec:
+      serviceAccountName: lab-client
+      nodeSelector: {lab-role: worker}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector: {matchLabels: {app.kubernetes.io/name: api}}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      hostAliases:
+        - {ip: "ISSUER_IP", hostnames: [nyxid.test]}
+      volumes:
+        - name: trust
+          configMap: {name: lab-root}
+      containers:
+        - name: api
+          image: API_IMAGE
+          imagePullPolicy: Never
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          ports: [{name: http, containerPort: 8080}]
+          envFrom: [{secretRef: {name: lab-oauth}}]
+          env:
+            - {name: SSL_CERT_FILE, value: /trust/ca.crt}
+            - {name: PUBLIC_BASE_URL, value: "https://lean4human.test:18443"}
+            - {name: NYXID_BASE_URL, value: "https://nyxid.test:18443"}
+            - {name: NYXID_OAUTH_DISCOVERY_URL, value: "https://nyxid.test:18443/.well-known/openid-configuration"}
+            - name: MONGODB_URI
+              value: "mongodb://mongo-0.mongo:27017,mongo-1.mongo:27017,mongo-2.mongo:27017/lean4human?replicaSet=lab"
+            - {name: REDIS_URL, value: "redis://redis:6379"}
+            - {name: EVENT_STORE_PROVIDER, value: redis}
+            - {name: REDIS_AOF_REPLICAS, value: "1"}
+          volumeMounts: [{name: trust, mountPath: /trust, readOnly: true}]
+          resources:
+            requests: {cpu: 125m, memory: 128Mi}
+            limits: {cpu: "2", memory: 1Gi}
+          startupProbe:
+            httpGet: {path: /api/app, port: http}
+            failureThreshold: 40
+            periodSeconds: 3
+          readinessProbe:
+            httpGet: {path: /api/app, port: http}
+            timeoutSeconds: 3
+          livenessProbe: {httpGet: {path: /api/healthz, port: http}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec:
+  replicas: 2
+  minReadySeconds: 5
+  selector: {matchLabels: {app.kubernetes.io/name: web}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: web}
+    spec:
+      serviceAccountName: lab-client
+      nodeSelector: {lab-role: worker}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector: {matchLabels: {app.kubernetes.io/name: web}}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: web
+          image: WEB_IMAGE
+          imagePullPolicy: Never
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          ports: [{name: http, containerPort: 8080}]
+          resources:
+            requests: {cpu: 50m, memory: 32Mi}
+            limits: {cpu: 500m, memory: 128Mi}
+          readinessProbe: {httpGet: {path: /healthz, port: http}}
+          livenessProbe: {httpGet: {path: /healthz, port: http}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: api}
+spec:
+  selector: {app.kubernetes.io/name: api}
+  ports: [{name: http, port: 8080, targetPort: http}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web}
+spec:
+  selector: {app.kubernetes.io/name: web}
+  ports: [{name: http, port: 8080, targetPort: http}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: portal
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+spec:
+  ingressClassName: traefik
+  tls:
+    - {hosts: [lean4human.test], secretName: lab-tls}
+  rules:
+    - host: lean4human.test
+      http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend: {service: {name: api, port: {name: http}}}
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: web, port: {name: http}}}

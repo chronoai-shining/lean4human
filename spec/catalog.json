@@ -141,6 +141,16 @@
       ]
     },
     {
+      "id": "lean4human/reliability-lab",
+      "title": "Verify recovery under load in a local cluster",
+      "behavior": "Maintainers exercise process, storage and network failures on a fixed candidate with isolated local traffic.",
+      "acceptance": [
+        "An isolated release build uses a trusted local HTTPS issuer and two lab accounts without reusing the development cluster.",
+        "Report scheduled, sent, successful, rejected and unknown requests. Under-delivery, missing injection evidence or missing read-back cannot pass.",
+        "Reconcile durable writes after interruption. Retries count one vote, claimed assertions cannot replay, and takeover preserves the original task ID. Verify scaling, failover and restore into an empty target separately."
+      ]
+    },
+    {
       "id": "app/appearance",
       "title": "Apply the site palette",
       "behavior": "Maintainers select the deployed site palette in app.config.json.",
