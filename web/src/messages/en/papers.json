@@ -32,6 +32,8 @@
   "locationsSaved": "Annotations saved",
   "locationsReady": "Save your changes to this revision first.",
   "locationsClear": "Remove annotation",
+  "locationsReuse": "Preview previous text annotations",
+  "locationsChanged": "No matching annotations with the same text, source and points.",
   "locationsConflict": "The annotations have changed. Reloading discards your unsaved annotations.",
   "locationsUnknown": "Save awaiting confirmation. Retry will reuse the original request.",
   "treeVersions": "Public revisions",

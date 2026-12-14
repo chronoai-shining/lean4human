@@ -1,9 +1,9 @@
 .papers-page:has(.paper-reader[data-annotated]) { max-width: 76rem; padding-top: 1.4rem; }
 .paper-reader[data-annotated] header { display: flex; flex-wrap: wrap; gap: .5rem 1.4rem; align-items: baseline; }
-.paper-reader[data-annotated] .reader-body { display: block; }
+.paper-reader[data-annotated] .reader-body { display: block; border: none; }
 .paper-reader[data-annotated] header > p { margin-block: .3rem .8rem; font-size: .9rem; color: var(--muted); }
 .paper-reader[data-annotated] header > h1 { width: 100%; margin-block: .6rem 0; }
-.paper-reader[data-annotated] .reader-body { border: none; }
+.reading-tools + .reading-alternative .reading-note::before { display: none; }
 .paper-reader[data-annotated] header .reader-summary:not([open]) { margin-block: 0; }
 .paper-reader details.reader-summary, .paper-reader details.reading-outline { margin-block: .6rem; font-size: .875rem; color: var(--muted); }
 .reading-desk { container-type: inline-size; margin: .3rem 0 3rem; }
@@ -67,6 +67,11 @@
 .reading-location-editor li > button { margin-inline: .25rem; }
 .reading-location-editor .reading-controls input { width: 4rem; }
 .reading-location-editor .reading-file { margin-block: .75rem; }
+@media (max-width: 520px) {
+  .paper-reader[data-annotated] header > h1 { font-size: 1.35rem; }
+  .paper-reader[data-annotated] header { gap: .35rem .9rem; }
+  .papers-page:has(.paper-reader[data-annotated]) { padding-top: .75rem; }
+}
 @container (max-width: 729px) {
   .reading-spread { display: block; }
   .reading-source { font-size: 1.05rem; }

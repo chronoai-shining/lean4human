@@ -18,12 +18,18 @@ export function PaperPdf({source, copy, page, changePage, positions, active, num
   const [failed, setFailed] = useState(false)
   const [ready, setReady] = useState(false)
   const [retry, setRetry] = useState(0)
-  const [scale, setScale] = useState(1)
-  const [turn, setTurn] = useState(0)
+  const [scale, setScale] = useState<number>(draw ? 1 : history.state?.paperZoom ?? 1)
+  const [turn, setTurn] = useState<number>(draw ? 0 : history.state?.paperTurn ?? 0)
   const [rotation, setRotation] = useState(0)
   const canvas = useRef<HTMLCanvasElement>(null)
   const start = useRef<[number, number] | null>(null)
   const [draft,setDraft] = useState<Rect>()
+  useEffect(() => {
+    if (typeof source === 'string' && !draw) history.replaceState({...history.state,paperZoom:scale,paperTurn:turn},'')
+  }, [scale, turn, draw, source])
+  useEffect(() => {
+    if (ready && active && !draw) document.getElementById('source-' + active)?.scrollIntoView({block:'nearest',inline:'nearest'})
+  }, [ready, active, draw])
   useEffect(() => {
     let disposed = false
     let close: (() => void) | undefined

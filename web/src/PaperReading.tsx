@@ -1,4 +1,4 @@
-import { Fragment, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUpRight, BookOpenText, FileText, Link2 } from 'lucide-react'
 import type { Locale } from './locale'
 import { problemHref } from './problems'
@@ -28,17 +28,23 @@ export function PaperReading({ data, text, copy, locale, chapterLink }: Props) {
   function select(row: ReadingLocation) {
     setActive(row.id)
     history.replaceState({...history.state, paperPdf: pdfMode, paperPage: page}, '', '#location-' + row.id)
+    if (row.id === active) document.getElementById('source-' + row.id)?.scrollIntoView({block:'center'})
   }
+  useLayoutEffect(() => {
+    if (pdfMode && !data.pdf) setPdfMode(false)
+    if (data.pdf && page > data.pdf.pageCount) setPage(1)
+    history.replaceState({...history.state, paperPdf:pdfMode, paperPage:page},'')
+  }, [pdfMode, page, data.pdf])
   useLayoutEffect(() => {
     const root = pane.current
     if (!root) return
-    function layout() {
-      const narrow = root!.clientWidth < 730
+    const layout = () => {
+      const narrow = root.clientWidth < 730
       setCompact(narrow)
       if (narrow) return
-      const top = root!.getBoundingClientRect().top
+      const top = root.getBoundingClientRect().top
       let bottom = 0
-      const offsets = Array.from(root!.querySelectorAll<HTMLElement>('aside .reading-note'), el => {
+      const offsets = Array.from(root.querySelectorAll<HTMLElement>('aside .reading-note'), el => {
         const anchor = document.getElementById('source-' + el.dataset.id)
         const target = anchor ? anchor.getBoundingClientRect().top - top : 0
         const start = Math.max(bottom, target)
@@ -86,7 +92,7 @@ export function PaperReading({ data, text, copy, locale, chapterLink }: Props) {
   return <div className="reading-desk">
     <div className="reading-tools">
       {text && <button aria-pressed={!pdfMode} onClick={() => setPdfMode(false)}><BookOpenText size={16} />{copy.readingText}</button>}
-      {data.pdf && <button aria-pressed={pdfMode} onClick={() => { setPdfMode(true); if (selected?.pdf?.[0]) setPage(selected.pdf[0].page) }}>
+      {data.pdf && <button aria-pressed={pdfMode} onClick={() => { setPdfMode(true); if (selected?.pdf?.[0] && !selected.pdf.some(p => p.page === page)) setPage(selected.pdf[0].page) }}>
         <FileText size={16} />PDF</button>}
       <strong>{copy.readingProblems} ({new Set(visible.map(row => row.problemId)).size})</strong>
     </div>

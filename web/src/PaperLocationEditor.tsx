@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Highlighter, Plus, Save, Trash2, Upload } from 'lucide-react'
-import { base, pendingRequest, rememberRequest, type Point, type Snapshot } from './paperTree'
+import { base, pendingRequest, readChapter, rememberRequest, type Point, type Snapshot } from './paperTree'
 import { paperRequest } from './papers'
 import { byteRange, excerpt, fileReceipt, locationReceipt, privateLocations, type LocationData, type Rect } from './paperLocations'
 import { PaperPdf } from './PaperPdf'
@@ -121,6 +121,25 @@ export function PaperLocationEditor({node, head, text, rows, subject, copy, onDi
         : [copy.unavailable, path, diagnostic].filter(Boolean).join(' '))
     } finally {setBusy(false)}
   }
+  async function reuse() {
+    if (revision <= 1 || !data || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const previous = await readChapter(subject,treeId,node,revision-1)
+      if (previous.data.material?.text !== text || JSON.stringify(head.source) !== JSON.stringify(previous.data.source)
+        || head.paperIdentity !== previous.data.paperIdentity || JSON.stringify(rows) !== JSON.stringify(previous.rows)) {
+        setError(copy.locationsChanged)
+        return
+      }
+      const old = privateLocations.parse(await paperRequest(path + '?revision=' + (revision-1) + '&node=' + node,subject))
+      if (old.treeId !== treeId || old.revision !== revision-1 || old.node !== node) throw Error()
+      const next = old.locations.filter(l => l.text && candidates.some(c => JSON.stringify(c.target) === JSON.stringify(l.target)))
+        .map(l => ({id:l.id, target:l.target, text:l.text}))
+      if (next.length) update(next)
+      else setError(copy.locationsChanged)
+    } catch { setError(copy.unavailable) } finally {setBusy(false)}
+  }
 
   async function publish() {
     if (!file || !grant || !data || busy) return
@@ -207,6 +226,8 @@ export function PaperLocationEditor({node, head, text, rows, subject, copy, onDi
           }}><Trash2 size={15} /></button>
         </li>)}</ol>}
         {candidates.length > 0 && <>
+          {head.frozen && revision > 1 && !data.locationRevision && !isDirty && text &&
+            <button onClick={reuse}>{copy.locationsReuse}</button>}
           {selected ? <div className="draft-tools">{title(selected)}
             <button onClick={() => choose('')}><Plus size={16} />{copy.locationsNew}</button></div>
           : <label>{copy.locationsTarget}<select value={choice} onChange={e => setChoice(Number(e.target.value))}>
