@@ -399,45 +399,6 @@ pub(crate) fn with_accepted_solution() -> Document {
     )
 }
 
-// A full board joins by an indexed equality, then validates the unwound
-// receipts together. The target, problem ID and evidence checks are the same
-// ones used by a single-problem lookup.
-// verus-boundary acb6833352f6ac6f71c3095929456fab572cb47b10791746c88dccf70c118b03 Builds the indexed lookup, unwind and matching stages used for a batch of catalog receipts.
-fn batch_receipts(
-    local_field: &str,
-    foreign_field: &str,
-    mut catalog_fields: Document,
-    selection: Document,
-) -> [Document; 4] {
-    catalog_fields.insert("binding", catalog_binding());
-    catalog_fields.insert("problemId", "$problemId");
-    let mut matches = receipt_equalities("$catalog.binding.");
-    matches.push(selection);
-    let filter = registered_proofs(doc! {"$expr": {"$and": matches}}, "$catalog.problemId");
-    [
-        doc! {"$lookup": {"from": store::PROOF_RECORDS, "localField": local_field,
-        "foreignField": foreign_field, "as": "receipt"}},
-        doc! {"$unwind": "$receipt"},
-        doc! {"$replaceWith": {"$mergeObjects": ["$receipt", {"catalog": catalog_fields}]}},
-        doc! {"$match": verified_proofs(filter)},
-    ]
-}
-
-// Produce a marker for each proven or disproven catalog row. Any valid
-// legacy decision is sufficient to exclude that row from the open board.
-// verus-boundary a9a4a36f6751e3ae58abb5494f1c26e38eef718feace01b99687ab2050cc9bb3 Project the verified MongoDB receipt join onto unique catalog problem IDs.
-pub(crate) fn settled_catalog_rows() -> Vec<Document> {
-    let mut stages = vec![doc! {"$match": problems::ready()}];
-    stages.extend(batch_receipts(
-        "repository.id",
-        "repositoryId",
-        doc! {"decision": "$proofDecision"},
-        selected_decision("$catalog.decision"),
-    ));
-    stages.push(doc! {"$project": {"_id": "$catalog.problemId", "settled": {"$literal": true}}});
-    stages
-}
-
 // verus-boundary d2587cef13723f8d93a726c2dc024b90bb1841f7a98ebe633571f6c6b36d2c17 Builds a verified-receipt MongoDB query matching the author's stable GitHub ID.
 pub(crate) fn author_receipts(github_id: &str) -> Document {
     verified_proofs(doc! {

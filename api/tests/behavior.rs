@@ -2669,6 +2669,7 @@ async fn public_catalog_snapshots_refresh_by_window_and_apply_durable_votes_loca
     let fixture = |problem_id, subject, key, published_at| {
         doc! {
             "problemId": problem_id, "stage": "ready", "title": subject,
+            "publicEvidence": {"version": 1_i64, "status": "unproved"},
             "publishedAt": DateTime::from_millis(published_at),
             "subjects": [subject],
             "tags": [{"category":"subject", "key":key, "en":subject, "zh":subject}],
@@ -3358,6 +3359,7 @@ async fn hot_snapshot_growth_matches_full_rebuild() {
         let batch = (begin..rows.min(begin + 1000)).map(|i| {
             doc! {
                 "problemId": key(i), "stage": "ready", "title": "A published test proposition",
+                "publicEvidence": {"version": 1_i64, "status": "unproved"},
                 "subjects": ["Geometry"], "tags": [], "references": [],
                 "publishedAt": DateTime::from_millis(i as i64),
                 "repository": {"id": i.to_string(), "installationId": "77"},
@@ -3390,12 +3392,20 @@ async fn hot_snapshot_growth_matches_full_rebuild() {
         "collation":{"locale":"simple"}, "cursor":{}}, "verbosity":"executionStats"})
         .await
         .unwrap();
-    for stage in plan
-        .get_array("stages")
+    let stages = plan.get_array("stages").unwrap();
+    let stats = stages[0]
+        .as_document()
         .unwrap()
-        .iter()
-        .filter_map(|s| s.as_document())
-    {
+        .get_document("$cursor")
+        .unwrap()
+        .get_document("executionStats")
+        .unwrap();
+    let read = stats.get_i32("totalDocsExamined").unwrap();
+    assert!(
+        read <= 20,
+        "full board read {read} catalog documents for 20 open slots"
+    );
+    for stage in stages.iter().filter_map(|s| s.as_document()) {
         if let Ok(join) = stage.get_document("$lookup") {
             // Full rebuilds may fetch display data for the winners, but no
             // per-topic subquery should run once for every open problem.
@@ -3441,7 +3451,7 @@ async fn hot_snapshot_growth_matches_full_rebuild() {
         "{}",
         json!({"rows":rows,"samples":samples,"concurrent":1,"unit":"microseconds",
         "quantiles":["p50","p95","p99"],"full":quantiles(&mut full_times),"sparse":quantiles(&mut point_times),
-        "initialBytes":initial_bytes,"finalBytes":previous.len()})
+        "recentDocsExamined":read,"initialBytes":initial_bytes,"finalBytes":previous.len()})
     );
 }
 
