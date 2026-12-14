@@ -247,7 +247,7 @@ export function PaperLocationEditor({node, head, text, rows, subject, copy, onDi
         </div> : <label>{copy.pdfPreview}<input type="file" accept="application/pdf"
           onChange={e => { setFile(e.target.files?.[0]); setPage(1); setGrant(false); setError(''); setNotice('') }} /></label>}
         {pendingFile && !data.pdf && <button disabled={isDirty} onClick={withdraw}>{copy.pdfWithdraw}</button>}
-        {preview && <PaperPdf key={file ? file.name + file.lastModified : preview.toString()} source={preview}
+        {preview && <PaperPdf key={file ? file.name + file.lastModified : data.pdf?.url} source={data.pdf?.url} file={file}
           copy={copy} page={page} changePage={setPage} positions={locations} active={active} select={choose}
           numbers={new Map(locations.map((r,i) => [r.id,i+1]))} draw={draw ? markPage : undefined} />}
         {file && head.frozen && data.pdfUploadEnabled && (file.size > 12*1024*1024 ? <p role="alert">{copy.pdfTooLarge}</p> : <>

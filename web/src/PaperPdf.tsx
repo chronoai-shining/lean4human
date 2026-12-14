@@ -4,7 +4,7 @@ import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import { paperFileUrl, rotateRect, type Position, type Rect } from './paperLocations'
 
 type Props = {
-  source: File | string; copy: Record<string, string>; page: number; changePage: (n: number) => void
+  source?: string; file?: File; copy: Record<string, string>; page: number; changePage: (n: number) => void
   positions: Position[]; active: string; numbers: Map<string,number>; select: (id: string) => void
   draw?: (page: number, box: Rect) => void
 }
@@ -13,7 +13,7 @@ function style([x,y,r,b]: Rect) {
   return {left: x*100 + '%', top: y*100 + '%', width: (r-x)*100 + '%', height: (b-y)*100 + '%'}
 }
 
-export function PaperPdf({source, copy, page, changePage, positions, active, numbers, select, draw}: Props) {
+export function PaperPdf({source, file, copy, page, changePage, positions, active, numbers, select, draw}: Props) {
   const [doc, setDoc] = useState<PDFDocumentProxy>()
   const [failed, setFailed] = useState(false)
   const [ready, setReady] = useState(false)
@@ -24,10 +24,10 @@ export function PaperPdf({source, copy, page, changePage, positions, active, num
   const canvas = useRef<HTMLCanvasElement>(null)
   const start = useRef<[number, number] | null>(null)
   const [draft,setDraft] = useState<Rect>()
-  const url = typeof source === 'string' ? paperFileUrl(source) : undefined
+  const url = source && !file ? paperFileUrl(source) : undefined
   useEffect(() => {
-    if (typeof source === 'string' && !draw) history.replaceState({...history.state,paperZoom:scale,paperTurn:turn},'')
-  }, [scale, turn, draw, source])
+    if (url && !draw) history.replaceState({...history.state,paperZoom:scale,paperTurn:turn},'')
+  }, [scale, turn, draw, url])
   useEffect(() => {
     if (ready && active && !draw) document.getElementById('source-' + active)?.scrollIntoView({block:'nearest',inline:'nearest'})
   }, [ready, active, draw])
@@ -40,8 +40,8 @@ export function PaperPdf({source, copy, page, changePage, positions, active, num
     async function open() {
       const [pdf, worker] = await Promise.all([import('pdfjs-dist'), import('pdfjs-dist/build/pdf.worker.min.mjs?url')])
       pdf.GlobalWorkerOptions.workerSrc = worker.default
-      if (typeof source === 'string' && !url) throw new Error('Invalid paper file')
-      const input = typeof source === 'string' ? {url} : {data: await source.arrayBuffer()}
+      if (!file && !url) throw new Error('Invalid paper file')
+      const input = file ? {data: await file.arrayBuffer()} : {url}
       if (disposed) return
       const load = pdf.getDocument({...input, maxImageSize: 16777216, useSystemFonts: true})
       close = () => { void load.destroy() }
@@ -50,7 +50,7 @@ export function PaperPdf({source, copy, page, changePage, positions, active, num
     }
     open().catch(() => { if (!disposed) setFailed(true) })
     return () => { disposed = true; close?.() }
-  }, [source, retry])
+  }, [file, url, retry])
   useEffect(() => {
     if (!doc) return
     let disposed = false
