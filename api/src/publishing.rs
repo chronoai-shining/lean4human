@@ -2470,12 +2470,39 @@ async fn resume_same_review(
     Ok(provision(a, id, row).await?)
 }
 
-// verus-boundary 4f77e9d766917c2c004522474ae416cd9b3c2a100d41bb1622fe2212ba6d2f0d Authorizes explicit publication recovery, including lost generation events, against the current MongoDB record.
-async fn recover(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> Result<Response> {
-    auth::publisher(&a, &h, Method::POST, &permissions::PUBLISH_PROBLEMS).await?;
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RecoveryQuery {
+    confirmed_no_creation: Option<String>,
+}
+
+// verus-boundary e7eeaf883550e441d7add3ac2faba9c5b191bec9c64883345470a3419b7c926f Authorizes explicit publication recovery, including lost generation events, against the current MongoDB record.
+async fn recover(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Query(query): Query<RecoveryQuery>,
+) -> Result<Response> {
+    let (_, role) =
+        auth::publisher_with_role(&a, &h, Method::POST, &permissions::PUBLISH_PROBLEMS).await?;
     let id = parse_id(&id)?;
     let row = load(&a, id).await?;
     ensure_not_deleted(&row)?;
+    if let Some(lookup) = query.confirmed_no_creation {
+        if !crate::publication_policy::confirm_absent_creation(
+            role.as_deref() == Some("admin"),
+            !lookup.is_empty(),
+        ) {
+            return Err(DENIED);
+        }
+        match a.problem_provisioner.resume_absent(id, &lookup).await {
+            Ok(_) => return Ok(view(load(&a, id).await?)?.into_response()),
+            Err(provisioning::ResumeError::Changed | provisioning::ResumeError::NotPublished) => {
+                return Err(REVISION_CONFLICT)
+            }
+            Err(provisioning::ResumeError::Database) => return Err(BAD_DATA),
+        }
+    }
     if let Ok(input) = row.get_document("problemInput") {
         return match a
             .problem_provisioner

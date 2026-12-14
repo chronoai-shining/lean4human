@@ -59,9 +59,10 @@ pub struct ProblemProvisioner {
 }
 
 #[derive(Clone, Copy)]
-enum PublicationWork {
+enum PublicationWork<'a> {
     Start,
     Resume,
+    ConfirmedAbsent(&'a str),
     PaperDelivery,
     DueRoot(i64),
 }
@@ -500,17 +501,27 @@ impl ProblemProvisioner {
         self.run_publication(id, PublicationWork::Resume).await
     }
 
+    // verus-boundary 9665e9d70978a8e10591b24980834d1b3c72e055f6ae26f42e2a9ef44ecea1ab Forwards the administrator's reconciled lookup to the same publication worker.
+    pub(crate) async fn resume_absent(
+        &self,
+        id: ObjectId,
+        lookup: &str,
+    ) -> Result<Status, ResumeError> {
+        self.run_publication(id, PublicationWork::ConfirmedAbsent(lookup))
+            .await
+    }
+
     // verus-boundary acb3c4fb335170940f353cd4e2605619e4d12f5c6676e4653e798cff9f952d54 Resumes paper delivery without rearming a terminal root check.
     pub(crate) async fn resume_paper(&self, id: ObjectId) -> Result<Status, ResumeError> {
         self.run_publication(id, PublicationWork::PaperDelivery)
             .await
     }
 
-    // verus-boundary d0d37fac0528678840733050c09f0fa5a8ab8196bf78e96f29d98599b5642edd Loads a filtered MongoDB snapshot, constructs the checkpoint attempt and persists its provider outcome.
+    // verus-boundary 560f1a4c85e11b048870c5ca09f3bb0049b81e1c322bbf1c05018ea450a61473 Loads a filtered MongoDB snapshot, constructs the checkpoint attempt and persists its provider outcome.
     async fn run_publication(
         &self,
         id: ObjectId,
-        work: PublicationWork,
+        work: PublicationWork<'_>,
     ) -> Result<Status, ResumeError> {
         let mut filter = problem_ids::assigned_filter();
         filter.extend(doc! {
@@ -524,9 +535,22 @@ impl ProblemProvisioner {
                 "provisioning.revision": revision, "provisioning.probe.dueAt": {"$lte": DateTime::now()}
             });
         }
+        let mut read = filter.clone();
+        if let PublicationWork::ConfirmedAbsent(lookup) = work {
+            read.extend(doc! {
+                "stage":"failed", "repository":null, "frozen":{"$type":"object"},
+                "provisioning.step":"creating_repository",
+                "provisioning.error.code":"creation_unconfirmed",
+                "provisioning.error.httpStatus":404,
+                "provisioning.error.requestId":lookup,
+                "provisioning.generationFailure.httpStatus":{"$ne":201},
+            });
+            // Failed reads may change the lookup without advancing the revision.
+            filter.insert("provisioning.error.requestId", lookup);
+        }
         let publication = self
             .problems
-            .find_one(filter.clone())
+            .find_one(read)
             .projection(doc! {"problemId": 1, "provisioning": 1, "repository": 1, "frozen": 1, "sourceReview": 1})
             .await
             .map_err(|_| ResumeError::Database)?
@@ -583,7 +607,13 @@ impl ProblemProvisioner {
             frozen: publication.frozen,
             source_review: publication.source_review,
         };
-        match attempt.run(publication.repository).await {
+        match attempt
+            .run(
+                publication.repository,
+                matches!(work, PublicationWork::ConfirmedAbsent(_)),
+            )
+            .await
+        {
             Ok(status) => Ok(status),
             Err(AttemptError::State(error)) => Err(error),
             Err(AttemptError::GitHub(error)) => {
@@ -1665,10 +1695,11 @@ impl From<FailureCode> for AttemptError {
 }
 
 impl Attempt<'_> {
-    // verus-boundary 627f054e968f0fc7c4290b24b19f320cb1d73253523dcb1429a8690a4e5b42ba Executes the persisted checkpoint through GitHub, verifies initial_commit and records progress in MongoDB.
+    // verus-boundary 4b146fbe904dc61f4e35f5c169ac937c3df7e0ff27de2e6c291b26fa09d2fb7d Executes the persisted checkpoint through GitHub, verifies initial_commit and records progress in MongoDB.
     async fn run(
         &mut self,
         saved_repository: Option<VerifiedRepository>,
+        confirmed_absent: bool,
     ) -> Result<Status, AttemptError> {
         if let Checkpoint::VerifyingInitialTree {
             intent,
@@ -1713,53 +1744,35 @@ impl Attempt<'_> {
                     template,
                     description,
                 };
-                // Only the writer of the durable intent may submit this creation request.
-                self.advance(Checkpoint::CreatingRepository {
-                    intent: intent.clone(),
-                    generation_failure: None,
-                })
-                .await?;
-                let repository = match session.generate(&self.name, &intent.description).await {
-                    Ok(repository) => repository,
-                    Err(error) if error.definitely_rejected() => {
-                        return self
-                            .persist(
-                                self.transition(Checkpoint::Preparing, Some(error))?,
-                                None,
-                                None,
-                            )
-                            .await
-                            .map_err(Into::into);
-                    }
-                    Err(error) => {
-                        // Advance the revision so an earlier recovery read cannot overwrite this evidence.
-                        return self
-                            .persist(
-                                self.transition(
-                                    Checkpoint::CreatingRepository {
-                                        intent,
-                                        generation_failure: Some(error.clone()),
-                                    },
-                                    Some(error),
-                                )?,
-                                None,
-                                None,
-                            )
-                            .await
-                            .map_err(Into::into);
-                    }
-                };
-                (intent, repository, None)
+                (intent, None, None)
             }
-            Checkpoint::CreatingRepository { intent, .. } => {
+            Checkpoint::CreatingRepository { mut intent, .. } => {
                 if session.owner_id != intent.owner_id {
                     return Err(FailureCode::InstallationScope.into());
                 }
-                let repository = session
+                match session
                     .reader
                     .existing_repository(&self.name, FailureCode::CreationUnconfirmed)
-                    .await?;
-                (intent, repository, None)
+                    .await
+                {
+                    Ok(repository) => (intent, Some(repository), None),
+                    Err(error)
+                        if confirmed_absent
+                            && error.http_status() == Some(reqwest::StatusCode::NOT_FOUND) =>
+                    {
+                        let template = session.reader.template_pin().await?;
+                        if !crate::publication_policy::reissue_generation(
+                            confirmed_absent,
+                            error.code == FailureCode::CreationUnconfirmed,
+                            template.id == intent.template.id,
+                        ) {
+                            return Err(FailureCode::RepositoryConflict.into());
+                        }
+                        intent.template = template;
+                        (intent, None, None)
+                    }
+                    Err(error) => return Err(error.into()),
+                }
             }
             Checkpoint::VerifyingInitialTree {
                 intent,
@@ -1773,7 +1786,7 @@ impl Attempt<'_> {
                     .reader
                     .existing_repository(&self.name, FailureCode::RepositoryUnavailable)
                     .await?;
-                (intent, repository, Some(repository_id))
+                (intent, Some(repository), Some(repository_id))
             }
             Checkpoint::ConfiguringWorkflowHook {
                 intent,
@@ -1816,6 +1829,47 @@ impl Attempt<'_> {
             Checkpoint::Ready { .. } => return Err(ResumeError::NotPublished.into()),
         };
 
+        let repository = match repository {
+            Some(repository) => repository,
+            None => {
+                // Only the writer of the durable intent may submit this creation request.
+                self.advance(Checkpoint::CreatingRepository {
+                    intent: intent.clone(),
+                    generation_failure: None,
+                })
+                .await?;
+                match session.generate(&self.name, &intent.description).await {
+                    Ok(repository) => repository,
+                    Err(error) if error.definitely_rejected() => {
+                        return self
+                            .persist(
+                                self.transition(Checkpoint::Preparing, Some(error))?,
+                                None,
+                                None,
+                            )
+                            .await
+                            .map_err(Into::into);
+                    }
+                    Err(error) => {
+                        // Advance the revision so an earlier recovery read cannot overwrite this evidence.
+                        return self
+                            .persist(
+                                self.transition(
+                                    Checkpoint::CreatingRepository {
+                                        intent,
+                                        generation_failure: Some(error.clone()),
+                                    },
+                                    Some(error),
+                                )?,
+                                None,
+                                None,
+                            )
+                            .await
+                            .map_err(Into::into);
+                    }
+                }
+            }
+        };
         self.check_identity(&repository, &intent, expected_id.as_deref())?;
         let repository_id = repository.id.to_string();
         if expected_id.is_none() {
@@ -2289,12 +2343,13 @@ impl Attempt<'_> {
         .map(|_| ())
     }
 
-    // verus-boundary ac318fd00d8123c682ce508433bbe4efffe52e5e509eed5d1679064eb06ee8dd Updates the MongoDB record and replaces the optimistic-concurrency filter with its new revision.
+    // verus-boundary 28935e533986b638fabfa3bc2f41df69b6c10c12371ab46015eb7376c9011017 Updates the MongoDB record and replaces the optimistic-concurrency filter with its new revision.
     async fn advance(&mut self, checkpoint: Checkpoint) -> Result<(), ResumeError> {
         self.status = self
             .persist(self.transition(checkpoint, None)?, None, None)
             .await?;
         self.filter.remove("provisioning");
+        self.filter.remove("provisioning.error.requestId");
         self.filter
             .insert("provisioning.revision", self.status.revision);
         Ok(())
