@@ -186,7 +186,7 @@ pub(super) async fn research(
     open_research(app, upgrade, None)
 }
 
-// verus-boundary 4419f0e28bd76632d72de317d087cdd4180a92e7accb99317e5fe3db2d04dee8 Attach shared observation and seat watches to authenticated sockets and release the connection leases on shutdown.
+// verus-boundary 7417af1baa3621ac3dcd5fcf5e72c206da52fb23488c4b2cf6b909dc394d0075 Attach shared observation and seat watches to authenticated sockets and release the connection leases on shutdown.
 fn open_research(
     app: App,
     upgrade: WebSocketUpgrade,
@@ -214,33 +214,21 @@ fn open_research(
             owner: Uuid::new_v4(),
             current: None,
         };
-        let consumer = async {
-            if let Some(identity) = &binding {
-                let _ = time::timeout(
-                    Duration::from_secs(900),
-                    dispatch::serve(
-                        socket,
-                        updates,
-                        session.seats.subscribe(),
-                        session.released.subscribe(),
-                        &mut observer,
-                        &app,
-                        identity,
-                    ),
-                )
-                .await;
-            } else {
-                stream(socket, updates, Duration::ZERO, Some(&mut observer)).await;
-            }
-        };
-        tokio::select! {
-            _ = consumer => (),
-            _ = session.publish(&app) => (),
-        }
         if let Some(identity) = binding {
-            identity.release().await;
+            tokio::select! {
+                _ = dispatch::serve(
+                    socket, updates, session.seats.subscribe(), session.released.subscribe(),
+                    observer, app.clone(), identity,
+                ) => (),
+                _ = session.publish(&app) => (),
+            }
+        } else {
+            tokio::select! {
+                _ = stream(socket, updates, Duration::ZERO, Some(&mut observer)) => (),
+                _ = session.publish(&app) => (),
+            }
+            observer.write(ResearchLease::Release).await;
         }
-        observer.write(ResearchLease::Release).await;
     })
 }
 

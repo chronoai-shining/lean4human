@@ -171,13 +171,15 @@ async fn candidates(app: &App) -> Result<Value> {
     )
 }
 
-// verus-boundary 4d943b9e1a6a1971931d072ad2f0f3c905bcb785c718827c0de1f9d498428dca Aggregate only unexpired in-flight states in MongoDB using the database clock.
+// verus-boundary e520d5bc4f02d430384afed51bea11c164ecb60a5cb824daeb211f43a9789eaf Aggregate unexpired in-flight deliveries per session in MongoDB using the database clock.
 async fn deliveries(app: &App) -> Result<Value> {
     let mut summary = json!({});
     for task in TASKS {
         summary[task] = json!({"offered":0,"received":0,"accepted":0});
     }
     let mut cursor = app.store.durable_collection(COLLECTION).aggregate([
+        doc!{"$match":{"delivery.state":{"$in":["offered","received","accepted"]}}},
+        doc!{"$unwind":"$delivery"},
         doc!{"$match":{"delivery.state":{"$in":["offered","received","accepted"]},
           "delivery.candidate.task":{"$in":TASKS.to_vec()},
           "$expr":{"$gt":["$delivery.expiresAt",{"$divide":[{"$toLong":"$$NOW"},1000]}]}}},
