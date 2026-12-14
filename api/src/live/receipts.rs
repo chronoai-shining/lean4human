@@ -5,7 +5,10 @@ use axum::response::Response;
 use mongodb::{bson::doc, options::ReturnDocument};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
-use tokio::{sync::Notify, time::timeout};
+use tokio::{
+    sync::{watch, Notify},
+    time::{timeout, Instant},
+};
 use uuid::Uuid;
 
 const CHANGES: &str = "publicReceiptChanges";
@@ -14,6 +17,7 @@ const DEADLINE: Duration = Duration::from_secs(1);
 #[derive(Default)]
 pub(crate) struct Changes {
     feed: Feed,
+    refreshed: watch::Sender<Option<Instant>>,
     pub(crate) wake: Notify,
 }
 
@@ -99,26 +103,45 @@ async fn latest(app: &App) -> Option<Window> {
 }
 
 impl Changes {
-    // verus-boundary e3a341b3897f94bb4b087c9913ea3cf0977763d771b5326c4f4826b3950863c2 Read the latest window on startup or a coalesced wake and notify the Tokio watch feed.
+    // verus-boundary d124939b10345aebac9e788faa6b0019fcc30c121148905a001334e0ea50e841 Read the window on a wake or one quiet heartbeat for active sockets and acknowledge the shared read.
     pub(crate) async fn run(&self, app: &App) {
         loop {
+            tokio::select! {
+                _ = self.wake.notified() => (),
+                _ = tokio::time::sleep(super::HEARTBEAT), if self.feed.0.receiver_count() > 0 => (),
+            }
+            if self.feed.0.receiver_count() == 0 {
+                continue;
+            }
+            let started = Instant::now();
             match timeout(DEADLINE, latest(app)).await {
                 Ok(Some(window)) => self.feed.publish_distinct(&window),
-                _ => self.feed.failed(),
+                _ => self
+                    .feed
+                    .publish_distinct(&serde_json::json!({"type":"unavailable"})),
             }
-            self.wake.notified().await;
+            self.refreshed.send_replace(Some(started));
         }
     }
 }
 
-// verus-boundary 20c7244be5445f85305648ea244796c701bb902eac4f284d3cbd63f8c3ea460c Upgrade the Axum socket under the existing shared limit and request a fresh window.
+// verus-boundary 2e3dafb4a8cef6d01c34e7be3c6b33bcfa5308675f2925eed15f267e45d23a84 Upgrade the Axum socket under the existing shared limit and request a fresh window.
 pub(crate) async fn subscribe(
     State(app): State<App>,
     upgrade: WebSocketUpgrade,
 ) -> crate::Result<Response> {
-    app.public_problems.receipts.wake.notify_one();
-    app.public_problems
-        .receipts
-        .feed
-        .upgrade(upgrade, &app.live_slots, Duration::ZERO)
+    let slots = app.live_slots.clone();
+    super::connect(upgrade, &slots, move |socket| async move {
+        let changes = &app.public_problems.receipts;
+        let mut updates = changes.feed.0.subscribe();
+        let mut refreshed = changes.refreshed.subscribe();
+        // A cached frame can belong to a different epoch. Join the next shared read.
+        let opened = Instant::now();
+        changes.wake.notify_one();
+        let next = refreshed.wait_for(|start| start.is_some_and(|t| t >= opened));
+        if matches!(timeout(3 * DEADLINE, next).await, Ok(Ok(_))) {
+            updates.mark_changed();
+            super::stream(socket, updates, Duration::ZERO, None).await;
+        }
+    })
 }

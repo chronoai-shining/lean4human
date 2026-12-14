@@ -26,6 +26,7 @@ pub(crate) mod receipts;
 const UNAVAILABLE: &str = r#"{"type":"unavailable"}"#;
 pub(super) const MAX_CONNECTIONS: usize = 4096;
 const HOT_PUSH_INTERVAL: Duration = Duration::from_secs(5);
+const HEARTBEAT: Duration = Duration::from_secs(25);
 
 #[derive(Clone, Default)]
 struct Publication {
@@ -474,7 +475,7 @@ impl Observer {
     }
 }
 
-// verus-boundary a23634d83e0c48a24a3a073ed5e6d659bb7018f556150be0ff280e6016c7ff21 Exchange bounded WebSocket frames, flush peer close replies before relay teardown and drive verified socket_step heartbeats.
+// verus-boundary 9348f6dab87ed48fbade73271529acdd5e00f2f20bf353833f25fe9b53a959bc Exchange bounded WebSocket frames, flush peer close replies before relay teardown and drive verified socket_step heartbeats.
 async fn stream(
     mut socket: WebSocket,
     mut updates: watch::Receiver<Publication>,
@@ -482,7 +483,7 @@ async fn stream(
     mut observer: Option<&mut Observer>,
 ) {
     use crate::runtime_policy::{socket_step, SocketEvent, SocketStep};
-    let heartbeat = Duration::from_secs(25);
+    let heartbeat = HEARTBEAT;
     let mut ticks = time::interval_at(time::Instant::now() + heartbeat, heartbeat);
     ticks.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
     let mut awaiting_pong = false;

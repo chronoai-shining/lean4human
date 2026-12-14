@@ -1657,11 +1657,27 @@ async fn receipt_window_survives_missed_notices_and_skips_unpublished_problems()
     let fresh = visible(
         Instant::now(),
         "receipt epoch reset",
-        snapshot(&mut reset, |v| v["sequence"] == 0),
+        snapshot(&mut reset, |_| true),
     )
     .await;
+    assert_eq!(fresh["sequence"], 0);
     assert_ne!(fresh["epoch"], prior_epoch);
     assert_eq!(fresh["problemIds"], json!([]));
+    // No Redis and no new subscriptions. This write cannot wake the reader.
+    changed(&writer, &other).await;
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(25)).await;
+    tokio::time::resume();
+    let recovered = visible(
+        Instant::now(),
+        "missed receipt notification",
+        snapshot(&mut reset, |_| true),
+    )
+    .await;
+    assert_eq!(
+        recovered,
+        json!({"epoch":fresh["epoch"], "sequence":1, "problemIds":[other]})
+    );
     reset.close(None).await.unwrap();
     stream.close(None).await.unwrap();
     restarted.stop().await;
