@@ -3,6 +3,61 @@ import assert from 'node:assert/strict'
 import { paperHref, paperReturnHref, parsePaperRoute, treePath, type PaperDirectoryRoute } from './paperRoutes.ts'
 import { watchPaperRefresh } from './usePaperRefresh.ts'
 import { progressChanged, reviewActivity, submissionGroup, treePage } from './papers.ts'
+import { byteRange, excerpt, fragments, privateLocations, reading, rotateRect, type ReadingLocation, type Rect } from './paperLocations.ts'
+
+test('PDF publishing requires explicit server support while text editing remains available', () => {
+  const data = { treeId:'t', revision:1, node:'root', locationRevision:0, locations:[] }
+  assert.equal(privateLocations.parse(data).pdfUploadEnabled, false)
+  assert.equal(privateLocations.parse({...data,pdfUploadEnabled:false}).pdfUploadEnabled, false)
+  assert.equal(privateLocations.parse({...data,pdfUploadEnabled:true}).pdfUploadEnabled, true)
+  assert.equal(privateLocations.safeParse({...data,pdfUploadEnabled:'false'}).success, false)
+})
+
+test('selection preserves Unicode byte offsets, complete math, line endings and repeated words', () => {
+  const raw = '问$f(n) ≥ n²$是否成立？'
+  const range = byteRange(raw, 3, 5)
+  assert.deepEqual(range, {start: 3, end: 17})
+  assert.equal(excerpt(raw, range), '$f(n) ≥ n²$')
+  assert.equal(excerpt('甲\r\n😀甲', byteRange('甲\r\n😀甲', 4, 5)), '甲')
+  assert.equal(excerpt('ab \\[c+d\\]', byteRange('ab \\[c+d\\]', 5, 6)), '\\[c+d\\]')
+  assert.throws(() => excerpt(raw, { start: 1, end: 2 }))
+})
+
+test('overlapping references split into complete pieces, keep all markers and reject a missing public problem', () => {
+  const text = 'abcdef'
+  const location = (id: string, start: number, end: number): ReadingLocation =>
+    ({id, text: { start, end }, problemId:'p', locator:'§1'})
+  const locations = [location('1', 1, 4), location('2', 2, 5), location('3', 2, 5)]
+  const pieces = fragments(text, locations)
+  assert.equal(pieces.map(p => p.body).join(''), text)
+  assert.deepEqual(pieces.map(p => p.markers.map(m => m.id)).flat(), ['1','2','3'])
+  assert.deepEqual(pieces.find(p => p.body === 'cd')?.ids, ['1','2','3'])
+  const data = {locationRevision: 1, locations, problems: [{problemId:'p', title:'A', status:'unproved'}]}
+  assert.equal(reading.safeParse(data).success, true)
+  assert.equal(reading.safeParse({...data, problems:[]}).success, false)
+})
+
+test('PDF links accept only application files or the public paper bucket', () => {
+  const id = 'abcdefabcdefabcdefabcdef'
+  const file = '/api/paper-files/' + id
+  const path = '/lean4human/lean4human/papers/' + id + '.pdf'
+  const accepted = (url: string) => reading.safeParse({
+    locationRevision: 1, locations: [], problems: [], pdf: {url, sha256:'a'.repeat(64), pageCount:1},
+  }).success
+  assert.ok(accepted(file))
+  assert.ok(accepted('https://cdn.unidrop.io' + path))
+  for (const url of ['javascript:void(0)', '//example.org', file + '/../other',
+    'https://cdn.unidrop.io.evil.test' + path, 'https://cdn.unidrop.io' + path + '?other',
+    'https://cdn.unidrop.io/owner/other/papers/' + id + '.pdf']) {
+    assert.equal(accepted(url), false, url)
+  }
+})
+
+test('PDF crop coordinates track the page through four rotations', () => {
+  const rect: Rect = [0.125, 0.25, 0.5, 0.75]
+  assert.deepEqual(rotateRect(rect, 90), [0.25, 0.125, 0.75, 0.5])
+  for (const deg of [0, 90, 180, 270]) assert.deepEqual(rotateRect(rotateRect(rect, deg), -deg), rect)
+})
 
 test('tree reading preserves version, filters and catalog origin while requesting only the pinned page', () => {
   const treeId = '6b17ecd029676c97f0c62451'
@@ -459,6 +514,19 @@ test('public paper reads omit account credentials while private reads bind the c
   assert.deepEqual(requests.map(request => request.credentials), ['omit', 'same-origin'])
   assert.equal(new Headers(requests[0].headers).has('x-chrono-expected-subject'), false)
   assert.equal(new Headers(requests[1].headers).get('x-chrono-expected-subject'), 'member')
+})
+
+test('PDF transport keeps the authenticated subject, raw bytes and request failure', async t => {
+  const body = new Blob(['%PDF-1.7'])
+  t.mock.method(globalThis,'fetch',async (path:string,options:RequestInit) => {
+    assert.equal(path,'/api/paper-files/123')
+    assert.equal(options.credentials,'same-origin')
+    assert.equal(new Headers(options.headers).get('x-chrono-expected-subject'),'owner')
+    assert.equal(new Headers(options.headers).get('content-type'),'application/pdf')
+    assert.equal(options.body,body)
+    return Response.json({error:'file_too_large'},{status:413})
+  })
+  await assert.rejects(paperRequest('/api/paper-files/123','owner',{method:'PUT',body}),{status:413,message:'file_too_large'})
 })
 
 test('directory responses distinguish zero from missing evidence and missing counts', () => {

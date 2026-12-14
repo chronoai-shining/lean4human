@@ -400,7 +400,7 @@ pub(in crate::papers) async fn receipt(
 #[utoipa::path(post,path="/api/v1/account/paper-trees/{id}/reviews/{paper_id}/unpublish",operation_id="unpublishPaperTreeReview",
     params(("id"=String,Path),("paper_id"=String,Path)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),
     responses((status=200,description="Public consent revoked. Replaying a submission never restores consent."),(status=404,description="Unknown or inaccessible root.")))]
-// verus-boundary 0f4f2233db4488fd65e1cedbc5fd1c161c92c6639a8380856e0f70bed7b30528 Removes consent on an owner-scoped root in one majority write without changing immutable reviews.
+// verus-boundary 8d670f6f902a866566b31218522859300335ddde28882ca3ddc1f4d006ac6a73 Revokes root consent in MongoDB and reconciles files tied to that exact root version.
 pub(in crate::papers) async fn unpublish(
     State(a): State<App>,
     h: HeaderMap,
@@ -417,6 +417,11 @@ pub(in crate::papers) async fn unpublish(
         .return_document(ReturnDocument::After)
         .await?
         .ok_or(MISSING)?;
+    let revision = row
+        .get_document("treeScope")
+        .and_then(|scope| scope.get_i64("revision"))
+        .map_err(|_| DATA)?;
+    crate::papers::files::revoke(&a, &account_key(&issuer, &subject), &id, revision).await?;
     Ok(Json(view(&row)?))
 }
 

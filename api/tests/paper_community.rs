@@ -13,6 +13,75 @@ const MINE: &str = "/api/v1/account/papers";
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn paper_locations_replay_and_remain_owner_scoped() {
+    let env = mongo_settings();
+    let (app, _server) = fixture_on(env.clone()).await;
+    let (peer, _second) = fixture_on(env).await;
+    let base = "/api/v1/account/paper-trees";
+    let author = || agent("location-author");
+    let uuid = || uuid::Uuid::new_v4().to_string();
+    let sample: Value =
+        serde_json::from_str(include_str!("../../spec/paper-tree-cases.json")).unwrap();
+    let mut point = sample["point"].clone();
+    point["key"] = json!("q");
+    let draft = json!({"requestId":uuid(),"expectedRevision":0,"nodes":[{"key":"root","title":"First"}],
+        "edit":{"node":"root","text":"设 $n$ 为自然数。"}});
+    let saved = expect(&app, M::POST, base, &author(), draft, 200).await;
+    let tree = format!("{base}/{}", saved["treeId"].as_str().unwrap());
+    let batch = json!({"requestId":uuid(),"node":"root","expectedRevision":1,
+        "points":[point],"contentLicense":"CC-BY-4.0"});
+    let leaf = expect(
+        &app,
+        M::POST,
+        &format!("{tree}/points"),
+        &author(),
+        batch,
+        200,
+    )
+    .await;
+    assert_eq!(leaf["results"][0]["status"], "saved");
+    let path = format!("{tree}/locations");
+    let request = uuid();
+    let mut input = json!({"requestId":request,"revision":2,"node":"root","expectedLocationRevision":0,
+        "locations":[{"id":"selection","target":{"pointKey":"q"},"text":{"start":4,"end":7}}]});
+    let receipt = expect(&app, M::POST, &path, &author(), input.clone(), 200).await;
+    assert_eq!(receipt["locationRevision"], 1);
+    assert_eq!(
+        expect(&peer, M::POST, &path, &author(), input.clone(), 200).await,
+        receipt
+    );
+    let lookup = format!("{path}/requests/{request}");
+    assert_eq!(
+        expect(&peer, M::GET, &lookup, &author(), Value::Null, 200).await,
+        receipt
+    );
+    let query = format!("{path}?node=root&revision=2");
+    let other = browser(&app, "other", None);
+    expect(&app, M::GET, &lookup, &other, Value::Null, 404).await;
+    expect(&app, M::GET, &query, &other, Value::Null, 404).await;
+    let current = expect(&app, M::GET, &query, &author(), Value::Null, 200).await;
+    assert_eq!(current["locations"], input["locations"]);
+    input["expectedLocationRevision"] = json!(1);
+    expect(&app, M::POST, &path, &author(), input.clone(), 409).await;
+    input["requestId"] = json!(uuid());
+    let mut right = input.clone();
+    right["requestId"] = json!(uuid());
+    right["locations"] = json!([]);
+    let (a, b) = tokio::join!(
+        call(&app, M::POST, &path, author(), input),
+        call(&peer, M::POST, &path, author(), right)
+    );
+    let mut codes = [a.0.as_u16(), b.0.as_u16()];
+    codes.sort();
+    assert_eq!(codes, [200, 409]);
+    assert_eq!(
+        expect(&app, M::GET, &query, &author(), Value::Null, 200).await["locationRevision"],
+        2
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn private_tree_writes_replay_and_compete_across_replicas() {
     let env = mongo_settings();
     let (app, _server) = fixture_on(env.clone()).await;
