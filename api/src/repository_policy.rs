@@ -1115,8 +1115,8 @@ fn compound_hyphen(c: char, left: char, right: char, sep: char, first: char, sec
         && variable(left)
         && variable(right)
         && sep == '-'
-        && matches!(first, 'a'..='z' | 'A'..='Z')
-        && matches!(second, 'a'..='z' | 'A'..='Z')
+        && variable(first)
+        && variable(second)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
