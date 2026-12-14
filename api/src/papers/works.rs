@@ -209,14 +209,19 @@ fn work_summary(row: &Document) -> Result<Value> {
 
 // Direct references retain their translations through search, sorting and pagination.
 // Paper round titles and locator keys are scalar values and stay unchanged.
-// verus-boundary 088c11ce620dde37eeeaac9d58f8fc07a8d99439002a667b3bb6d9fac63ed8fd Decodes projected BSON references and serializes the public field selected by Reference::localized.
+// verus-boundary 893e84bcb9752ba80e885cef60573f3e1d16c9e16e3eb7c670fe1e6161924ce3 Rejoins the projected BSON title with its source URL and serializes the public field selected by Reference::localized.
 fn plain_row(row: &Document) -> Result<Value> {
     let mut value = serde_json::to_value(row).map_err(|_| DATA)?;
     for field in ["title", "locator"] {
         if let Ok(source) = row.get_document(field) {
-            let text = source.get_document("text").map_err(|_| DATA)?;
+            let mut text = source.get_document("text").map_err(|_| DATA)?.clone();
+            if field == "title" {
+                if let Ok(url) = row.get_str("sourceUrl") {
+                    text.insert("url", url);
+                }
+            }
             let reference: publishing::Reference =
-                bson::deserialize_from_document(text.clone()).map_err(|_| DATA)?;
+                bson::deserialize_from_document(text).map_err(|_| DATA)?;
             let public = reference.localized(source.get_str("locale").map_err(|_| DATA)?);
             value[field] = if field == "title" {
                 json!(public.citation)
@@ -231,6 +236,33 @@ fn plain_row(row: &Document) -> Result<Value> {
 #[cfg(test)]
 mod reference_tests {
     use super::*;
+
+    #[test]
+    fn work_title_keeps_compound_terms_and_identifies_unreadable_citations() {
+        let url = "https://arxiv.org/pdf/2506.10796v1#page=8";
+        let title = "Fan, Wu and Fei, α-z-relative Rényi entropy";
+        for (url, citation, expected) in [
+            (url, title, title),
+            (url, "$Q_n$", "arxiv:2506.10796"),
+            (
+                "https://doi.org/10.1007/s11128-024-04309-w",
+                "$x$",
+                "doi:10.1007/s11128-024-04309-w",
+            ),
+            (
+                "https://www.rfc-editor.org/rfc/rfc9110.html",
+                "",
+                "rfc:9110",
+            ),
+            ("https://example.org/paper", "$x$", "参考文献"),
+        ] {
+            let source = doc! {"locale":"zh","text":{"citation":citation}};
+            let row = doc! {"title":source,"sourceUrl":url};
+            let summary = work_summary(&row).unwrap();
+            assert_eq!(summary["title"], expected);
+            assert_eq!(summary["sourceUrl"], url);
+        }
+    }
 
     #[test]
     fn display_uses_readable_translations_without_changing_round_keys() {

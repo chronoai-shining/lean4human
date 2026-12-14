@@ -11,8 +11,8 @@ pub(crate) const WORK_SOURCES_RULE: i32 = 3;
 
 // Boundary: parse a bibliographic URL before deriving any grouping key. Preserve
 // ordinary article URLs exactly apart from fragment locators and URL serialization.
-// verus-boundary 10466b743364047304486ce8e21bbb087202a8b73b6c0caf68fc1a90f9322667 Parses source URLs and validates DOI, arXiv and RFC identifier components with their respective verified predicates.
-fn identity(raw: &str, declared_work: bool) -> Option<String> {
+// verus-boundary 1f40736ca3fe9954e8920acfb1ebad445bafa0b221a33e7eb4a38da2129ffeb5 Parses source URLs and validates DOI, arXiv and RFC identifier components with their respective verified predicates.
+pub(crate) fn identity(raw: &str, declared_work: bool) -> Option<String> {
     let mut url = url::Url::parse(raw.trim()).ok()?;
     safe_url(Some(raw.trim()))?;
     let host = url.host_str()?;
