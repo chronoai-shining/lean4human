@@ -1312,18 +1312,24 @@ async fn confirmed_absence_is_bound_to_one_read_and_one_generation_after_restart
     assert_eq!(fixture.mock.lock().await.generate_calls, 1);
     assert!(service.resume_absent(id, "AB:42:00").await.is_err());
     let replica = fixture.service();
+    let started = Instant::now();
     let (a, b) = tokio::join!(
         service.resume_absent(id, "AB:42:05"),
         replica.resume_absent(id, "AB:42:05")
     );
     assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
+    let generated_at = fixture.mock.lock().await.generated_at.unwrap();
+    assert!(generated_at.duration_since(started) < Duration::from_secs(5));
+    eprintln!(
+        "recovery to Generate {:?}, including initial tree {:?}",
+        generated_at.duration_since(started),
+        started.elapsed()
+    );
     assert!(service.resume_absent(id, "AB:42:05").await.is_err());
     assert_eq!(
         fixture.mock.lock().await.repository.as_ref().unwrap()["description"],
         marker
     );
-    fixture.expire_initial_probe().await;
-    service.process_due_initial_trees().await.unwrap();
     fixture.assert_waiting_target().await;
     fixture.finish(2).await;
 }
@@ -1349,8 +1355,6 @@ async fn reconciled_lookup_accepts_a_late_repository_without_reissuing_generatio
     let marker = intent.get_str("description").unwrap();
     fixture.mock.lock().await.repository = Some(repository(NAME, REPOSITORY, marker, true));
     service.resume_absent(id, "AB:42:05").await.unwrap();
-    fixture.expire_initial_probe().await;
-    service.process_due_initial_trees().await.unwrap();
     fixture.assert_waiting_target().await;
     fixture.finish(1).await;
 }
