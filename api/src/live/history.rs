@@ -614,9 +614,10 @@ mod tests {
             event_id: "proof:p".into(),
         };
         let offer = ledger::offer(&a, "alice", &[proof]).await.unwrap().unwrap();
+        let route = ledger::test_route("alice");
         for action in ["received", "accept", "complete"] {
             for app in [&a, &b] {
-                ledger::apply(app, "alice", action, &offer.delivery_id, action)
+                ledger::apply(app, &route, action, &offer.delivery_id, action)
                     .await
                     .unwrap()
                     .unwrap();
