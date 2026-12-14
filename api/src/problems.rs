@@ -119,7 +119,7 @@ pub struct PublicProblems {
 }
 
 impl PublicProblems {
-    // verus-boundary c0344db5de14bd78364f50beeeb4bd70d38364aac247c11a8b8594d18c255a44 Open the majority-read MongoDB collection and initialize its public catalog index.
+    // verus-boundary 6b68dfa0e5919e655fe21549bd2e3f23487e8c841b5c07dd28e0753c198755ed Open the majority-read MongoDB collection and initialize its public catalog indexes.
     pub(crate) async fn collection(
         &self,
         store: &store::Store,
@@ -134,6 +134,7 @@ impl PublicProblems {
                 );
                 let indexes = [
                     ("public_ready_problem_id_order", doc! {"stage":1, "problemId":-1}),
+                    ("public_hot_recent", doc! {"stage":1, "publicEvidence.status":1, "publishedAt":-1, "problemId":-1}),
                     ("public_status_problem_id_order", doc! {"stage":1, "publicEvidence.status":1, "problemId":-1}),
                     ("public_tag_problem_id_order", doc! {"stage":1, "tags.key":1, "tags.category":1, "problemId":-1}),
                     ("public_alias_problem_id_order", doc! {"stage":1, "tagKeyAliases.alias":1, "tagKeyAliases.category":1, "problemId":-1}),
@@ -621,6 +622,9 @@ pub(crate) fn ready() -> Document {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Literature {
     pub(crate) roles: Vec<String>,
+    /// Original authors recorded for this target, independent of historical proposers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) original_authors: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) open_as_of: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -630,7 +634,7 @@ pub(crate) struct Literature {
 }
 
 impl Literature {
-    // verus-boundary 5b6e04eb5059d56083c23d8ee8018e2d07c8c77ca6871d55063eda173ad125c0 Filter older literature labels using the shared plain-text scanner while preserving reference positions and evidence identities.
+    // verus-boundary d9f05541eec4f29da7da444693f001dd9e881f2deda322f7aff0977ed0d08bd3 Filter older literature labels using the shared plain-text scanner while preserving reference positions and evidence identities.
     pub(crate) fn public_text(&mut self) {
         self.roles
             .retain(|role| publishing::readable_plain(role).is_some());
@@ -638,14 +642,15 @@ impl Literature {
             .open_as_of
             .take()
             .filter(|date| publishing::readable_plain(date).is_some());
-        if let Some(origin) = &mut self.origin {
-            // Partial lists could misattribute the result to just one of several authors.
-            if origin
-                .proposers
+        // A partial author list would misattribute a joint result.
+        for names in std::iter::once(&mut self.original_authors)
+            .chain(self.origin.as_mut().map(|origin| &mut origin.proposers))
+        {
+            if names
                 .iter()
                 .any(|name| publishing::readable_plain(name).is_none())
             {
-                origin.proposers.clear();
+                names.clear();
             }
         }
         if let Some(claim) = &mut self.contribution {
@@ -720,21 +725,32 @@ struct ContributionReceipt {
 pub(crate) struct LiteratureRow {
     #[serde(default)]
     references: Vec<publishing::Reference>,
+    target_registration: Option<publishing::TargetRegistration>,
     verified_contribution: Option<ContributionReceipt>,
 }
 
 impl LiteratureRow {
-    // verus-boundary c0913f6578761d2453a2c253805c1484b419946903e0f946ec4681af0e0025b5 Pass deserialized source references and the verified receipt SHA to the publication adapter.
+    // verus-boundary f2c868e61e75773c9fee13178acfc016c341b424501aaf587bf67d1813d44f55 Pass deserialized source references and the verified receipt SHA to the publication adapter.
     pub(crate) fn public(&self, locale: &str) -> Literature {
         let verified = self
             .verified_contribution
             .as_ref()
             .map(|r| r.proof_sha.as_str());
-        publishing::literature(&self.references, locale, verified)
+        self.with_receipt(locale, verified)
+    }
+
+    // verus-boundary 7a2a8631ccf8817af671521c73a1323e4538f8f2f5ea74a55d024b61934c0d93 Pass frozen authors and the selected proof receipt to the localized reference projection.
+    fn with_receipt(&self, locale: &str, verified: Option<&str>) -> Literature {
+        let authors = self
+            .target_registration
+            .as_ref()
+            .map(|r| r.authors.as_slice())
+            .unwrap_or_default();
+        publishing::literature(&self.references, authors, locale, verified)
     }
 }
 
-// verus-boundary 7257d75bf869981968c2e1dc937163ed56f7528fde2fc79eda06cd693499351a Decode BSON references and pass them to the localized literature projection.
+// verus-boundary cde13b44862655ff74839f259bc2948a36cc388844eef8efd58a56d874a85a38 Decode BSON references and pass them to the localized literature projection.
 pub(crate) fn projected_literature(
     row: &Document,
     locale: &str,
@@ -742,11 +758,7 @@ pub(crate) fn projected_literature(
 ) -> Result<Literature> {
     let references: LiteratureRow =
         mongodb::bson::deserialize_from_document(row.clone()).map_err(|_| INVALID_RECORD)?;
-    Ok(publishing::literature(
-        &references.references,
-        locale,
-        verified_sha,
-    ))
+    Ok(references.with_receipt(locale, verified_sha))
 }
 
 // verus-boundary 4791449f56aa1717666db3e5d952ad15e3acf2217f214d61322dc22eda4a0af9 Encode the publication timestamp conversion as a MongoDB aggregation expression.
@@ -851,7 +863,7 @@ struct ProblemPage {
     previous_after: Option<String>,
 }
 
-// verus-boundary a1cb9e4ab94d362c2b0f63afb78ab3100d5ba9093581a1e1d8d9d4d101973249 Select the published evidence and localized fields in a single MongoDB find projection.
+// verus-boundary c3cb02f1239bd6363a6e93ae199c12a3c82caa34bb7f272bb1c5bb80b610ef5e Select the published evidence and localized fields in a single MongoDB find projection.
 fn summary_projection(locale: &str) -> Document {
     doc! {
         "_id": 0, "problemId": 1, "title": plain_candidates(locale, "title", "$title"),
@@ -859,7 +871,7 @@ fn summary_projection(locale: &str) -> Document {
         "subjectKeys": {"$cond":["$tagMigrationError",[],{"$ifNull":["$subjects",[]]}]},
         "subjects": {"$cond":["$tagMigrationError",[],translated_subjects(locale)]},
         "tags": {"$cond":["$tagMigrationError",[],{"$ifNull":["$tags",[]]}]},
-        "status": "$publicEvidence.status", "references": 1,
+        "status": "$publicEvidence.status", "references": 1, "targetRegistration.authors": 1,
         "verifiedContribution": "$publicEvidence.verifiedContribution",
         "repository.url": 1, "acceptedProof": "$publicEvidence.acceptedProof"
     }

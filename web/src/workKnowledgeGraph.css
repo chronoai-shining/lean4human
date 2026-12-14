@@ -17,6 +17,7 @@
 .kg [data-status="unproved"] { --node: var(--edge-create); }
 .kg [data-status="unknown"] { --node: var(--muted); }
 .kg [data-status="admission"] { --node: var(--edge-derived); }
+.kg :is([data-status="failed"], [data-status="preparation-failed"], [data-status="deleted"]) { --node: var(--muted); }
 
 .kg-head { display: grid; gap: .45rem; }
 .kg-eyebrow { display: inline-flex; align-items: center; gap: .4rem; margin: 0; color: var(--text-accent); }
@@ -95,6 +96,7 @@
 .kg-shape.kg-pip { fill: var(--node); stroke: none; }
 .kg [data-edge="derived"] > .kg-shape { fill: var(--node); stroke: none; }
 .kg [data-status="admission"] > .kg-shape, .kg-shape[data-status="admission"] { fill: none; stroke-dasharray: 3 2.5; }
+.kg :is([data-status="failed"], [data-status="preparation-failed"], [data-status="deleted"]) > .kg-shape { fill: none; stroke-width: 2.5; }
 .kg-label { fill: var(--muted); font: 500 13px var(--font); pointer-events: none; }
 .kg-node[data-active] .kg-label { fill: var(--fg); }
 @container (max-width: 480px) {

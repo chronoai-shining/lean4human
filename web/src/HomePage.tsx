@@ -51,7 +51,7 @@ function VerifiedExample({ locale, status, example, retry }: { locale: Locale; s
 
   return <li className="home-example">
     <a className="home-problem-title" href={problemHref(locale, example.problemId)}>{example.title}</a>
-    <OriginByline locale={locale} origin={example.literature?.origin} articleHref={problemHref(locale, example.problemId)} />
+    <OriginByline locale={locale} literature={example.literature} articleHref={problemHref(locale, example.problemId)} />
     <InlineInscriptionBadge locale={locale} status={example.status} inscription={example.inscription} />
     <ProblemContext literature={example.literature} locale={locale} status={example.status} />
     <ProblemTags locale={locale} tags={example.tags} literature={example.literature} />
@@ -320,7 +320,7 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
               <span className="home-rank" aria-hidden="true">{number.format(index + 1)}</span>
               <div className="home-problem-details">
                 <a className="home-problem-title" href={problemHref(locale, problem.problemId)}>{problem.title}</a>
-                <OriginByline locale={locale} origin={problem.literature?.origin} articleHref={problemHref(locale, problem.problemId)} />
+                <OriginByline locale={locale} literature={problem.literature} articleHref={problemHref(locale, problem.problemId)} />
                 <ProblemTags locale={locale} tags={problem.tags} literature={problem.literature} />
                 <p className="home-problem-meta">
                   <span className="home-problem-id">{problem.problemId}</span>

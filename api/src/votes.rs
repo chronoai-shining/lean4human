@@ -405,8 +405,8 @@ struct HotRow {
     published_at: Option<DateTime>,
     vote_count: u64,
     tags: Vec<crate::tags::Tag>,
-    #[serde(default)]
-    references: Vec<crate::publishing::Reference>,
+    #[serde(flatten)]
+    literature: problems::LiteratureRow,
     localized: HashMap<String, HotDisplay>,
 }
 
@@ -428,11 +428,11 @@ impl SnapshotSource for HotProblemsSource {
         self.shared
     }
 
-    // verus-boundary 60e6e531f1905b3c4678c8565b87b736d24410ca064aa2fdb451fddf3e73ffdf Prepare ballot and catalog indexes and load ranked MongoDB rows for atomic installation.
+    // verus-boundary 0231f6e3f72eb066536498ee6e69c5af44cef7ccac2e0d85d616cabbdab5e421 Prepare ballots and the verified catalog and load ranked MongoDB rows for atomic installation.
     async fn load(&self, _: DateTime) -> Result<HotSnapshot> {
         let votes = self.votes.collection(&self.store.db).await?;
         number_legacy(votes, None).await?;
-        let catalog = self.catalog.tagged_collection(&self.store).await?;
+        let catalog = self.catalog.evidence_collection(&self.store).await?;
         let problems = ranked_problems(catalog, None, MAX_CACHED_OPEN).await?;
         Ok(HotSnapshot { problems })
     }
@@ -458,7 +458,7 @@ impl SnapshotSource for HotProblemsSource {
     }
 }
 
-// verus-boundary ae00d7557c5e73b1c97bb57781467339113afa0364190f3693f0528928badea8 Merge MongoDB catalog, receipt and indexed ballot streams for the hot_order ranking, fetch bounded display rows and decode the cursor.
+// verus-boundary 95f87ba79db2f23d020ca78ca7bbfaa5fd01e5bc5a1b3a9c365f9f77d54d39dd Merge recent verified catalog rows and indexed MongoDB ballots for hot_order and decode the bounded display cursor.
 async fn ranked_problems(
     catalog: &Collection<Document>,
     touched: Option<&[String]>,
@@ -481,34 +481,39 @@ async fn ranked_problems(
         })
         .collect();
     let mut candidates = ready();
-    let mut settled = proofs::settled_catalog_rows();
+    candidates.extend(problems::published_evidence());
+    candidates.insert("publicEvidence.status", "unproved");
     let mut numbered = doc! {"voteCount": {"$gte": 1_i64}};
     if let Some(ids) = touched {
         let by_id = doc! {"$in": ids.to_vec()};
         candidates.insert("problemId", by_id.clone());
-        numbered.insert("problemId", by_id.clone());
-        settled.insert(0, doc! {"$match": {"problemId": by_id}});
+        numbered.insert("problemId", by_id);
     }
-    // The unique public ID joins the three streams. The ballot index orders
-    // committed counts highest first; a ballot alone cannot publish a row.
+    // Any zero-vote row beyond the first K open topics already trails K
+    // eligible rows. Older topics can still enter through the ballot stream.
     let rows: Vec<HotRow> = catalog
         .aggregate([
-            doc! {"$match": candidates},
+            doc! {"$match": &candidates},
+            doc! {"$sort": {"publishedAt": -1, "problemId": -1}},
+            doc! {"$limit": limit},
             doc! {"$project": {
                 "_id": "$problemId", "candidate": {"source": "$_id", "publishedAt": "$publishedAt"}
             }},
-            doc! {"$unionWith": {"coll": catalog.name(), "pipeline": settled}},
             doc! {"$unionWith": {"coll": COLLECTION, "pipeline": [
                 {"$match": numbered},
                 {"$sort": {"problemId": 1, "voteCount": -1}},
-                {"$group": {"_id": "$problemId", "voteCount": {"$first": "$voteCount"}}}
+                {"$group": {"_id": "$problemId", "voteCount": {"$first": "$voteCount"}}},
+                {"$lookup": {"from": catalog.name(), "localField": "_id", "foreignField": "problemId",
+                    "pipeline": [
+                        {"$match": candidates},
+                        {"$project": {"_id": 0, "source": "$_id", "publishedAt": 1}}
+                    ], "as": "candidate"}},
+                {"$unwind": "$candidate"}
             ]}},
             doc! {"$group": {
                 "_id": "$_id", "candidate": {"$max": "$candidate"},
-                "settled": {"$max": "$settled"},
                 "voteCount": {"$max": {"$ifNull": ["$voteCount", 0]}}
             }},
-            doc! {"$match": {"candidate": {"$ne": Bson::Null}, "settled": {"$ne": true}}},
             doc! {"$sort": {"voteCount": -1, "candidate.publishedAt": -1, "_id": -1}},
             doc! {"$limit": limit},
             // Pull display fields only for the selected rows, checking that
@@ -516,11 +521,13 @@ async fn ranked_problems(
             doc! {"$lookup": {"from": catalog.name(), "localField": "candidate.source",
                 "foreignField": "_id", "as": "display"}},
             doc! {"$unwind": "$display"},
-            doc! {"$match": {"display.stage": "ready", "$expr": {"$eq": ["$display.problemId", "$_id"]}}},
+            doc! {"$match": {"display.stage": "ready", "display.publicEvidence.status": "unproved",
+                "display.publicEvidence.version": {"$gt": 0}, "$expr": {"$eq": ["$display.problemId", "$_id"]}}},
             doc! {"$replaceWith": {"$mergeObjects": ["$display", {"voteCount": "$voteCount"}]}},
             problems::display_tag_fields(),
             doc! {"$project": {
                 "problemId": 1, "publishedAt": 1, "voteCount": 1, "references": 1,
+                "targetRegistration.authors": 1,
                 "tags": {"$ifNull": ["$tags", []]}, "localized": localized
             }},
         ])
@@ -558,7 +565,7 @@ impl RankedProblem {
         )
     }
 
-    // verus-boundary cd9a491af3add772f95c67fcb6b6984a0a97b8491d150d0b037e22c574199f21 Translate a MongoDB row into per-locale hot-problem response values.
+    // verus-boundary 365e8237b00a0fe62c51aac61c8b618cfc7eb8be56ff279b230536b2fb578184 Translate a MongoDB row into per-locale hot-problem response values.
     fn from_row(row: HotRow) -> Result<Self> {
         let problem_id = public_problem_id(row.problem_id)?;
         let mut localized = HashMap::new();
@@ -566,7 +573,7 @@ impl RankedProblem {
         for locale in &LOCALES.locales {
             let code = locale.code.as_str();
             let display = displays.remove(code).ok_or(UNAVAILABLE)?;
-            let literature = crate::publishing::literature(&row.references, code, None);
+            let literature = row.literature.public(code);
             let mut tags = row.tags.clone();
             literature.append_tags(&mut tags, crate::problems::ProofStatus::Unproved);
             localized.insert(
@@ -594,10 +601,10 @@ impl RankedProblem {
 
 /// The baseline covers every unchanged candidate that could still be in the top 20.
 /// Changed ballots are absolute per-problem counts from MongoDB, including off-board IDs.
-// verus-boundary 1a68327974c9da3ce40f3c25c8188608e76de4c38634681409cf2d9c8ec34be1 Read the full or selected MongoDB rows, check vote_refresh_complete, and encode the ordered top_hot prefix for the shared snapshot.
+// verus-boundary 99238c483694644a663c1d77bdebec13c5e449dac2e2b75a3f7ebac66fd34347 Read verified MongoDB rows, check vote_refresh_complete, and encode the ordered top_hot prefix for the shared snapshot.
 pub(super) async fn build_shared(app: &App, change: Option<(&[u8], &[String])>) -> Result<Vec<u8>> {
     let votes = app.problem_votes.collection(&app.store.db).await?;
-    let catalog = app.public_problems.tagged_collection(&app.store).await?;
+    let catalog = app.public_problems.evidence_collection(&app.store).await?;
     if let Some((bytes, ids)) = change {
         if let Ok(mut rows) = serde_json::from_slice::<Vec<RankedProblem>>(bytes) {
             number_legacy(votes, Some(ids)).await?;

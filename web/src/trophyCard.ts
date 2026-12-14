@@ -3,7 +3,7 @@ import type { ProofHonors } from './account.ts'
 import { canonicalSiteOrigin, canonicalSiteUrl } from './agentPrompt.ts'
 import { contributorLinkAllowed, workShareAllowed } from './browserPolicy.ts'
 import { contributorHref, validGitHubId, type Locale } from './locale.ts'
-import { contributionHeading, inscriptionDate, originByline, shortSha, type Literature, type ProofInscription } from './problems.ts'
+import { contributionHeading, inscriptionDate, literatureByline, shortSha, type Literature, type ProofInscription } from './problems.ts'
 
 export { canonicalSiteUrl }
 
@@ -117,9 +117,10 @@ export function resolveProblemLiteratureOrigin({ locale, literature, source, ref
   copy: Record<string, string>
 }): string | undefined {
   const origin = literature?.origin
-  const byline = origin ? originByline(origin, locale, copy) : undefined
+  const byline = literatureByline(literature, locale, copy)
   const sourceText = source?.trim()
-  if (!origin && sourceText) return sourceText
+  if (!origin && sourceText) return byline && !sourceText.includes(byline) ? byline + ' — ' + sourceText : sourceText
+  if (!origin && byline) return byline
 
   const reference = references?.[origin?.referenceIndex ?? 0]
   const citation = reference?.citation.trim()

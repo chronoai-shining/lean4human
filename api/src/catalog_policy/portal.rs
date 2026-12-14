@@ -459,9 +459,14 @@ pub(crate) fn excluded_solution_roles(unrecorded: bool) -> Option<(&'static str,
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (roles || origin || contribution)))]
-pub(crate) fn public_literature(roles: bool, origin: bool, contribution: bool) -> bool {
-    roles || origin || contribution
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (roles || origin || authors || contribution)))]
+pub(crate) fn public_literature(
+    roles: bool,
+    origin: bool,
+    authors: bool,
+    contribution: bool,
+) -> bool {
+    roles || origin || authors || contribution
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(n => ensures n <= 96, n == length || (n == 96 && length > 96)))]

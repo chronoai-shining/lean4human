@@ -51,7 +51,7 @@ fn direct_rows(locale: &str, work: Option<&str>) -> Vec<Document> {
 
 // The proof lookup filters receipt targets against the authoritative ready
 // catalog. Only public rounds can supply edges and searchable titles here.
-// verus-boundary f69aedfc81f5939b1fdb6f6c3d24772e076fa320645e33f8df81bedeeb70b116 Builds the public round pipeline with the shared visibility predicate and a ready problem lookup for each local receipt.
+// verus-boundary 9d6260988b7b640188c2b5d769fc36a906e593df1580f0eb2f3158488e178e5a Builds the public round pipeline with the shared visibility predicate and a ready problem lookup for each local receipt.
 fn round_rows(locale: &str, work: Option<&str>) -> Vec<Document> {
     let mut filter = corrections::public_filter(&["changes-requested"]);
     if let Some(id) = work {
@@ -61,6 +61,7 @@ fn round_rows(locale: &str, work: Option<&str>) -> Vec<Document> {
     ready.insert("$expr", doc! {"$eq":["$problemId","$$target"]});
     vec![
         doc! {"$match":filter},
+        corrections::public_corrections(),
         doc! {"$project":{"work":"$workSource.id","confirmed":"$workSource.confirmed","url":"$workSource.url","citationKey":"$workSource.citationKey",
         "label":"$workSource.title","pointCount":1,"status":1,
         "graph":{"owner":"$owner","decisionSlot":"$decisionSlot","edgeCounts":edge_counts_projection(),
@@ -303,7 +304,7 @@ fn round_summary(row: &Document) -> Result<Value> {
 
 const TOPOLOGY_LIMIT: i32 = 200;
 
-// verus-boundary 16a04b4b551a5ca1b1ff4fc99a76abde722b96f0848c52da5eedf6eee2fa6df4 Queries the newest public round with an execution receipt and joins only ready problem targets in the bounded result.
+// verus-boundary e7a8690a4f1fa3439a060e521d21d12d57e93f52efdd0e33542641febffc688e Queries the newest public round with an execution receipt and joins only ready problem targets in the bounded result.
 fn topology_lookup(locale: &str, work: &str) -> Document {
     let mut eligible = corrections::public_filter(&["changes-requested"]);
     eligible.extend(doc! {"workSource.id":work,"planResults":{"$type":"array"}});
@@ -311,6 +312,7 @@ fn topology_lookup(locale: &str, work: &str) -> Document {
         "from":"papers",
         "pipeline":[
             {"$match":eligible},{"$sort":{"_id":-1}},{"$limit":1},
+            corrections::public_corrections(),
             {"$project":{
                 "status":1,"decisionSlot":1,"owner":1,"supersedes":1,
                 "addressedCommentCount":addressed_count_projection(),
