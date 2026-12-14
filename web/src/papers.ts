@@ -144,7 +144,7 @@ export const treePage = versionRef.extend({
     statement: z.object({ zh: text, en: text }), assumptions: text.nullish(), reason: text,
     disposition: z.enum(dispositions), pending: z.boolean(),
     problemId: text.nullish(), problemStatus: z.enum(workProblemStatuses).nullish(),
-    evidence: z.object({ target: z.url({ protocol: /^https:$/ }), leanDeclaration: text }).nullish(),
+    evidence: z.object({ target: z.url({ protocol: /^https$/ }), leanDeclaration: text }).nullish(),
     derive: z.array(pointTarget), cite: z.array(pointTarget), usedBy: z.array(treeKey), citedBy: z.array(treeKey),
   })),
   nextCursor: count.nullish(),

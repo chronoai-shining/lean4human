@@ -44,8 +44,12 @@ test('one public page preserves a long relation list and unknown coverage withou
   assert.equal(treePage.safeParse({ ...page, nodes: rows.slice(0, 1) }).success, false)
   assert.equal(treePage.safeParse({ ...page, node: 'root' }).success, false)
   assert.equal(treePage.safeParse({ ...page, nodes: [rows[0], { ...rows[1], children: ['root'] }] }).success, false)
-  assert.equal(treePage.safeParse({ ...page, points: [{ ...point,
-    evidence: { target: 'javascript:alert(1)', leanDeclaration: 'A' } }] }).success, false)
+  const withEvidence = (target: string) => ({ ...page, points: [{ ...point,
+    disposition: 'external', evidence: { target, leanDeclaration: 'Nat.add_comm' } }] })
+  const lean = 'https://github.com/leanprover/lean4/blob/eb6cafb7290e8bd5f2937522d8d804f58f02bafc/src/Init/Data/Nat/Basic.lean#L158-L163'
+  assert.deepEqual(treePage.parse(withEvidence(lean)), withEvidence(lean))
+  assert.equal(treePage.safeParse(withEvidence(lean.replace('https:', 'http:'))).success, false)
+  assert.equal(treePage.safeParse(withEvidence('javascript:alert(1)')).success, false)
 })
 import { moveSection, pointBatches, requestBytes, readPoints, pendingKey, resolveResults, pendingRequest,
   rememberRequest, recover, type Point } from './paperTree.ts'
