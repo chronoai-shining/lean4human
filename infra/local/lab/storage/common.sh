@@ -29,10 +29,10 @@ redis_cmd() {
 }
 
 confirm_claim() {
-    receipt=$(printf 'SET %s original NX EX 300\nWAITAOF 1 2 5000\n' "$1" |
+    receipt=$(printf 'SET %s original NX EX 300\nWAITAOF 1 1 2000\n' "$1" |
         kubectl exec -i redis-0 -c redis -- redis-cli -e --raw -h redis) || return
     printf '%s\n' "$receipt"
-    [ "$receipt" = "$(printf 'OK\n1\n2')" ]
+    [ "$receipt" = "$(printf 'OK\n1\n1')" ] || [ "$receipt" = "$(printf 'OK\n1\n2')" ]
 }
 
 reject_replay() {

@@ -2,6 +2,38 @@ use super::*;
 use client::Vote;
 
 #[test]
+fn websocket_recovery_requires_every_live_subscription_to_reconnect() {
+    assert!(policy::socket_budget(2, 1));
+    assert!(policy::socket_budget(512, 900));
+    assert!(!policy::socket_budget(1, 60));
+    assert!(!policy::socket_budget(513, 60));
+    assert!(!policy::socket_budget(12, 0));
+    assert!(!policy::socket_budget(12, 901));
+    assert_eq!(policy::socket_exit(0, 0), 2);
+    assert_eq!(policy::socket_exit(2, 2), 0);
+    assert_eq!(policy::socket_exit(2, 1), 1);
+    assert_eq!(policy::socket_exit(4, 4), 1);
+    assert_eq!(policy::combine(2, 1), 1);
+}
+
+#[test]
+fn rolling_restart_preserves_receipt_epoch_and_monotonic_sequence() {
+    use websocket::Cursor;
+    let current = json!({"epoch":"11223344-5566-4789-beef-00ff11ee22dd","sequence":1,"problemIds":["L4H-20261207-120000-ABCD-Arithmetic"]});
+    let previous = Cursor::read(Route::Receipts, &current, None).unwrap();
+    let mut next = current.clone();
+    assert!(Cursor::read(Route::Receipts, &next, Some(&previous)).is_ok());
+    next["problemIds"] = json!([]);
+    next["sequence"] = json!(0);
+    assert!(Cursor::read(Route::Receipts, &next, Some(&previous)).is_err());
+    next = current;
+    next["epoch"] = json!("11223344-5566-4789-beef-00ff11ee22de");
+    assert!(Cursor::read(Route::Receipts, &next, Some(&previous)).is_err());
+    assert!(Cursor::read(Route::Hot, &json!({"type":"unavailable"}), None).is_err());
+    assert!(Cursor::read(Route::Hot, &json!({"problems":[]}), None).is_ok());
+}
+
+#[test]
 fn incomplete_offered_load_never_passes() {
     assert_eq!(policy::verdict(12, 12, 12, 12, false), 0);
     assert_eq!(policy::verdict(12, 11, 11, 11, false), 2);

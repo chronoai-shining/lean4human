@@ -192,7 +192,7 @@ spec:
     - from:
         - podSelector:
             matchExpressions:
-              - {key: app.kubernetes.io/name, operator: In, values: [api, redis]}
+              - {key: app.kubernetes.io/name, operator: In, values: [api, redis, lab-overload]}
       ports: [{port: 6379}]
 ---
 apiVersion: v1

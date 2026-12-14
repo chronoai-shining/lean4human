@@ -1,4 +1,5 @@
-# Source from the project root. The OAuth clients consume these fixed local origins.
+#!/bin/sh
+# The OAuth clients consume these fixed local origins.
 nyx=https://nyxid.test:18443
 export site=https://lean4human.test:18443
 export consent_origin=$nyx

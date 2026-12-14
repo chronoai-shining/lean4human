@@ -16,7 +16,7 @@ spec:
     - from:
         - podSelector:
             matchExpressions:
-              - {key: app.kubernetes.io/name, operator: In, values: [api, nyxid, mongo]}
+              - {key: app.kubernetes.io/name, operator: In, values: [api, nyxid, mongo, lab-overload]}
       ports: [{port: 27017}]
 ---
 apiVersion: v1

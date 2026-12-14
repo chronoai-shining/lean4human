@@ -101,27 +101,7 @@ require_cluster() {
     [ "$(kubectl config view --minify -o jsonpath='{.contexts[0].context.namespace}')" = l4h-lab ] || fail 'wrong namespace'
 }
 
-build_images() {
-    if command -v docker-buildx >/dev/null 2>&1; then
-        set -- docker-buildx build --load
-    else
-        set -- docker buildx build --load
-    fi
-    "$@" -f api/Dockerfile --build-arg LAB_CA=1 --iidfile "$LAB_STATE/api.id" .
-    "$@" -f web/Dockerfile --iidfile "$LAB_STATE/web.id" .
-    for name in api web; do
-        id=$(cat "$LAB_STATE/$name.id")
-        docker tag "$id" "l4h-lab-$name:${id#sha256:}"
-    done
-    image_names
-    k3d image import -c "$profile" "$LAB_API_IMAGE" "$LAB_WEB_IMAGE"
-}
-
-image_names() {
-    api_id=$(cat "$LAB_STATE/api.id")
-    web_id=$(cat "$LAB_STATE/web.id")
-    export LAB_API_IMAGE="l4h-lab-api:${api_id#sha256:}" LAB_WEB_IMAGE="l4h-lab-web:${web_id#sha256:}"
-}
+. infra/local/lab/images.sh
 
 case "${1-}" in
     up)
@@ -129,6 +109,7 @@ case "${1-}" in
         start_cluster
         require_cluster
         build_images
+        image_names
         sh "$lab/storage/up.sh"
         sh "$lab/seed.sh"
         sh "$lab/identity/up.sh"
@@ -144,7 +125,8 @@ case "${1-}" in
     session) require_cluster; image_names; sh "$lab/identity/check.sh" session ;;
     seed) require_cluster; sh "$lab/seed.sh" ;;
     contracts) require_cluster; sh "$lab/contracts.sh" ;;
-    fault|scale|rollout|migration) require_cluster; sh "$lab/exercise.sh" "$1" ;;
+    fault|scale|rollout|migration|websocket|node) require_cluster; sh "$lab/exercise.sh" "$1" ;;
+    network|overload) require_cluster; sh "$lab/network/check.sh" "$1" ;;
     steady|step|spike|soak) require_cluster; sh "$lab/run.sh" "$1" ;;
     down)
         [ "$(cat "$LAB_STATE/owner")" = "$common" ] || fail 'foreign lab'

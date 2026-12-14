@@ -27,6 +27,9 @@ const HOST: &str = "lean4human.test";
 const ORIGIN: &str = "https://lean4human.test:18443";
 const LOCAL: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 18443);
 pub const TIMEOUT: Duration = Duration::from_secs(22);
+pub type Socket = tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>>;
+pub const HOT: &str = "/api/v1/problems/hot/live?locale=zh";
+pub const RECEIPTS: &str = "/api/v1/problems/receipts/live";
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -203,7 +206,7 @@ impl Lab {
     }
 
     /// Return the actual HTTP status and business validity separately.
-    // verus-boundary a04466a9657dba5f79003232cc3581d1dcd92e6b4e9068efc4fdfa2d53d21aae Send the selected operation and decode its status, empty ballot receipt or JSON response.
+    // verus-boundary cbdf495a2db796a8d19d96065e268ba719664728f9c91929726089ebbdb5479a Send the selected operation and decode its status, empty ballot receipt or JSON response.
     pub async fn send(&self, route: Route) -> Result<(u16, bool)> {
         let request = match route {
             Route::Problems => self
@@ -218,12 +221,8 @@ impl Lab {
             Route::Threads => self.client.get(format!("{ORIGIN}/api/v1/threads")),
             Route::Health => self.client.get(format!("{ORIGIN}/api/healthz")),
             Route::Vote => self.ballot(Method::PUT)?,
-            Route::Hot => {
-                return self
-                    .socket(route, "/api/v1/problems/hot/live?locale=zh")
-                    .await
-            }
-            Route::Receipts => return self.socket(route, "/api/v1/problems/receipts/live").await,
+            Route::Hot => return self.socket(route, HOT).await,
+            Route::Receipts => return self.socket(route, RECEIPTS).await,
             Route::DispatchDenied => return self.socket(route, "/api/v1/research/dispatch").await,
         };
         let response = request.send().await?;
@@ -237,12 +236,22 @@ impl Lab {
         Ok((code, valid))
     }
 
-    // verus-boundary edd680214e869c2c0b9b7753bef8b6fb4c44cd24395d11d7c3255a5425bbdf2f Perform the loopback TLS upgrade and read the HTTP denial or first WebSocket snapshot.
-    async fn socket(&self, route: Route, path: &str) -> Result<(u16, bool)> {
+    // verus-boundary ad1baf19e492b0729476d0022f3fe242ea9c172b49f7ebfcc1cc79c7cb29b756 Connect TCP to loopback, verify lab TLS and upgrade the selected WebSocket path.
+    pub async fn connect(&self, path: &str) -> Result<Socket, Error> {
         let tcp = TcpStream::connect(LOCAL).await?;
-        let stream = self.tls.connect(HOST.try_into()?, tcp).await?;
-        let mut socket = match client_async(format!("wss://{HOST}:18443{path}"), stream).await {
-            Ok((socket, _)) => socket,
+        let stream = self
+            .tls
+            .connect(HOST.try_into().expect("fixed lab DNS name"), tcp)
+            .await?;
+        Ok(client_async(format!("wss://{HOST}:18443{path}"), stream)
+            .await?
+            .0)
+    }
+
+    // verus-boundary 7a24245260f8fcc056ccb1fd971c30c115e75875aa2bd82527e26ff6473e5a15 Decode the HTTP denial or first WebSocket snapshot, then close the short-lived client.
+    async fn socket(&self, route: Route, path: &str) -> Result<(u16, bool)> {
+        let mut socket = match self.connect(path).await {
+            Ok(socket) => socket,
             Err(Error::Http(response)) => {
                 let status = response.status().as_u16();
                 return Ok((status, route == Route::DispatchDenied && status == 401));

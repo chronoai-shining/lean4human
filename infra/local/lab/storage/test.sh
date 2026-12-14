@@ -12,7 +12,7 @@ kubectl() {
             read -r claim
             read -r wait_for_aof
             [ "$claim" = 'SET lab:claim:abcd original NX EX 300' ] || return 90
-            [ "$wait_for_aof" = 'WAITAOF 1 2 5000' ] || return 91
+            [ "$wait_for_aof" = 'WAITAOF 1 1 2000' ] || return 91
             printf 'OK\n%s\n%s\n' "$primary" "$followers" ;;
         "exec redis-0 -c redis -- redis-cli -e --raw -h redis SET lab:claim:abcd duplicate NX EX 300")
             printf '%s\n' "$duplicate_reply" ;;
@@ -40,6 +40,8 @@ primary=0
 if confirm_claim lab:claim:abcd >/dev/null; then exit 1; fi
 primary=1
 followers=1
+confirm_claim lab:claim:abcd >/dev/null
+followers=0
 if confirm_claim lab:claim:abcd >/dev/null; then exit 1; fi
 followers=2
 duplicate_reply=

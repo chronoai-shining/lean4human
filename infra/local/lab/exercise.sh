@@ -5,11 +5,15 @@ umask 077
 case "$1" in
     fault|rollout|migration) rate=32; seconds=60 ;;
     scale) rate=320; seconds=150 ;;
+    websocket) rate=12; seconds=120 ;;
+    node) rate=16; seconds=120 ;;
     *) exit 2 ;;
 esac
 mkdir -p "$LAB_STATE/results"
 run=$(mktemp -d "$LAB_STATE/results/$1.XXXXXX")
 printf 'Exercise evidence %s\n' "$run"
+. infra/local/lab/images.sh
+record_images "$run"
 selector=app.kubernetes.io/name=api
 kubectl rollout status deployment/api --timeout=90s
 kubectl get pods -o json -l "$selector" >"$run/before"
@@ -19,13 +23,13 @@ kubectl top pods >"$run/start"
 if [ "$1" = migration ]; then
     . infra/local/lab/storage/common.sh
     # Restore only the missing derived aliases from the original synthetic input.
+    # shellcheck disable=SC2016 # $unset is a MongoDB operator.
     mongo_command "$mongo_uri" lean4human '{"update":"proofProblems","updates":[
         {"q":{"labFixture":"catalog-v1","tags":[],"tagKeyAliases":[]},"multi":true,
         "u":{"$unset":{"tagKeyAliases":""}}}]}' >"$run/fixture"
     jq -e '.ok==1 and .nModified==10000' "$run/fixture"
 fi
 if [ "$1" = scale ]; then
-    kubectl apply -f infra/local/lab/hpa.yaml
     kubectl wait --for=condition=AbleToScale hpa/api --timeout=90s
     kubectl wait --for=jsonpath='{.status.readyReplicas}'=3 deployment/api --timeout=180s
 fi
@@ -49,21 +53,36 @@ finish() {
 }
 trap finish EXIT
 trap 'exit 130' HUP INT TERM
-"$target/release/l4h-lab-load" steady "$LAB_STATE/ca.crt" "$rate" "$seconds" "$LAB_STATE/voter.json" >"$run/events" &
+shasum -a 256 "$target/release/l4h-lab-load" >"$run/checksum"
+if [ "$1" = websocket ]; then
+    "$target/release/l4h-lab-load" websocket "$LAB_STATE/ca.crt" "$rate" "$seconds" >"$run/events" &
+else
+    "$target/release/l4h-lab-load" steady "$LAB_STATE/ca.crt" "$rate" "$seconds" "$LAB_STATE/voter.json" >"$run/events" &
+fi
 traffic=$!
 # Transfer the same stream to the recorder after the first completed window.
 exec 3<"$run/events"
 IFS= read -r start <&3
-IFS= read -r window <&3
-printf '%s\n%s\n' "$start" "$window" >"$run/load.jsonl"
+printf '%s\n' "$start" >"$run/load.jsonl"
+if [ "$1" = websocket ]; then
+    printf '%s\n' "$start" | jq -e --argjson n "$rate" '.event=="ready" and .connections==$n'
+else
+    IFS= read -r window <&3
+    printf '%s\n' "$window" >>"$run/load.jsonl"
+    printf '%s\n' "$window" | jq -e --argjson rate "$rate" '
+        .event=="window" and .elapsed_seconds==10 and
+        (.completed_window.counts | .sent >= $rate*9 and .good == .sent)'
+fi
 cat <&3 >>"$run/load.jsonl" &
 reader=$!
 exec 3<&-
-printf '%s\n' "$window" | jq -e --argjson rate "$rate" '
-    .event=="window" and .elapsed_seconds==10 and
-    (.completed_window.counts | .sent >= $rate*9 and .good == .sent)'
 date -u +%FT%TZ >"$run/trigger"
 case "$1" in
+    node)
+        . infra/local/lab/node.sh
+        worker=$(jq -er '.items[0].spec.nodeName' "$run/before")
+        restart_worker "$worker" >"$run/restart"
+        ;;
     fault|migration)
         pod=$(jq -er '.items[0].metadata.name | select(startswith("api-"))' "$run/before")
         uid=$(jq -er '.items[0].metadata.uid' "$run/before")
@@ -71,7 +90,7 @@ case "$1" in
         kubectl delete pod "$pod" --wait --timeout=60s
         kubectl rollout status deployment/api --timeout=90s
         ;;
-    rollout)
+    rollout|websocket)
         kubectl rollout restart deployment/api
         kubectl rollout status deployment/api --timeout=120s
         # Deployment availability can precede completion of preStop on the last old pod.
@@ -99,11 +118,18 @@ if [ "$1" = scale ]; then
     kubectl wait --for=jsonpath='{.status.readyReplicas}'=3 deployment/api --timeout=300s
     kubectl get hpa api -o json >"$run/recovered"
     jq -e '.status.desiredReplicas == 3' "$run/recovered"
+elif [ "$1" = node ]; then
+    kubectl wait --for=condition=Ready pod -l "$selector" --timeout=90s
+    kubectl get pods -o json -l "$selector" >"$run/recovered"
+    jq -e --arg node "$worker" '
+        any(.items[]; .spec.nodeName==$node and .status.containerStatuses[0].ready)' "$run/recovered"
+    jq -es '[.[]|select(.event=="window")][-3:] |
+        length==3 and all(.[]; .completed_window.counts | .sent>=144 and .good==.sent)' "$run/load.jsonl"
 else
     jq -e --slurpfile old "$run/before" --arg mode "$1" '
         [.items[]|select(any(.status.conditions[]; .type=="Ready" and .status=="True"))|.metadata.uid] as $new |
         ($new|length) >= 3 and
-        (([$old[0].items[].metadata.uid] - $new)|length) >= (if $mode=="rollout" then 3 else 1 end)' "$run/after"
+        (([$old[0].items[].metadata.uid] - $new)|length) >= (if $mode=="rollout" or $mode=="websocket" then 3 else 1 end)' "$run/after"
     if [ "$1" = migration ]; then
         mongo_command "$mongo_uri" lean4human '{"count":"proofProblems","query":{"labFixture":"catalog-v1","tagKeyAliases":[]}}' >"$run/restored"
         jq -e '.ok==1 and .n==10000' "$run/restored"

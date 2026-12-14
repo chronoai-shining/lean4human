@@ -118,3 +118,32 @@ pub fn expected_body_status(status: u16, vote: bool, socket: bool, denial: bool)
 pub fn receipt(sequence: u64, length: u64, valid_epoch: bool, valid_ids: bool) -> bool {
     valid_epoch && valid_ids && sequence <= 9_007_199_254_740_991 && length == sequence.min(128)
 }
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (2 <= connections <= 512 && 1 <= seconds <= 900),
+))]
+pub fn socket_budget(connections: usize, seconds: u64) -> bool {
+    (2..=512).contains(&connections) && (1..=900).contains(&seconds)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (same_epoch && next >= previous),
+))]
+pub fn receipt_progress(same_epoch: bool, previous: u64, next: u64) -> bool {
+    same_epoch && next >= previous
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    (r == 2) == (lost == 0 && recovered == 0),
+    (r == 0) == (1 <= lost <= 3 && lost == recovered),
+    r <= 2,
+))]
+pub fn socket_exit(lost: u32, recovered: u32) -> u8 {
+    if lost == 0 && recovered == 0 {
+        2
+    } else if (1..=3).contains(&lost) && lost == recovered {
+        0
+    } else {
+        1
+    }
+}

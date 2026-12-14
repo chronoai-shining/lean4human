@@ -5,6 +5,8 @@ umask 077
 : "${LAB_STATE:?}" "${LAB_API_IMAGE:?}" "${LAB_WEB_IMAGE:?}"
 here=infra/local/lab/identity
 . infra/local/lab/identity/https.sh
+. infra/local/lab/storage/common.sh
+. infra/local/lab/identity/material.sh
 export L4H_STATE="$LAB_STATE/identity"
 mkdir -p "$L4H_STATE/keys"
 work=$(mktemp -d "$L4H_STATE/bootstrap.XXXXXX")
@@ -14,7 +16,8 @@ trap 'exit 130' INT TERM HUP
 # Only the public root enters the pods. Keep the CA key off the cluster.
 ca=$LAB_STATE/ca.crt
 key=$L4H_STATE/ca.key
-if [ ! -e "$ca" ] && [ ! -e "$key" ]; then
+identity_bootstrap
+if [ "$bootstrap" = yes ]; then
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
         -subj "/CN=Lean4Human isolated lab" -days 365 -keyout "$key" -out "$ca" \
         -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' -addext 'keyUsage=critical,keyCertSign'
@@ -28,18 +31,20 @@ openssl x509 -req -in "$work/tls.csr" -CA "$ca" -CAkey "$key" -days 7 -out "$wor
     -set_serial "0x$(openssl rand -hex 15)" -extfile "$work/ext"
 openssl verify -CAfile "$ca" -purpose sslserver "$work/tls.crt"
 
-apply_config() {
-    kubectl create "$@" --dry-run=client -o yaml >"$work/object.yaml"
-    kubectl apply --server-side -f "$work/object.yaml"
-}
-apply_config secret tls lab-tls --cert="$work/tls.crt" --key="$work/tls.key"
-cp "$work/tls.crt" "$L4H_STATE/tls.crt"
-apply_config configmap lab-root --from-file="ca.crt=$ca"
-if [ ! -e "$L4H_STATE/encryption" ]; then
+if [ "$bootstrap" = yes ]; then
+    kubectl create configmap lab-root --from-file="ca.crt=$ca"
     openssl rand -hex 32 >"$work/raw"
     tr -d '\n' <"$work/raw" >"$L4H_STATE/encryption"
+    kubectl create secret generic nyxid-config --from-file="ENCRYPTION_KEY=$L4H_STATE/encryption"
+    kubectl create secret tls lab-tls --cert="$work/tls.crt" --key="$work/tls.key"
+else
+    kubectl create secret tls lab-tls --cert="$work/tls.crt" --key="$work/tls.key" \
+        --dry-run=client -o json >"$work/tls.json"
+    jq --arg version "$tls_version" '{metadata:{resourceVersion:$version},data}' \
+        "$work/tls.json" >"$work/patch.json"
+    kubectl patch secret/lab-tls --type=merge --patch-file "$work/patch.json"
 fi
-apply_config secret generic nyxid-config --from-file="ENCRYPTION_KEY=$L4H_STATE/encryption"
+cp "$work/tls.crt" "$L4H_STATE/tls.crt"
 kubectl apply -f "$here/issuer.yaml"
 issuer=$(kubectl -n kube-system get service l4h-lab-issuer -o jsonpath='{.spec.clusterIP}')
 kubectl apply -f "$here/nyxid.yaml"
@@ -47,13 +52,14 @@ kubectl rollout status deployment/nyxid --timeout=240s
 lab_curl -fsS --max-time 15 "$nyx/.well-known/openid-configuration" -o "$work/oidc"
 jq -e --arg issuer "$nyx" '.issuer == $issuer and
     ([.authorization_endpoint,.token_endpoint,.jwks_uri] | all(startswith($issuer + "/")))' "$work/oidc"
-if [ ! -s "$L4H_STATE/api.env" ]; then
+if [ "$bootstrap" = yes ]; then
     sh infra/local/setup.sh lab
+    kubectl create secret generic lab-oauth --from-env-file="$L4H_STATE/api.env"
 fi
-apply_config secret generic lab-oauth --from-env-file="$L4H_STATE/api.env"
 version=$(kubectl get secret/lab-oauth -o jsonpath='{.metadata.resourceVersion}')
 sed -e "s|ISSUER_IP|$issuer|" -e "s|API_IMAGE|$LAB_API_IMAGE|" -e "s|WEB_IMAGE|$LAB_WEB_IMAGE|" \
     -e "s|CONFIG_VERSION|$version|" "$here/app.yaml" >"$work/app.yaml"
 kubectl apply -f "$work/app.yaml"
 kubectl rollout status deployment/api --timeout=240s
 kubectl rollout status deployment/web --timeout=150s
+kubectl apply -f infra/local/lab/hpa.yaml

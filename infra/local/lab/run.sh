@@ -13,11 +13,8 @@ dir="$LAB_STATE/results"
 mkdir -p "$dir"
 run=$(mktemp -d "$dir/$profile.XXXXXX")
 printf 'Lab evidence %s\n' "$run"
-git rev-parse HEAD >"$run/revision"
-git status --porcelain >"$run/worktree"
-kubectl get deploy api web -o json >"$run/deployments"
-jq -e '[.items[]|{deployment:.metadata.name,
-    images:[.spec.template.spec.containers[].image],ready:.status.readyReplicas}] | select(length==2)' "$run/deployments" >"$run/images.json"
+. infra/local/lab/images.sh
+record_images "$run"
 kubectl top pods >"$run/start.txt"
 rc=0
 target=.chrono-harness/state/lab-load/cargo

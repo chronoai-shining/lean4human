@@ -1,6 +1,7 @@
 mod client;
 mod policy;
 mod report;
+mod websocket;
 
 use anyhow::{bail, ensure, Result};
 use client::{Lab, Route, TIMEOUT};
@@ -104,9 +105,21 @@ async fn stage(
     Ok(stats)
 }
 
-// verus-boundary 347bcb5b589fb6126dbc8833ea54b29c2e1360e904d3790b1135689fd11eaa87 Read CLI inputs and vote summaries, emit phase reports and use combine for aggregate exit status.
+// verus-boundary 701cb683aa834c7062ae0e7c6a9257ca397fd6c58af796963a9fd1d18cbbc01c Read CLI inputs, dispatch WebSocket or mixed traffic, emit phase reports and combine the results.
 async fn run() -> Result<u8> {
     let args: Vec<_> = env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "websocket") {
+        ensure!(
+            args.len() == 4,
+            "expected websocket, CA, connection count, duration in seconds"
+        );
+        return websocket::exercise(
+            Lab::open(&args[1], None)?,
+            args[2].parse()?,
+            args[3].parse()?,
+        )
+        .await;
+    }
     ensure!(
         matches!(args.len(), 4 | 5),
         "expected profile, CA, base RPS, stage seconds and optional voter JSON"
