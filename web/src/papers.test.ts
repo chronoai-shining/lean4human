@@ -3,6 +3,61 @@ import assert from 'node:assert/strict'
 import { paperHref, paperReturnHref, parsePaperRoute, treePath, type PaperDirectoryRoute } from './paperRoutes.ts'
 import { watchPaperRefresh } from './usePaperRefresh.ts'
 import { archiveReading, catalogUrl } from './paperLocations.ts'
+import { discoveryUrl, changeFilter, discoveredWorks, referenceText, updateUrl, followFilter, panelRoute } from './paperDiscoveryModel.ts'
+
+test('daily feeds contain only selected public terms and never carry reader state or a page cursor', () => {
+  const query='?discover=1&panel=updates&day=2026-12-15&kind=proved&category=math.NT&locale=zh&cursor=page&subject=private&group=source'
+  const route=parsePaperRoute('papers',query)!.directory!
+  assert.ok(route.view==='works')
+  assert.equal(updateUrl(route,'en','.atom'),'/api/v1/paper-discovery/updates.atom?category=math.NT&kind=proved&day=2026-12-15&locale=en')
+  assert.equal(followFilter(route),'category=math.NT')
+  assert.deepEqual(panelRoute(route,''),{view:'works',discovery:'category=math.NT&group=source',q:undefined})
+  assert.equal(followFilter({...route,view:'work',workId:'abc'}),'workId=abc')
+  assert.equal(updateUrl({...route,discovery:'panel=following'},'zh'),'/api/v1/account/paper-follows/updates?locale=zh&cursor=page')
+})
+
+test('a new filter resets both page cursors while detail never forwards list pagination', () => {
+  const route = { view:'works', q:'A & B', discovery:'group=category&category=math.NT&facetCursor=f&facetQ=ma', cursor:'c' } as const
+  const changed=changeFilter(route,'category','math.CA',true)
+  assert.equal(changed.cursor, undefined)
+  assert.equal(new URLSearchParams(changed.discovery).has('facetCursor'), false)
+  const detail = new URL(discoveryUrl({...route,view:'work',workId:'fixed',problemCursor:'p'},'zh'),'https://app.test')
+  assert.deepEqual([...detail.searchParams], [['category','math.NT'],['q','A & B'],['locale','zh'],['problemCursor','p']])
+  const removed=changeFilter(changed,'category','math.NT',true)
+  assert.deepEqual(new URLSearchParams(removed.discovery).getAll('category'),['math.CA'])
+})
+
+test('original citation keeps ordered names and escapes TeX, fallback never invents a title or authors', () => {
+  const data = referenceText({title:'A & {B} $x_1$ 100%',authors:[{name:'Kovač'},{name:'Wu'}],doi:'10.1234/x'},'unrelated')
+  assert.ok(data.bibtex?.includes('{Kovač} and {Wu}'))
+  assert.ok(data.bibtex?.includes('A \\& \\{B\\} \\$x\\_1\\$ 100\\%'))
+  assert.ok(!data.plain.includes('unrelated'))
+  assert.deepEqual(referenceText({},'raw book'),{plain:'raw book'})
+})
+
+test('discovery never presents an untrusted reference as an executable link', () => {
+  const minimal={id:'abc',title:'X',identityConfirmed:true,roundCount:0,sourceUrl:null,
+    problemCounts:{proved:1,unproved:0,disproved:0,unknown:0},matchedProblemCount:1,matchedProblemIds:['p'],
+    matchKind:'all',missing:[],metadata:{}}
+  const page={total:1,works:[minimal],nextCursor:null,facets:{}}
+  assert.ok(discoveredWorks.safeParse(page).success)
+  const metadata={references:[{citation:'x',url:'javascript:alert(1)'}]}
+  assert.ok(!discoveredWorks.safeParse({...page,works:[{...minimal,metadata}]}).success)
+})
+
+test('discovery search keeps multi-selects on language changes and return from the fixed source', () => {
+  const input = '?discover=1&category=math.NT&category=math.CA&problemStatus=unproved&author=Kova%C4%8D&q=2406.17593v1&cursor=c2'
+  const list = parsePaperRoute('papers', input)!
+  const zh = new URL(paperHref('zh', list), 'https://example.org')
+  assert.deepEqual(zh.searchParams.getAll('category'), ['math.NT', 'math.CA'])
+  const work = parsePaperRoute('papers/works/key', input + '&problemCursor=p2')!
+  const en = new URL(paperHref('en', work), zh)
+  for (const key of ['category','problemStatus','author','q','cursor']) {
+    assert.deepEqual(en.searchParams.getAll(key), new URLSearchParams(input).getAll(key))
+  }
+  assert.equal(en.searchParams.get('problemCursor'), 'p2')
+  assert.equal(paperHref('zh', parsePaperRoute('papers','?q=plain&category=x')!), '/zh/papers?q=plain')
+})
 
 test('historical PDFs bind to the public work and exact edition, never infer missing pages', () => {
   const base = 'https://cdn.unidrop.io/paper-stage/lean4human/'

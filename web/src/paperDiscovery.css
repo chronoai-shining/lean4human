@@ -1,0 +1,63 @@
+.discovery-entry, .discovery-navigation, .discovery-navigation h2, .discovery-links, .discovery-links a, .discovery-byline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+}
+.discovery-entry {
+  width: fit-content;
+  margin: .7rem 0 .7rem auto;
+  font-size: .9rem;
+}
+.discovery-navigation { justify-content: space-between; }
+.discovery-navigation h2 { font-size: 1.15rem; margin-block: .5rem; }
+.discovery { margin-block: 1rem; overflow-wrap: anywhere; }
+.discovery summary, .discovery-bib summary { cursor: pointer; padding-block: .6rem; color: var(--text-accent); }
+.discovery-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,14rem),1fr)); gap: .8rem; align-items: end; }
+.discovery-grid label { color: var(--muted); font-size: .88rem; }
+.discovery-grid :is(select,input:not([type=checkbox])), .discovery-facet input[type=search], .discovery-reference textarea {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: .65rem;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 5px;
+  font: inherit;
+  color: var(--fg);
+}
+.discovery-grid input[type=checkbox] { accent-color: var(--accent); }
+.discovery-links:not(:empty), .discovery-byline:not(:empty) { margin-block: .7rem; }
+.discovery-links a, .discovery-facet nav a {
+  min-width: 0;
+  padding: .35rem .6rem;
+  color: var(--fg);
+  font-size: .86rem;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+.discovery-facet { border-top: 1px solid var(--gold-border); padding-top: 1rem; }
+.discovery-facet nav, .discovery-facet form { display: flex; gap: .4rem; align-items: center; }
+.discovery-facet nav { flex-wrap: wrap; }
+.discovery-facet form { margin-top: .7rem; max-width: 22rem; }
+.discovery-facet form button { color: var(--fg); background: transparent; border: none; padding: .6rem; cursor:pointer; }
+.discovery-facet form a { white-space: nowrap; }
+.discovery-facet nav a { background: transparent; border-color: transparent; color: var(--muted); }
+.discovery-links a[aria-current], .discovery-facet nav a[aria-current], .discovery-links a:hover {
+  border-color: var(--gold-border);
+  color: var(--text-accent);
+  background: var(--gold-soft);
+}
+.discovery-links b { color: var(--muted); font-variant-numeric: tabular-nums; }
+.discovery-byline { font-size: .9rem; color: var(--muted); gap: .45rem 1rem; overflow-wrap: anywhere; }
+.discovery-reference textarea { font: .875rem/1.6 monospace; resize: vertical; }
+.discovery-reference button { margin: .5rem .75rem .5rem 0; }
+.discovery-bib { min-width: 0; line-height: 1.6; overflow-wrap: anywhere; }
+.discovery-bib details { max-width: 78ch; }
+.work-list .work-evidence a { overflow-wrap: anywhere; }
+@media(max-width: 640px) {
+  .discovery-links a, .discovery-facet nav a { padding: .55rem; }
+  .discovery-grid { grid-template-columns: minmax(0,1fr); }
+}

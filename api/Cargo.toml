@@ -43,6 +43,7 @@ time = { version = "0.3", features = ["parsing"] }
 summer = "0.7.2"
 summer-web = { version = "0.7.3", default-features = false, features = ["ws"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
+unicode-normalization = "0.1"
 url = { version = "2", features = ["serde"] }
 utoipa = { package = "meteroid-utoipa", version = "6.0", features = ["axum_extras"] }
 validator = { version = "0.21", features = ["derive"] }

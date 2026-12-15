@@ -1,4 +1,5 @@
 //! Public works group visible round receipts and ready problem sources, including protocol and system specifications.
+pub(crate) mod discovery;
 pub(super) mod tree;
 use super::community::text_field;
 use super::*;
@@ -24,28 +25,35 @@ pub(super) struct Detail {
 
 // Normalize the ready problem's direct references into rows with the same
 // keys as public round receipts. Never infer a work from a problem title.
-// verus-boundary 7260884febc39a403d7eb797cc633d2ef92331f61f263d8c080c77634b3d65ef Builds the MongoDB plan projecting work keys and original reference coordinates from ready problem records.
+// verus-boundary 3d08128d9aa7f3db059cca771bc7a9ac2b62b7a2649780631e028c341f591e32 Delegate the original ready-reference plan to direct_projection with no extra output fields.
 fn direct_rows(locale: &str, work: Option<&str>) -> Vec<Document> {
+    direct_projection(locale, work, Document::new())
+}
+
+// verus-boundary 89fdb020d2ca98f8a2a737d46c62181ae5d20ec17e07836f66c3296b7d66cee2 Build the ready-reference MongoDB projection with optional fields for the Paper discovery reader.
+fn direct_projection(locale: &str, work: Option<&str>, extra: Document) -> Vec<Document> {
     let mut filter = problems::ready();
     if let Some(id) = work {
         // Provisional keys have a problem-scoped suffix; the final selection
         // below checks the complete key.
         filter.insert("workSources.id", id.split('.').next().unwrap_or(id));
     }
+    let mut projection = doc! {"_id":0,"kind":{"$literal":"problem"},"key":"$problemId",
+    "work":{"$cond":["$workSources.confirmed","$workSources.id",{"$concat":["$workSources.id",".","$problemId"]}]},
+    "confirmed":"$workSources.confirmed","citationKey":"$workSources.citationKey","url":"$workSources.url",
+    "reference":{"locale":{"$literal":locale},"text":{"citation":"$ref.citation",
+        "locator":"$ref.locator","translations":"$ref.translations"}},
+    "label":{"$ifNull":[format!("$ref.translations.{locale}.citation"),"$ref.translations.en.citation",
+        "$ref.citation","$workSources.citationKey","$problemId"]},
+    "citationTerms":{"$concat":[{"$ifNull":["$ref.citation",""]}," ",{"$ifNull":["$ref.translations.en.citation",""]}," ",{"$ifNull":["$ref.translations.zh.citation",""]}]},
+    "locator":{"$ifNull":[format!("$ref.translations.{locale}.locator"),"$ref.translations.en.locator","$ref.locator",Bson::Null]},
+    "title":problems::translated(locale,"title","$title"),"status":{"$ifNull":["$publicEvidence.status","unknown"]}};
+    projection.extend(extra);
     vec![
         doc! {"$match":filter},
         doc! {"$unwind":"$workSources"},
         doc! {"$set":{"ref":{"$arrayElemAt":["$references","$workSources.ref"]}}},
-        doc! {"$project":{"_id":0,"kind":{"$literal":"problem"},"key":"$problemId",
-        "work":{"$cond":["$workSources.confirmed","$workSources.id",{"$concat":["$workSources.id",".","$problemId"]}]},
-        "confirmed":"$workSources.confirmed","citationKey":"$workSources.citationKey","url":"$workSources.url",
-        "reference":{"locale":{"$literal":locale},"text":{"citation":"$ref.citation",
-            "locator":"$ref.locator","translations":"$ref.translations"}},
-        "label":{"$ifNull":[format!("$ref.translations.{locale}.citation"),"$ref.translations.en.citation",
-            "$ref.citation","$workSources.citationKey","$problemId"]},
-        "citationTerms":{"$concat":[{"$ifNull":["$ref.citation",""]}," ",{"$ifNull":["$ref.translations.en.citation",""]}," ",{"$ifNull":["$ref.translations.zh.citation",""]}]},
-        "locator":{"$ifNull":[format!("$ref.translations.{locale}.locator"),"$ref.translations.en.locator","$ref.locator",Bson::Null]},
-        "title":problems::translated(locale,"title","$title"),"status":{"$ifNull":["$publicEvidence.status","unknown"]}}},
+        doc! {"$project":projection},
     ]
 }
 
