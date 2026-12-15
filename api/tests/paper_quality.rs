@@ -23,6 +23,67 @@ fn work_id(i: usize) -> String {
     crate::auth::sha256(&format!("doi:10.1234/distinct{i}"))
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn paper_discovery_supplement_options_cover_every_search_page() {
+    let (app, _server) = fixture_on(mongo_settings()).await;
+    let paper = create(&app, "author", 'b').await;
+    let mut input = supplement(&paper);
+    input["metadata"] =
+        json!({"title":"Geometry","categories":["math.NT"],"authors":[{"name":"Éva"}]});
+    let saved = expect(
+        &app,
+        M::POST,
+        SUPPLEMENTS,
+        &agent("author"),
+        input.clone(),
+        200,
+    )
+    .await;
+    seed(&app, 0, 220).await;
+    let headers = HeaderMap::new();
+    let query = format!("{DISCOVERY}?q=metry&facet=category");
+    let mut page = expect(&app, M::GET, &query, &headers, Value::Null, 200).await;
+    let mut ids = Vec::new();
+    for n in 0..2 {
+        assert_eq!(page["total"], 23);
+        assert!(page["facets"]["category"]["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["key"] == "math.NT" && v["count"] == 1));
+        ids.extend(
+            page["works"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|w| w["id"].as_str().unwrap().to_owned()),
+        );
+        if n == 0 {
+            let next = format!("{query}&cursor={}", page["nextCursor"].as_str().unwrap());
+            page = expect(&app, M::GET, &next, &headers, Value::Null, 200).await;
+        }
+    }
+    let mut expected: Vec<_> = (0..220).step_by(10).map(work_id).collect();
+    expected.push(saved["workId"].as_str().unwrap().to_owned());
+    expected.sort();
+    assert_eq!(ids, expected);
+    let author = format!("{DISCOVERY}?q=E%CC%81va&facet=category");
+    assert_eq!(
+        expect(&app, M::GET, &author, &headers, Value::Null, 200).await["total"],
+        1
+    );
+    input["requestId"] = json!(uuid::Uuid::new_v4().to_string());
+    input["expectedVersion"] = json!(1);
+    input["withdraw"] = json!(true);
+    input.as_object_mut().unwrap().remove("metadata");
+    expect(&app, M::POST, SUPPLEMENTS, &agent("author"), input, 200).await;
+    let current = expect(&app, M::GET, &query, &headers, Value::Null, 200).await;
+    assert_eq!(current["total"], 22);
+    assert_eq!(current["facets"]["category"]["options"], json!([]));
+    app.store.db.drop().await.unwrap();
+}
+
 // Keep the #1505 DOI distribution. Compute expectations independently of the source writer.
 async fn seed(app: &App, start: usize, rows: usize) {
     let problems = app
@@ -94,8 +155,16 @@ impl Page<'_> {
                 && rows.iter().any(|row| {
                     row["metadata"] != json!({}) || row.get("metadataSource") != Some(&Value::Null)
                 }))
-            || (self.url.query_pairs().any(|(key, _)| key == "facet")
+            || (self
+                .url
+                .query_pairs()
+                .any(|(key, value)| key == "facet" && value == "problemSubject")
                 && !body["facets"]["problemSubject"]["options"].is_array())
+            || (self
+                .url
+                .query_pairs()
+                .any(|(key, value)| key == "facet" && value == "category")
+                && !body["facets"]["category"]["options"].is_array())
             || !valid_cursor
             || rows.len() != end - self.offset
             || rows
@@ -202,12 +271,22 @@ async fn directory_cost_and_visibility() {
         if rows == 10000 || full.is_none() {
             let width = if rows == 10000 { 8 } else { 1 };
             cases.extend(
-                ["search", "last", "exact", "empty", "filters", "facet"].map(|name| (name, width)),
+                [
+                    "search",
+                    "page-search",
+                    "last",
+                    "exact",
+                    "empty",
+                    "filters",
+                    "facet",
+                ]
+                .map(|name| (name, width)),
             );
         }
         for (case, concurrency) in cases {
             let (query, expected, offset) = match case {
                 "search" => ("&q=Geometry", search.as_slice(), 0),
+                "page-search" => ("&q=Geometry&facet=category", search.as_slice(), 0),
                 "last" => ("", ids.as_slice(), rows - 20),
                 "exact" => ("&q=10.1234%2Fdistinct0", exact.as_slice(), 0),
                 "empty" => ("&q=AbsentArticle", &[][..], 0),
@@ -221,7 +300,7 @@ async fn directory_cost_and_visibility() {
             };
             for path in [WORKS, DISCOVERY] {
                 if (old_only && path == DISCOVERY)
-                    || (path == WORKS && matches!(case, "filters" | "facet"))
+                    || (path == WORKS && matches!(case, "filters" | "facet" | "page-search"))
                 {
                     continue;
                 }

@@ -10,6 +10,26 @@ const TAKEN: ApiError = ApiError(StatusCode::CONFLICT, "doi_in_use");
 const WORKS: &str = "paperWorkIdentities";
 const HISTORY: &str = "paperSupplementReceipts";
 
+// Read only keys from the primary index. Above the limit the caller uses its
+// single full pass instead of issuing an unbounded second $in query.
+// verus-boundary 475a2f93fe2616d0127f6060874af18141ddba0e865dbaff2b4440462b3892d7 Read a bounded set of supplement work keys without returning any private records.
+pub(super) async fn search_keys(app: &App, limit: i64) -> Result<Vec<String>> {
+    let mut cursor = app
+        .store
+        .durable_collection(WORKS)
+        .find(doc! {})
+        .projection(doc! {"_id":1})
+        .sort(doc! {"_id":1})
+        .limit(limit)
+        .max_time(std::time::Duration::from_secs(15))
+        .await?;
+    let mut ids = Vec::new();
+    while let Some(row) = cursor.try_next().await? {
+        ids.push(row.get_str("_id").map_err(|_| DATA)?.to_owned());
+    }
+    Ok(ids)
+}
+
 // Return only possible work keys. The caller must re-read visible() for
 // current grants and exact citation evidence before displaying a result.
 // verus-boundary 1b1f6a4369b46383cd00b54fdda5106bbc28d8c22f9563e92dde641911728858 Read possible work keys from current supplement heads and DOI fields before the public grant check.

@@ -65,12 +65,13 @@ fn editions(locale: &str, work: Option<&str>) -> Vec<Document> {
     stages
 }
 
-// verus-boundary 2f7b983487b0f04ff5f2c0c375f95d1a9fd5ac49a13c3d965d43fb3bb5209ad5 Join public sources to ready problem fields in the MongoDB pipeline, respecting tree_access.
+// verus-boundary 436e6bfe7562b3ccdaa1cedb8865826f29b21c4f7094b134f3c108991962c31f Join public sources to ready problem fields in the MongoDB pipeline, respecting tree_access.
 fn pipeline(
     s: &Search,
     paused: bool,
     detail: Option<&str>,
     candidates: Option<&[String]>,
+    filters_only: bool,
 ) -> Vec<Document> {
     let id = detail.or_else(|| s.has("workId").then(|| s.get("workId")));
     let mut receipts = rounds(id);
@@ -105,6 +106,24 @@ fn pipeline(
         fields.insert("decision", doc! {"$first":"$decision"});
     }
     let mut rows = direct_projection(s.locale, id, doc! {"ready":&fields});
+    if filters_only {
+        let requested = |key: &str| s.has(key) || s.values("facet").iter().any(|v| v == key);
+        let mut projection = doc! {"work":1,"key":1,"kind":1,"citationKey":1,"url":1,
+        "ready.status":1,"directFilter":{"$literal":true}};
+        if ["problemSubject", "form", "collection"]
+            .into_iter()
+            .any(requested)
+        {
+            projection.extend(doc! {"ready.tags":1,"ready.aliases":1});
+        }
+        if requested("background") {
+            projection.insert("ready.roles", 1);
+        }
+        if requested("contribution") {
+            projection.insert("ready.contribution", 1);
+        }
+        rows.push(doc! {"$project":projection});
+    }
     if decisions {
         rows.insert(1, updates::decision_lookup());
     }
@@ -132,7 +151,7 @@ fn pipeline(
     rows
 }
 
-// verus-boundary fcc48cf5f44cca3ce0d8136e50df942c60485223ccb02ee97eca8c9c1fb706fb Decode editorial labels, published roles, aliases and verified contribution keys into the catalog tag protocol.
+// verus-boundary 8f992d5a45beff2a8cfa4388ba23974227245327b366d0800ca294a9eb5193f9 Decode editorial labels, published roles, aliases and verified contribution keys into the catalog tag protocol.
 fn labels(ready: &Value) -> Vec<Label> {
     let mut out = Vec::new();
     for value in array(&ready["tags"]) {
@@ -164,7 +183,9 @@ fn labels(ready: &Value) -> Vec<Label> {
         r.as_str()
             .is_some_and(|key| key != "unknown" && tags::system_key(TagCategory::Background, key))
     });
-    for tag in tags::system_tags() {
+    static SYSTEM_TAGS: std::sync::LazyLock<Vec<Tag>> =
+        std::sync::LazyLock::new(|| tags::system_tags().collect());
+    for tag in SYSTEM_TAGS.iter() {
         let group = match tag.category {
             TagCategory::Status if ready["status"] == tag.key => "problemStatus",
             TagCategory::Contribution if ready["contribution"] == tag.key => "contribution",
@@ -177,7 +198,7 @@ fn labels(ready: &Value) -> Vec<Label> {
         };
         out.push(Label {
             group,
-            tag,
+            tag: tag.clone(),
             aliases: Vec::new(),
         });
     }
@@ -188,10 +209,24 @@ fn labels(ready: &Value) -> Vec<Label> {
 }
 
 impl Work {
-    // verus-boundary c34112f8a725b30859b52545ee02056bcedc6822347f073029daff78481bd597 Decode the projected BSON rows and serialize public references, pseudonyms and deduplicated ready problem locations.
+    // verus-boundary 159599e32c2ace55a468e94aa61f7e34b84b9e5889ee563e40a8d9cd16b48074 Decode the projected BSON rows and serialize public references, pseudonyms and deduplicated ready problem locations.
     fn push(&mut self, row: &Document) -> Result<()> {
         let key = text_field(row, "key")?;
         let kind = text_field(row, "kind")?;
+        if row.get_bool("directFilter").unwrap_or(false) {
+            let ready = serde_json::to_value(row.get_document("ready").map_err(|_| DATA)?)
+                .map_err(|_| DATA)?;
+            self.problems
+                .entry(key.to_owned())
+                .or_insert_with(|| Problem {
+                    labels: labels(&ready),
+                    ..Default::default()
+                });
+            self.records
+                .push(json!({"identity":row.get_str("citationKey").ok(),
+                "source":{"sourceUrl":row.get_str("url").ok()}}));
+            return Ok(());
+        }
         let mut data = plain_row(row)?;
         let mut source = json!({"workId":self.id,"sourceUrl":data["sourceUrl"].as_str().or_else(||data["url"].as_str()),
             "locator":data["locator"]});
@@ -314,12 +349,23 @@ impl Work {
     }
 }
 
-// verus-boundary 8bcaf03bddb007e7e5f5857474be4ee98294f48142d24cce8abfcc31cd2de641 Execute the public MongoDB aggregation and attach only supplements passing the verified coordinate rule.
+// verus-boundary 6d820a03b65ce710cf1f0efb6019ec2057f9a377563ff54905154575a327ce8c Execute the public MongoDB aggregation and attach only supplements passing the verified coordinate rule.
 pub(super) async fn load(
     app: &App,
     s: &Search,
     detail: Option<&str>,
     candidates: Option<&[String]>,
+) -> Result<Vec<Work>> {
+    read_catalog(app, s, detail, candidates, false).await
+}
+
+// verus-boundary f0bc6ff5739019d8d2c9bc37a83e27a56218a901e6a40484388233b8b7fdecb8 Read public records for filtering or detail and authorize supplements at their fixed coordinates.
+async fn read_catalog(
+    app: &App,
+    s: &Search,
+    detail: Option<&str>,
+    candidates: Option<&[String]>,
+    filters_only: bool,
 ) -> Result<Vec<Work>> {
     if candidates.is_some_and(|ids| ids.is_empty()) {
         return Ok(Vec::new());
@@ -327,7 +373,13 @@ pub(super) async fn load(
     let concern = work_sources::prepare(app).await?;
     let collection = app.store.durable_collection("proofProblems");
     let mut cursor = collection
-        .aggregate(pipeline(s, app.paper_trees_paused, detail, candidates))
+        .aggregate(pipeline(
+            s,
+            app.paper_trees_paused,
+            detail,
+            candidates,
+            filters_only,
+        ))
         .read_concern(concern.clone())
         .max_time(Duration::from_secs(15))
         .await?;
@@ -425,8 +477,8 @@ pub(super) async fn cross_sources(
 
 // Only unfiltered ID-order pages may be sliced before matching. A round or a
 // consenting edition contributes its own work key even when no receipt is ready.
-// verus-boundary b9d1e780078708f2ef3145713564f35cbad4c73734950cfa0be77657845c482b Read a bounded page and total of distinct ready reference, public round and authorized tree keys.
-async fn page_keys(app: &App, s: &Search) -> Result<(Vec<String>, u64)> {
+// verus-boundary 88af918460b9675d0f26db6113b653f51e57ea4204803a39c4da2069cf2de988 Read a bounded page and total of distinct ready reference, public round and authorized tree keys.
+async fn page_keys(app: &App, s: &Search, excluded: &[String]) -> Result<(Vec<String>, u64)> {
     let mut stages = direct_rows(s.locale, None);
     stages.push(doc! {"$project":{"_id":0,"work":1}});
     stages.push(doc!{"$unionWith":{"coll":"papers","pipeline":[
@@ -435,6 +487,9 @@ async fn page_keys(app: &App, s: &Search) -> Result<(Vec<String>, u64)> {
         let mut editions = tree::roots(None, None, s.locale);
         editions.push(doc! {"$project":{"_id":0,"work":"$workSource.id"}});
         stages.push(doc! {"$unionWith":{"coll":"papers","pipeline":editions}});
+    }
+    if !excluded.is_empty() {
+        stages.push(doc! {"$match":{"work":{"$nin":excluded}}});
     }
     stages.push(doc! {"$group":{"_id":"$work"}});
     stages.push(doc!{"$facet":{"ids":page("_id",s.has("cursor").then(||s.get("cursor"))),"total":[{"$count":"n"}]}});
@@ -457,6 +512,67 @@ async fn page_keys(app: &App, s: &Search) -> Result<(Vec<String>, u64)> {
         .transpose()?
         .unwrap_or_default();
     Ok((ids, total as u64))
+}
+
+// A word in the folded phrase must occur in a source field, unless that
+// field needs Unicode normalization. Keep those fields for the Rust check.
+// verus-boundary bdd1194e8c136c197cf714d2d2df4b8127212745a4d13bbef259c41a634650d3 Project candidate literal citation, identity and source fields from ready references, public rounds and consenting roots.
+async fn text_keys(app: &App, s: &Search, excluded: &[String]) -> Result<(Vec<String>, u64)> {
+    let mut ids = BTreeSet::new();
+    let word = s
+        .needle
+        .split_whitespace()
+        .filter(|w| w.is_ascii())
+        .max_by_key(|w| w.len());
+    let pattern = word.map_or_else(
+        || r"[^\x00-\x7f]".to_owned(),
+        |w| format!(r"{}|[^\x00-\x7f]", problems::literal_regex(w)),
+    );
+    let pattern = doc! {"$regex":pattern,"$options":"i"};
+    let mut stages = direct_rows(s.locale, None);
+    stages.insert(
+        0,
+        doc! {"$match":{"$or":[
+        {"references.citation":&pattern},{"references.translations.en.citation":&pattern},
+        {"references.translations.zh.citation":&pattern},{"workSources.url":&pattern},
+        {"workSources.citationKey":&pattern}]}},
+    );
+    stages.push(doc! {"$project":{"work":1,"citationTerms":1,"citationKey":1,"url":1}});
+    let source = doc! {"$project":{"_id":0,"work":"$workSource.id",
+    "citationTerms":"$workSource.title","citationKey":"$workSource.citationKey","url":"$workSource.url","sourceUrl":1}};
+    stages.push(doc! {"$unionWith":{"coll":"papers","pipeline":[
+    {"$match":corrections::public_filter(&["changes-requested"])},&source]}});
+    if publication_policy::paper_tree::tree_access(app.paper_trees_paused, true) {
+        let mut roots = tree::roots(None, None, s.locale);
+        roots.push(source);
+        stages.push(doc! {"$unionWith":{"coll":"papers","pipeline":roots}});
+    }
+    let mut cursor = app
+        .store
+        .durable_collection("proofProblems")
+        .aggregate(stages)
+        .read_concern(work_sources::prepare(app).await?)
+        .max_time(Duration::from_secs(15))
+        .await?;
+    while let Some(row) = cursor.try_next().await? {
+        if ["citationTerms", "citationKey", "url", "sourceUrl"]
+            .iter()
+            .filter_map(|field| row.get_str(field).ok())
+            .any(|value| folded(value).contains(&s.needle))
+        {
+            ids.insert(text_field(&row, "work")?.to_owned());
+        }
+    }
+    for key in excluded {
+        ids.remove(key);
+    }
+    let total = ids.len() as u64;
+    let page = ids
+        .into_iter()
+        .filter(|id| id.as_str() > s.get("cursor"))
+        .take(PAGE + 1)
+        .collect();
+    Ok((page, total))
 }
 
 // No publication writer maintains a citation token index. Limit this branch
@@ -501,14 +617,99 @@ async fn identifier_keys(app: &App, s: &Search, key: &str) -> Result<Vec<String>
     Ok(ids.into_iter().collect())
 }
 
-// verus-boundary 8a44673ca9f11539ed1a6a3475e76fcf7a6bd5549e1dc33da9a4e52e6c3b7503 Select the MongoDB page or exact identifier plan from the decoded filter and cursor fields.
+// The first page_len keys have already been counted. Supplement candidates
+// follow them and contribute only after checking live grants and metadata.
+pub(super) struct Counted {
+    pub(super) total: u64,
+    pub(super) page_len: usize,
+    pub(super) facets: Option<Facets>,
+}
+
+// verus-boundary 1b6e4eda66bf33e2405423290765c8c42a2784994d06d2c455f0bbecbba352db Select the MongoDB page or exact identifier plan from the decoded filter and cursor fields.
 pub(super) async fn candidates(
     app: &App,
     s: &Search,
-) -> Result<(Option<Vec<String>>, Option<u64>)> {
-    if s.needle.is_empty() && s.old_order() && !s.has("facet") {
-        let (ids, n) = page_keys(app, s).await?;
-        return Ok((Some(ids), Some(n)));
+) -> Result<(Option<Vec<String>>, Option<Counted>)> {
+    let metadata_only = s.values("facet").iter().all(|g| {
+        matches!(
+            g.as_str(),
+            "category" | "workSubject" | "genre" | "language" | "msc" | "object" | "method"
+        )
+    });
+    let fallback = if s.locale == "zh" {
+        "参考文献"
+    } else {
+        "reference"
+    };
+    if policy::key_page(
+        s.old_order(),
+        metadata_only,
+        !s.needle.is_empty() && fallback.contains(&s.needle),
+    ) {
+        let extra = if s.has("facet") || !s.needle.is_empty() {
+            const MAX_KEYS: usize = 1024;
+            let keys = supplements::search_keys(app, MAX_KEYS as i64 + 1).await?;
+            if keys.len() > MAX_KEYS {
+                return Ok((None, None));
+            }
+            keys
+        } else {
+            Vec::new()
+        };
+        let (mut ids, total) = if s.needle.is_empty() {
+            page_keys(app, s, &extra).await?
+        } else {
+            text_keys(app, s, &extra).await?
+        };
+        let page_len = ids.len();
+        ids.extend(extra);
+        return Ok((
+            Some(ids),
+            Some(Counted {
+                total,
+                page_len,
+                facets: None,
+            }),
+        ));
+    }
+    // Direct references supply only their identity and ready problem labels
+    // for these dimensions. Preserve the complete round and edition grants.
+    if s.params.keys().all(|k| {
+        matches!(
+            k.as_str(),
+            "locale" | "cursor" | "facet" | "facetQ" | "facetCursor" | "primaryOnly"
+        ) || PROBLEM.contains(&k.as_str())
+            || (WORK.contains(&k.as_str()) && k != "missing")
+    }) && !s.values("facet").iter().any(|k| k == "missing")
+    {
+        let works = read_catalog(app, s, None, None, true).await?;
+        let (matches, facets) = hits_and_facets(s, &works)?;
+        let total = matches.len() as u64;
+        // In default order every match has the same kind and date. The
+        // catalog's work ID order therefore matches the rendered order.
+        let (after, anchor) = if s.old_order() {
+            (s.get("cursor"), false)
+        } else if let Some((_, id)) = s.get("cursor").split_once(':') {
+            (id, true)
+        } else {
+            ("", false)
+        };
+        let ids: Vec<_> = matches
+            .into_iter()
+            .map(|hit| &hit.work.id)
+            .filter(|key| key.as_str() > after || (anchor && key.as_str() == after))
+            .take(PAGE + 1 + usize::from(anchor))
+            .cloned()
+            .collect();
+        let page_len = ids.len();
+        return Ok((
+            Some(ids),
+            Some(Counted {
+                total,
+                page_len,
+                facets: Some(facets),
+            }),
+        ));
     }
     if let Some(key) = &s.identity {
         let text = s.identifier_text();
