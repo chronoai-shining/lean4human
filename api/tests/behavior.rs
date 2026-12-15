@@ -3242,6 +3242,9 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
     app.store.db.drop().await.unwrap();
 }
 
+#[path = "vote_race.rs"]
+mod vote_race;
+
 /// Verify the work of the actual HTTP query at two ballot cardinalities. Capture
 /// its pipeline from this fixture's profiler and explain both of its indexed joins.
 #[tokio::test]
