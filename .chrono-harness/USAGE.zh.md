@@ -51,7 +51,7 @@ mise run harness-setup
 
 本仓默认接纳全部上游规则，可在 `.chrono-harness/rules.json` 按 ID 选择。根目录的工作指南默认使用简体中文。[简体中文工作指南](../CLAUDE.md) · [英文版](../CLAUDE.en.md)
 
-用 `mise exec -- chrono-pr pr-reminders` 查看本地提醒，再运行 `mise exec -- chrono-pr pr-status --pr NUMBER --head-sha SHA` 查询 GitHub。
+用 `mise exec -- chrono-pr pr-status --pr NUMBER --head-sha SHA` 查询指定提交的 GitHub 状态。操作 PR 时，如果本仓还有其他本地待办，工具会在标准错误流中附带一行提醒。无需单独查询。
 
 chrono-pr 的仓库和目标分支来自 origin。平台提供的事件或 Git 远端 HEAD 决定默认分支。PR 查询的必需检查与时限可在 `.chrono-harness/pr-policy.json` 配置。
 

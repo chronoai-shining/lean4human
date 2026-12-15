@@ -196,11 +196,13 @@ Deliver small, complete increments and verify landing. Limit concurrent work, re
 
 Default to parallel host validation and dependency-based merging. Independent PRs need no number/creation-order queue or mandatory catch-up, reconstruction or blanket rerun merely because the target advances. On GitHub, disable strict up-to-date requirements and retain the required aggregate. Every PR job checks the same pinned merge commit against its first parent and verifies that its second parent is the event head. Target pushes check the complete before/after landing DELTA; retain independent push runs. Recheck affected scope for actual conflicts, effective-input or explicit-dependency changes. Landing checks detect and prompt repair of a new tree formed after concurrent merges. This default does not guarantee identical check-time and landing trees; releases or irreversible operations needing that guarantee require an explicit validated merge executor, not default serial catch-up.
 
-When a host has adopted queryable PR reminders, use its registered entry point at task start and before completion or handoff to inspect your outstanding PRs. Follow up or hand them over according to their actual relation to the task.
+Act on relevant reminders included in PR command output. Follow up or hand them over as needed. Do not run a separate command to check reminders.
 
 ## artifact.results
 
 Keep useful artifacts. Place code, current specs, needed experiments/data, sources, licenses and necessary program-maintained state properly. Retained run results and evidence need an explicit consumer or purpose, owner, bounded retention period or capacity and cleanup conditions; usefulness does not imply permanent retention. Search/enumeration/counterexample/boundary experiments stay useful without prose citations or main-build inclusion. Preserve reusable failure criteria or regressions.
+
+Never commit compiled binaries to a Git repository. This includes executables without a file extension, object files, static libraries and shared libraries, even when renamed, packaged or encoded. Check the contents and origin of changed files before committing. Executable source scripts and non-compiled resources remain eligible. Build required tools from source or download a pinned release and verify its digest. Keep outputs outside Git and ignore local build directories. For tracked binaries, migrate their consumers and verify the original entry points in a clean checkout before removing the repository copies.
 
 ## artifact.cleanup
 
