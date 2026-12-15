@@ -75,6 +75,8 @@ Lean4Human runs local stress, fault-recovery and performance checks for complex 
 
 To deploy on merge, configure your repository's default branch, destination variables and production credential. Actions checks the app, publishes both images and verifies the running image digests before reporting the deployment URL. [Deployment, updates and rollback](infra/chrono-cd/README.md) · [Production credential setup](infra/chrono-cd/credentials.md)
 
+For API observability, see [Change the OTLP configuration](api/README.md#change-the-api-tuning-file) and [Query API metrics with the chrono-cd skill](api/README.md#query-api-metrics-with-the-chrono-cd-skill).
+
 ## Extend the portal
 
 | Change | Starting point |
