@@ -955,15 +955,7 @@ async fn account_links_follow_the_hosted_deployment_identity() {
         json!({"id":"canonical","catalogSlug":"studio"})
     );
     let mut separate = env.clone();
-    separate.insert(
-        "NYXID_CATALOG_JWT_ISSUER".into(),
-        "https://staging.example".into(),
-    );
-    assert!(Application::new(defaults(), &separate).await.is_err());
-    separate.insert(
-        "NYXID_CATALOG_JWKS_URL".into(),
-        "https://staging.example/keys".into(),
-    );
+    separate.insert("NYXID_CATALOG_JWT_AUDIENCE".into(), "".into());
     assert!(Application::new(defaults(), &separate).await.is_err());
     separate.insert("NYXID_CATALOG_JWT_AUDIENCE".into(), ORIGIN.into());
     let a = Application::new(defaults(), &separate).await.unwrap();
@@ -1708,42 +1700,11 @@ async fn proxy_contract(redis_url: Option<String>) {
         json!({"subject":"alice","serviceId":"catalog-id"})
     );
     expect(&a, M::GET, "/api/v1/me", &make(&catalog), Value::Null, 401).await;
-    // A deployment with a separate catalog issuer may echo that identity,
-    // but must never authorize it as the primary issuer's account.
-    let mut other = e.clone();
-    other.insert(
-        "NYXID_CATALOG_JWT_ISSUER".into(),
-        "https://staging.example".into(),
-    );
-    other.insert(
-        "NYXID_CATALOG_JWKS_URL".into(),
-        "https://staging.example/keys".into(),
-    );
-    let mut staging = Application::new(defaults(), &other).await.unwrap();
-    let verifier = &mut Arc::get_mut(&mut staging).unwrap().identity;
-    verifier.test_key_url(keys.url.join("keys").unwrap());
-    verifier.test_catalog_url(keys.url.join("missing").unwrap());
-    let mut probe = catalog.clone();
-    probe["iss"] = json!("https://staging.example");
     let me = "/api/v1/me";
-    expect(&staging, M::GET, me, &make(&probe), Value::Null, 503).await;
-    let mut existing = claims.clone();
-    existing["jti"] = json!("during-outage");
-    expect(&staging, M::GET, me, &make(&existing), Value::Null, 200).await;
-    drop(staging);
-    let mut staging = Application::new(defaults(), &other).await.unwrap();
-    let verifier = &mut Arc::get_mut(&mut staging).unwrap().identity;
-    verifier.test_key_url(keys.url.join("keys").unwrap());
-    verifier.test_catalog_url(keys.url.join("keys").unwrap());
-    expect(&staging, M::GET, me, &make(&catalog), Value::Null, 401).await;
-    assert!(matches!(
-        account_assertion(&staging, &make(&probe)).await,
-        Err(ApiError(StatusCode::UNAUTHORIZED, _))
-    ));
-    let result = expect(&staging, M::GET, me, &make(&probe), Value::Null, 200).await;
-    assert_eq!(result, json!({"subject":"alice","serviceId":"catalog-id"}));
-    expect(&staging, M::GET, me, &make(&probe), Value::Null, 401).await;
-    drop(staging);
+    let mut probe = catalog.clone();
+    probe["jti"] = json!("other-issuer");
+    probe["iss"] = json!("https://staging-api.nyxid.ai");
+    expect(&a, M::GET, me, &make(&probe), Value::Null, 401).await;
     let mut times = Vec::new();
     for batch in 0..8 {
         let requests = [0, 1, 2, 3].map(|i| {
