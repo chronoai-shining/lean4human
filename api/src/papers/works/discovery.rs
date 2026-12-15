@@ -689,19 +689,38 @@ params(("locale"=Option<String>,Query),
 ("facetCursor"=Option<String>,Query)),
 responses((status=200,description="Public works, exact total, nextCursor and requested facets. Each work includes metadata, metadataSource, matchKind, matchSource, requestedVersion, missing fields, matchedProblemCount and the first five matchedProblemIds. Repeat a group for OR, repeat author for AND. One problem must satisfy all problem groups. Facet counts exclude that group's current choices."),
 (status=400,description="Invalid query field or cursor."),(status=503,description="Public records unavailable.")))]
-// verus-boundary 4e52831f3de503de11c840c7683d65d847fd02f0f269dd1c47eadbf46dac0a91 Decode public filters and serialize the discovery page with its full candidate count.
+// verus-boundary 59d261dbcff5f43cf9310224a2099eaf6538eddb03e42f02e8e9c35312693e4f Decode public filters and serialize the discovery page with its full candidate count.
 pub(in crate::papers) async fn list(
     State(app): State<App>,
     RawQuery(raw): RawQuery,
 ) -> ResponseResult<Json<Value>> {
     let s = Search::parse(raw.as_deref().unwrap_or_default(), false)?;
     let (candidates, total) = catalog::candidates(&app, &s).await?;
-    let works = catalog::load(&app, &s, None, candidates.as_deref()).await?;
-    let mut response = browse(&s, &works)?;
+    Ok(Json(listed(&app, &s, candidates.as_deref(), total).await?))
+}
+
+// verus-boundary 2621ce04d9486b0a24c45a0467859f15d3d86fb5c877123d3d1e73251f2fdaae Hydrate the MongoDB page and discard its early count when the verified stale_page test detects a lost public grant.
+async fn listed(
+    app: &App,
+    s: &Search,
+    candidates: Option<&[String]>,
+    total: Option<u64>,
+) -> ResponseResult<Value> {
+    let works = catalog::load(app, s, None, candidates).await?;
+    if policy::stale_page(
+        total.is_some(),
+        candidates.map_or(0, <[String]>::len),
+        works.len(),
+    ) {
+        // A grant was lost between the key page and the public record read.
+        // Rebuild counts and rows together, without using the earlier keys.
+        return browse(s, &catalog::load(app, s, None, None).await?);
+    }
+    let mut response = browse(s, &works)?;
     if let Some(n) = total {
         response["total"] = json!(n);
     }
-    Ok(Json(response))
+    Ok(response)
 }
 
 #[utoipa::path(get,path="/api/v1/paper-discovery/{id}",operation_id="readPaperDiscovery",
@@ -760,6 +779,31 @@ pub(in crate::papers) async fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn withdrawal_between_key_selection_and_public_read_invalidates_the_count() {
+        use crate::auth::tests::{defaults, mongo_fixture};
+        let (env, db) = mongo_fixture().await;
+        let app = Application::new(defaults(), &env).await.unwrap();
+        let papers = crate::papers::collection(&app).await.unwrap();
+        let gone = ObjectId::new();
+        for (round, n) in [(gone, 1), (ObjectId::new(), 2)] {
+            papers.insert_one(doc!{"_id":round,"status":"completed","pointCount":0,
+                "paperIdentity":format!("https://doi.org/10.1234/{n}"),"title":format!("Round {n}")}).await.unwrap();
+        }
+        let s = Search::parse("", false).unwrap();
+        let (keys, total) = catalog::candidates(&app, &s).await.unwrap();
+        assert_eq!(total, Some(2));
+        papers
+            .update_one(doc! {"_id":gone}, doc! {"$set":{"status":"withdrawn"}})
+            .await
+            .unwrap();
+        let response = listed(&app, &s, keys.as_deref(), total).await.unwrap();
+        assert_eq!(response["total"], 1);
+        assert_eq!(response["works"][0]["title"], "Round 2");
+        db.drop().await.unwrap();
+    }
 
     fn sample(id: &str, metadata: Value) -> Work {
         let source = json!({"workId":id,"roundId":"615dec01ccfab1ff92123520","sourceUrl":"https://arxiv.org/pdf/2506.10796v4"});

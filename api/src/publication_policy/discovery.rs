@@ -167,3 +167,12 @@ pub(crate) fn event_visible(selected_kind: bool, daily: bool, known: bool, same_
 pub(crate) fn source_scope(explicit: bool, matches: bool, known: bool) -> bool {
     !explicit || (matches && known)
 }
+
+/// Identifier search keys are only candidates. A pre-counted page, in
+/// contrast, must have a visible work for every requested distinct key.
+#[cfg_attr(verus_keep_ghost, verus_spec(stale => ensures
+    stale == (counted && expected != visible),
+))]
+pub(crate) fn stale_page(counted: bool, expected: usize, visible: usize) -> bool {
+    counted && expected != visible
+}
