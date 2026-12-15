@@ -113,21 +113,17 @@ export function githubNotice(marker: string | null): string {
   }
 }
 
-export type GitHubGrantChoice = 'none' | 'temporary' | 'renewable'
-type GitHubAccountOptions = { signal?: AbortSignal; locale?: string; delegation?: GitHubGrantChoice; request?: typeof fetch }
+type GitHubAccountOptions = { signal?: AbortSignal; locale?: string; request?: typeof fetch }
 
 export function requestGitHubAccount(action: 'status', subject: string, options?: GitHubAccountOptions): Promise<GitHubAccountStatus>
 export function requestGitHubAccount(action: 'start', subject: string, options?: GitHubAccountOptions): Promise<string>
 export function requestGitHubAccount(action: 'unlink' | 'stop', subject: string, options?: GitHubAccountOptions): Promise<void>
 export async function requestGitHubAccount(
-  action: 'status' | 'start' | 'unlink' | 'stop', subject: string, { signal, locale, delegation, request = fetch }: GitHubAccountOptions = {},
+  action: 'status' | 'start' | 'unlink' | 'stop', subject: string, { signal, locale, request = fetch }: GitHubAccountOptions = {},
 ): Promise<GitHubAccountStatus | string | void> {
   let endpoint = action === 'stop' ? 'delegation' : 'identity'
   if (action === 'start') {
-    const params = new URLSearchParams({ lang: locale ?? '' })
-    if (delegation === 'temporary' || delegation === 'renewable') params.set('delegate', 'true')
-    if (delegation === 'renewable') params.set('renew', 'true')
-    endpoint = 'start?' + params
+    endpoint = 'start?' + new URLSearchParams({ lang: locale ?? '', delegate: 'true', renew: 'true' })
   }
   const response = await request('/api/auth/github/' + endpoint, {
     method: action === 'status' ? 'GET' : action === 'start' ? 'POST' : 'DELETE',
