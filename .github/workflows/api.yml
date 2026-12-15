@@ -72,7 +72,7 @@ jobs:
       artifact: ${{ steps.archive.outputs.artifact-id }}
       digest: ${{ steps.build.outputs.digest }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     services:
       mongodb: *mongodb
     steps:
