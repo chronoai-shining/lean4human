@@ -375,6 +375,31 @@ pub fn identity_token(length: usize) -> bool {
     length <= 16384
 }
 
+/// A catalog override requires a distinct registered service. A second issuer
+/// needs its own key source, and cannot replace keys for the primary issuer.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (distinct && audience && ((issuer is None && !keys)
+        || (issuer == Some(true) && keys))),
+))]
+pub fn catalog_override(distinct: bool, audience: bool, issuer: Option<bool>, keys: bool) -> bool {
+    distinct && audience && matches!((issuer, keys), (None, false) | (Some(true), true))
+}
+
+#[derive(Clone, Copy)]
+pub enum Purpose {
+    Identity,
+    Account,
+}
+
+/// Unverified routing hints may only select a pinned verifier. Check the
+/// signed service again and keep foreign subjects out of account operations.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (selected == signed && (!foreign || (signed && purpose is Identity))),
+))]
+pub fn catalog_route(selected: bool, signed: bool, foreign: bool, purpose: Purpose) -> bool {
+    selected == signed && (!foreign || (signed && matches!(purpose, Purpose::Identity)))
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(needs => ensures needs == (write && !actor)))]
 pub fn needs_login(write: bool, actor: bool) -> bool {
     write && !actor
