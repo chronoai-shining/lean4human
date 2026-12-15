@@ -57,7 +57,10 @@ struct Page<'a> {
 }
 
 impl Page<'_> {
-    async fn read(&self, client: &reqwest::Client) -> std::result::Result<(u128, usize), String> {
+    async fn read(
+        &self,
+        client: &reqwest::Client,
+    ) -> std::result::Result<(u128, usize, Option<String>), String> {
         let start = Instant::now();
         let response = client
             .get(self.url.clone())
@@ -72,7 +75,19 @@ impl Page<'_> {
         }
         let body: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         let end = self.expected.len().min(self.offset + 20);
-        let cursor = (end < self.expected.len()).then(|| &self.expected[end - 1]);
+        let cursor = body["nextCursor"].as_str().map(str::to_owned);
+        let valid_cursor = if end == self.expected.len() {
+            body.get("nextCursor") == Some(&Value::Null)
+        } else if self
+            .url
+            .query_pairs()
+            .any(|(key, _)| key == "problemStatus")
+        {
+            // Filtered pages bind their opaque cursor to the selected conditions.
+            cursor.as_deref().is_some_and(|c| !c.is_empty())
+        } else {
+            cursor.as_ref() == Some(&self.expected[end - 1])
+        };
         let rows = body["works"].as_array().ok_or("missing works")?;
         if body["total"] != self.expected.len()
             || (self.url.path() == DISCOVERY
@@ -81,7 +96,7 @@ impl Page<'_> {
                 }))
             || (self.url.query_pairs().any(|(key, _)| key == "facet")
                 && !body["facets"]["problemSubject"]["options"].is_array())
-            || body.get("nextCursor") != Some(&json!(cursor))
+            || !valid_cursor
             || rows.len() != end - self.offset
             || rows
                 .iter()
@@ -90,10 +105,15 @@ impl Page<'_> {
         {
             return Err(format!("wrong total, order, counts or cursor: {body}"));
         }
-        Ok((elapsed, bytes.len()))
+        Ok((elapsed, bytes.len(), cursor))
     }
 
-    async fn profile(&self, client: &reqwest::Client, db: &mongodb::Database, rows: usize) {
+    async fn profile(
+        &self,
+        client: &reqwest::Client,
+        db: &mongodb::Database,
+        rows: usize,
+    ) -> std::result::Result<(), String> {
         // Only this fixture owns the database. Include all reads, not just the old $facet.
         let profile = db.collection::<Document>("system.profile");
         profile.drop().await.unwrap();
@@ -106,7 +126,6 @@ impl Page<'_> {
         .unwrap();
         let result = self.read(client).await;
         db.run_command(doc! {"profile":0}).await.unwrap();
-        result.unwrap();
         let reads: Vec<Document> = profile
             .find(doc! {})
             .projection(doc! {
@@ -118,15 +137,15 @@ impl Page<'_> {
             .try_collect()
             .await
             .unwrap();
-        assert!(
-            !reads.is_empty(),
-            "no database reads observed for {}",
-            self.url
-        );
         println!(
             "paper_plan {}",
             json!({"rows":rows,"url":self.url.as_str(),"reads":reads})
         );
+        result?;
+        if reads.is_empty() {
+            return Err(format!("no database reads observed for {}", self.url));
+        }
+        Ok(())
     }
 }
 
@@ -159,6 +178,7 @@ async fn directory_cost_and_visibility() {
     }
     let mut window = DateTime::now();
     let mut ids = Vec::new();
+    let mut failures = Vec::new();
     for rows in [350, 2500, 5000, 10000] {
         if rows > 350 && full.is_none() {
             break;
@@ -218,7 +238,22 @@ async fn directory_cost_and_visibility() {
                     expected,
                     offset,
                 };
-                page.read(&client).await.unwrap();
+                match page.read(&client).await {
+                    Ok((_, _, Some(cursor))) if matches!(case, "filters" | "facet") => {
+                        let mut url = page.url.clone();
+                        url.query_pairs_mut().append_pair("cursor", &cursor);
+                        let next = Page {
+                            url,
+                            expected,
+                            offset: 20,
+                        };
+                        if let Err(e) = next.read(&client).await {
+                            failures.push(format!("{rows} {case} {path} page 2: {e}"));
+                        }
+                    }
+                    Err(e) => failures.push(format!("{rows} {case} {path} warmup: {e}")),
+                    _ => {}
+                }
                 let mut times = Vec::new();
                 let mut sizes = Vec::new();
                 let mut errors = Vec::new();
@@ -244,7 +279,7 @@ async fn directory_cost_and_visibility() {
                     };
                     for sample in samples {
                         match sample {
-                            Ok((us, bytes)) => {
+                            Ok((us, bytes, _)) => {
                                 times.push(us);
                                 sizes.push(bytes);
                             }
@@ -263,9 +298,15 @@ async fn directory_cost_and_visibility() {
                     "n":n,"total":expected.len(),"errors":errors.len(),"error_rate":errors.len() as f64/n as f64,
                     "p50_us":quantile(50),"p95_us":quantile(95),"times_us":times,"bytes":sizes,"refresh_us":refresh_us})
                 );
-                assert!(errors.is_empty(), "{case} {path} {:?}", errors.first());
+                if let Some(e) = errors.first() {
+                    failures.push(format!(
+                        "{rows} {case} {path} concurrency {concurrency}: {e}"
+                    ));
+                }
                 if case != "refresh" && (case != "default" || concurrency == 4) {
-                    page.profile(&client, &db, rows).await;
+                    if let Err(e) = page.profile(&client, &db, rows).await {
+                        failures.push(format!("{rows} {case} {path} profile: {e}"));
+                    }
                 }
             }
         }
@@ -274,6 +315,7 @@ async fn directory_cost_and_visibility() {
     db.drop().await.unwrap();
     app.store.db.client().clone().shutdown().await;
     db.client().clone().shutdown().await;
+    assert!(failures.is_empty(), "{failures:?}");
 }
 
 async fn original(app: &App, draft: &Value) -> Value {
