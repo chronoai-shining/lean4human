@@ -32,7 +32,7 @@ fn plan(profile: &str, base: u64, seconds: u64) -> Result<Vec<u64>> {
     })
 }
 
-// verus-boundary 613796f3c414761e03b839c4fa3ee6913cba143d3f8a18fc5b01741405bbf82f Schedule monotonic deadlines, refresh credentials, apply capacity and classify Tokio and reqwest transport errors.
+// verus-boundary 95ad30059cd4637fd533a493aace770fec23975f05ac90cc4e03d8803d78e3c8 Schedule monotonic deadlines, refresh credentials, apply capacity and classify Tokio and reqwest transport errors.
 async fn stage(
     lab: &mut Arc<Lab>,
     voting: bool,
@@ -49,13 +49,24 @@ async fn stage(
     let total = rate * seconds;
     while scheduled < total || !pending.is_empty() {
         let next = start + Duration::from_nanos(scheduled * 1_000_000_000 / rate);
+        // The entry thread owns arrivals. Runtime workers continue to service
+        // requests without relying on timer-wheel wakeups for the soak clock.
+        let dedicated = renew.is_some() && scheduled < total;
+        if dedicated {
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+            while let Some(result) = pending.try_join_next() {
+                let (route, time, response) = result?;
+                stats.record(route, time, response);
+                window.record(route, time, response);
+            }
+        }
         tokio::select! {
             Some(result) = pending.join_next(), if !pending.is_empty() => {
                 let (route, time, response) = result?;
                 stats.record(route, time, response);
                 window.record(route, time, response);
             }
-            _ = sleep_until(next), if scheduled < total => {
+            _ = async { if !dedicated { sleep_until(next).await; } }, if scheduled < total => {
                 if scheduled > 0 && scheduled.is_multiple_of(rate*10) {
                     println!("{}",json!({"event":"window","elapsed_seconds":scheduled/rate,
                         "completed_window":window.summary(last_window.elapsed())}));
