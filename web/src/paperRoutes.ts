@@ -5,10 +5,22 @@ export type DispositionKind = typeof dispositions[number]
 
 export const roundStatuses = ['pending', 'adjudicating', 'changes-requested', 'verified', 'materializing', 'completed', 'blocked'] as const
 export const workProblemStatuses = ['unproved', 'proved', 'disproved', 'unknown'] as const
+export const discoveryFacets = ['category','workSubject','problemSubject','problemStatus','form','collection',
+  'background','contribution','missing','source','genre','msc','object','method','language'] as const
+const discoveryFields = new Set<string>([...discoveryFacets, 'title','author','authorId','abstract','primaryOnly',
+  'from','to','dateField','sort','roundId','treeId','revision','facetQ','facetCursor','group','panel'])
+
+function discoverySelection(params: URLSearchParams) {
+  if (params.get('discover') !== '1') return {}
+  const fields = new URLSearchParams()
+  for (const [key,value] of params) if (discoveryFields.has(key) && value.trim()) fields.append(key,value.trim())
+  return { discovery: fields.toString() }
+}
+
 export type PaperDirectoryRoute =
-  | { view: 'works'; q?: string; cursor?: string }
+  | { view: 'works'; q?: string; cursor?: string; discovery?: string }
   | { view: 'rounds'; status?: typeof roundStatuses[number]; before?: string }
-  | { view: 'work'; workId: string; status?: typeof workProblemStatuses[number]; problemCursor?: string; roundCursor?: string; treeCursor?: string; q?: string; cursor?: string }
+  | { view: 'work'; workId: string; status?: typeof workProblemStatuses[number]; problemCursor?: string; roundCursor?: string; treeCursor?: string; q?: string; cursor?: string; discovery?: string }
 
 export type PaperTreeRoute = {
   workId: string; treeId: string; revision: number; node?: string; point?: string; after?: number
@@ -32,7 +44,10 @@ function directoryPath(route: PaperDirectoryRoute): string {
   const path = route.view === 'rounds' ? '/papers/rounds'
     : route.view === 'work' ? '/papers/works/' + encodeURIComponent(route.workId) : '/papers'
   for (const [key, value] of Object.entries(route)) {
-    if (value && key !== 'view' && key !== 'workId') params.set(key, value)
+    if (key === 'discovery' && value !== undefined) {
+      params.set('discover','1')
+      for (const [field, entry] of new URLSearchParams(value)) if (discoveryFields.has(field)) params.append(field, entry)
+    } else if (value && key !== 'view' && key !== 'workId') params.set(key, value)
   }
   const query = params.toString()
   return path + (query ? '?' + query : '')
@@ -86,7 +101,7 @@ function parseDirectory(path: string, params: URLSearchParams): PaperRoute | nul
   if (work) {
     const status = workProblemStatuses.find(value => value === params.get('status'))
     if (params.has('status') && !status) return null
-    return { directory: { view: 'work', workId: work[1], status,
+    return { directory: { view: 'work', workId: work[1], status, ...discoverySelection(params),
       treeCursor: params.get('treeCursor') || undefined,
       problemCursor: params.get('problemCursor') || undefined, roundCursor: params.get('roundCursor') || undefined,
       q: params.get('q')?.trim() || undefined, cursor: params.get('cursor') || undefined } }
@@ -120,8 +135,8 @@ export function parsePaperRoute(path: string, search: string): PaperRoute | null
     return { tree: { workId, treeId, revision, node, point, after: after || undefined, disposition, pending, from } }
   }
   if (path === 'papers/rounds' || path.startsWith('papers/works/')) return parseDirectory(path, params)
-  if (path === 'papers' && !params.has('id') && !params.has('view') && (params.has('q') || params.has('cursor'))) {
-    return { directory: { view: 'works', q: params.get('q')?.trim() || undefined, cursor: params.get('cursor') || undefined } }
+  if (path === 'papers' && !params.has('id') && !params.has('view') && (params.has('q') || params.has('cursor') || params.get('discover') === '1')) {
+    return { directory: { view: 'works', ...discoverySelection(params), q: params.get('q')?.trim() || undefined, cursor: params.get('cursor') || undefined } }
   }
   // Older bookmarks identify a round, private list or correction in the query.
   const query = new URLSearchParams(path === 'papers' ? search : '')
