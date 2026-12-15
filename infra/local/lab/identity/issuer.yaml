@@ -7,3 +7,31 @@ spec:
   # API pods must reach exactly the same TLS origin and port as local browsers.
   selector: {app.kubernetes.io/name: traefik}
   ports: [{name: https, port: 18443, targetPort: websecure}]
+---
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    nodeSelector:
+      node-role.kubernetes.io/control-plane: "true"
+    logs:
+      access:
+        enabled: true
+        format: json
+        filters:
+          statuscodes: "500-599"
+        fields:
+          general:
+            defaultmode: drop
+            names:
+              StartUTC: keep
+              DownstreamStatus: keep
+              OriginStatus: keep
+              Duration: keep
+              RouterName: keep
+              RequestMethod: keep
+          headers:
+            defaultmode: drop

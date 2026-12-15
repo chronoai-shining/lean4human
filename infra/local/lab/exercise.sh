@@ -138,6 +138,11 @@ elif [ "$1" = node ]; then
     jq -e --arg node "$worker" '
         any(.items[]; .spec.nodeName==$node and .status.containerStatuses[0].ready)' "$run/recovered"
     storage_snapshot "$run/after"
+    since=$(cat "$run/trigger")
+    leader=$(jq -er '.members[] | select(.stateStr=="PRIMARY") | .name | split(".")[0]' "$run/after-mongo")
+    kubectl logs "$leader" --since-time="$since" >"$run/election.log"
+    kubectl logs deployment/api-router --since-time="$since" >"$run/router.log"
+    kubectl logs -n kube-system deployment/traefik --since-time="$since" >"$run/ingress.log"
     jq -es '
         [.[]|select(.event=="window")][-3:] as $last |
         [.[]|select(.event=="vote")]|select(length==1)|
