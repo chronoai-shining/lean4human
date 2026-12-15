@@ -233,6 +233,7 @@
     {"path": "api/tests/fixtures/proof-workflow.json", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/tests/github.rs", "owner": "api-tests", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/tests/proof_receipts.rs", "owner": "api-tests", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:api-tests"}]},
+    {"path": "api/tests/cache_burst.rs", "owner": "api-tests", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/tests/proofs.rs", "owner": "api-tests", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/tests/provisioning.rs", "owner": "api-tests", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/tests/publisher_auth.rs", "owner": "api-tests", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:api-tests"}]},
