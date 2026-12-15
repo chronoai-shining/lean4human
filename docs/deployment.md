@@ -30,8 +30,10 @@ Both environments use the project and app `apps/lean4human`. The `main` branch u
 | Lean4Human environment | NyxID for sign-in and proxy requests | Connection to verify |
 | --- | --- | --- |
 | local | Local Compose NyxID on port 13921 by default | Local test account and service |
-| staging | Production NyxID | Organization or personal connection targeting the staging site |
-| production | Production NyxID | Official catalog targeting `https://lean4human.org` and existing connections |
+| staging | Production NyxID | No catalog configured today. Default to the user's staging connection. |
+| production | Production NyxID | Prefer the official catalog for `https://lean4human.org` and retain existing connections. |
+
+The official catalog is optional. Read the target site's `/api/app`. When `agentService.catalogSlug` is present, verify the catalog ID, slug and destination and prefer that route. Without a catalog, default to the user's own connection for this site. Preserve explicitly selected personal, organization and delegated connections. Stop on a site, account or service mismatch without switching credentials.
 
 Both hosted environments use issuer `https://nyx-api.chrono-ai.fun` and keys from `https://api.nyxid.ai/.well-known/jwks.json`. Verify the destination, service ID and JWT audience separately for each site. The `lean4human` catalog entry targets production. For staging use a staging connection in production NyxID. Read the target site's `/api/app`, then request `/api/v1/me` through the matching connection and compare the subject and service ID.
 
