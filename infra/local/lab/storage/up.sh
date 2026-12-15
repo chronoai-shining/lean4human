@@ -16,6 +16,20 @@ if printf '%s\n' "$hello" | jq -e '.isreplicaset == true and .setName == null' >
 fi
 primary=$(mongo_primary)
 printf 'MongoDB primary %s\n' "$primary"
+config=$(mongo_command "$mongo_uri" admin '{"replSetGetConfig":1}')
+update=$(printf '%s\n' "$config" | jq -ec '
+    select(.ok==1 and .config._id=="lab") | .config |
+    select([.members[].host]|sort==["mongo-0.mongo:27017","mongo-1.mongo:27017","mongo-2.mongo:27017"]) |
+    if .settings.electionTimeoutMillis==3000 and .settings.heartbeatIntervalMillis==500
+    then "configured"
+    else .version+=1 | .settings.electionTimeoutMillis=3000 | .settings.heartbeatIntervalMillis=500 |
+        {replSetReconfig:.,maxTimeMS:20000} end')
+if [ "$update" != '"configured"' ]; then
+    confirmed=$(mongo_command "$mongo_uri" admin "$update")
+    printf '%s\n' "$confirmed" | jq -e '.ok==1'
+    mongo_command "$mongo_uri" admin '{"replSetGetConfig":1}' |
+        jq -e '.config.settings | .electionTimeoutMillis==3000 and .heartbeatIntervalMillis==500'
+fi
 kubectl rollout status statefulset/redis --timeout=300s
 kubectl rollout status deployment/redis-router --timeout=180s
 writer=$(redis_writer)

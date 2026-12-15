@@ -85,7 +85,9 @@ exec 3<&-
 date -u +%FT%TZ >"$run/trigger"
 case "$1" in
     node)
-        worker=$(jq -er '.items[0].spec.nodeName' "$run/before")
+        primary=$(mongo_primary)
+        worker=$(kubectl get pod "${primary%%.*}" -o jsonpath='{.spec.nodeName}')
+        jq -e --arg node "$worker" 'any(.items[]; .spec.nodeName==$node)' "$run/before"
         restart_worker "$worker" >"$run/restart"
         ;;
     fault|migration)
