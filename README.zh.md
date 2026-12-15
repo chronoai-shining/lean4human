@@ -65,6 +65,8 @@ Lean4Human 的复杂变更先在本地完成压力、故障和性能验收。普
 
 已启用连续部署的仓库只需合并 PR。发布分支检查通过后，Actions 会构建并推送两个镜像，使用对应环境的部署凭据更新应用，核对线上就绪副本与镜像摘要。模板示例站使用这条流程。[在下游仓库启用 CI/CD](infra/chrono-cd/README.zh.md#启用自动部署)
 
+如需监控 API，请参阅[修改 OTLP 配置文件](api/README.zh.md#修改-api-的-otlp-配置文件)和[用 chrono-cd 技能查询 API 指标](api/README.zh.md#用-chrono-cd-技能查询-api-指标)。
+
 ## 登录与服务注册
 
 按调用者选择浏览器登录、助手授权或代理服务接入。[中文身份指南](docs/identity.zh.md) · [English identity guide](docs/identity.md)

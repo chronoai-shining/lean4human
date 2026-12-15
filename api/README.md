@@ -249,6 +249,65 @@ Use a regular file no larger than 16 KiB. All fields are optional. The interval 
 
 The API reads this file once at startup. Roll out a new service revision after editing it and check the next export from each replica. Image updates retain the existing file and path. Remove both to revert to environment settings alone.
 
+### Change the API tuning file
+
+Use the `chrono-cd` skill to prepare a **staging-only** change. For example:
+
+> Read the current staging API configuration. Propose changing only the metric export interval to 15 seconds. Check for an environment override, preserve all other files and settings, and show a redacted diff and rollback plan. Wait for deployment approval.
+
+1. **Check the target.** Confirm the organization, project, app, API service and deployed image support for this file. Read `GET api/v1/projects/PROJECT/apps/APP?org_id=ORG_ID`. Keep the generation and previous path and content locally for rollback. Leave the OTLP grant, exporter destinations, identity and secrets alone.
+2. **Edit the JSON.** On first use, choose an unused path and set `env.L4H_OTLP_CONFIG_PATH` to that exact path. Otherwise edit the existing entry at that path. Decode its `content` string, change only the intended fields, then encode the JSON once. For example, set `metric_export_interval_ms` to `15000` for 15 seconds. Check `OTEL_METRIC_EXPORT_INTERVAL` first. If set, it takes precedence. Resolve any override with the operator before proceeding.
+3. **Apply the reviewed change.** Send a JSON merge `PATCH` to the same app URL with `If-Match: <generation>`. Under `services.<api-service>`, include the complete updated `files` array and only the changed `env` keys. Arrays are replaced wholesale. Preserve every unrelated file. On a 409, read the latest version and rebuild the patch. Never replay an old array.
+4. **Verify the rollout.** A file content change updates the Pod template. Confirm the new generation on the app response. Compare the service's ready and updated replica counts with the desired count via `GET api/v1/projects/PROJECT/apps/APP/status?org_id=ORG_ID`. Look for `invalid_otlp_config` in startup logs. After two export intervals, use the queries below to check fresh samples from each replica. The helper below checks freshness. To inspect cadence, use the timestamp query with `step=15s` and retain all `.values`. Chrono-CD rounds smaller steps up to 15 seconds. Query steps can miss exports, so use collector-side observations for exact timing. No image build is needed for these settings.
+5. **Roll back if needed.** Re-read the app and patch the previous file content and path against the new generation. For a first-time mount, remove just that entry from the current array and set `env.L4H_OTLP_CONFIG_PATH` to JSON `null`. Verify readiness and metric freshness again. Production has its own configuration and rollout.
+
+### Query API metrics with the chrono-cd skill
+
+Use the `chrono-cd` skill with read access to the intended environment. Give the agent the environment, service, time range and question. For example:
+
+> Use chrono-cd in read-only mode for the staging API. Discover its OTLP metrics. For the last hour, show the five-minute request counts by route and status, plus P95 and P99 by route. Compare the read and prepare phases for paper works. Report the time zone, sample counts, missing series and partial results.
+
+To reproduce the queries, use a signed-in NyxID CLI and `jq`. Set `PROJECT`, `APP`, `SERVICE` and `ORG_ID` from the selected deployment. Use the organization UUID for that environment. Run the following blocks in the same Bash session. The examples only read telemetry.
+
+```bash
+set -o pipefail
+base="api/v1/projects/${PROJECT:?}/apps/${APP:?}/telemetry"
+scope="org_id=${ORG_ID:?}"
+nyxid proxy request chrono-cd "$base/schema?$scope" --output json |
+  jq -r '.metrics.names[] | select(test("^(lean4human|http|db)[.]"))'
+
+api_metrics() {
+  local query
+  query=$(jq -rn --arg q "$1" '$q | @uri') || return 1
+  nyxid proxy request chrono-cd \
+    "$base/metrics?$scope&service=${SERVICE:?}&step=60s&query=$query" \
+    --output json |
+    jq '{partial, latest: [.series[] | {labels: .metric, sample: .values[-1]}]}'
+}
+```
+
+Use the exact names returned by the schema. For dotted names, match `__name__` and quote dotted labels. The helper shows each series at its last query step. Use the timestamp query below for sample freshness and compare only currently serving replicas. To inspect a whole window, retain `.values` instead of `.values[-1]` and supply URL-encoded RFC 3339 `start` and `end` parameters.
+
+```bash
+# Request counts by route and HTTP status over a rolling five minutes.
+api_metrics 'sum by ("http.route","http.response.status_code") (increase({__name__="http.server.request.duration_count","chrono.source"="otlp"}[5m]))'
+
+# Latency in seconds. Combine the replica buckets before taking each percentile.
+for quantile in 0.95 0.99; do
+  api_metrics "histogram_quantile($quantile, sum by (le,\"http.route\") (rate({__name__=\"http.server.request.duration_bucket\",\"chrono.source\"=\"otlp\"}[5m])))"
+done
+
+# The value is the latest export time in Unix seconds for each replica.
+api_metrics 'max by (pod) (timestamp({__name__="lean4human.http.handlers.peak","chrono.source"="otlp"}))'
+
+# Compare phases of the public works list.
+api_metrics 'histogram_quantile(0.95, sum by (le,phase) (rate({__name__="lean4human.api.phase.duration_bucket","chrono.source"="otlp",operation="paper_works"}[5m])))'
+```
+
+- Add the matcher `"http.response.status_code"="429"` inside the selector braces to isolate application rate limiting. Check load balancer telemetry separately for requests rejected upstream.
+- Compare percentiles with sample counts for the same route and window. Histogram percentiles are estimates. The read phase includes database waits.
+- Treat `partial=true` or missing samples as inconclusive. Check the environment, service, traffic and last export before widening the window. Avoid sharing raw responses, credentials or tenant identifiers.
+
 ### Instruments
 
 | Signal | Name | Attributes |
