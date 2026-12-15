@@ -168,11 +168,26 @@ pub(crate) fn source_scope(explicit: bool, matches: bool, known: bool) -> bool {
     !explicit || (matches && known)
 }
 
-/// Identifier search keys are only candidates. A pre-counted page, in
-/// contrast, must have a visible work for every requested distinct key.
-#[cfg_attr(verus_keep_ghost, verus_spec(stale => ensures
-    stale == (counted && expected != visible),
+/// Only a work-ID ordered list can be sliced before hydration. Any requested
+/// facet must be fully covered by the separately checked supplement records.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (id_order && supplement_facets && !display_fallback),
 ))]
-pub(crate) fn stale_page(counted: bool, expected: usize, visible: usize) -> bool {
-    counted && expected != visible
+pub(crate) fn key_page(id_order: bool, supplement_facets: bool, display_fallback: bool) -> bool {
+    id_order && supplement_facets && !display_fallback
+}
+
+/// The ordered key page and supplement candidates are disjoint. Recompute
+/// if any counted work stopped matching between the two reads.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    (result is Some) == (expected == visible && visible <= matching &&
+        total as int + matching as int - visible as int <= u64::MAX),
+    result matches Some(n) ==> n as int == total as int + matching as int - visible as int,
+))]
+pub(crate) fn page_total(total: u64, expected: u64, visible: u64, matching: u64) -> Option<u64> {
+    if expected != visible || visible > matching {
+        None
+    } else {
+        total.checked_add(matching - visible)
+    }
 }

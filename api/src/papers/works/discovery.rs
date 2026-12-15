@@ -569,8 +569,8 @@ fn select<'a>(s: &Search, w: &'a Work, facets: &mut Facets) -> Result<Option<Hit
     Ok(None)
 }
 
-// verus-boundary dff5e6468ccf7c3c8ec5ee5c2355c8c1c17885c4bae1d8f966394ddaa86bced3 Render the selected work rows in cursor order with retain_page, exact total and option pages.
-fn browse(s: &Search, works: &[Work]) -> ResponseResult<Value> {
+// verus-boundary 001bf5f5c4288223564e98f9581fc2acd5f1c4e7814be1fdb9e685e6f327ec84 Match each loaded work once and collect all requested facet counts before pagination.
+fn hits_and_facets<'a>(s: &Search, works: &'a [Work]) -> Result<(Vec<Hit<'a>>, Facets)> {
     let mut facets = Facets::default();
     let mut matches = Vec::new();
     for work in works {
@@ -578,8 +578,23 @@ fn browse(s: &Search, works: &[Work]) -> ResponseResult<Value> {
             matches.push(hit);
         }
     }
+    Ok((matches, facets))
+}
+
+// verus-boundary fd44b917f9c638c467b8bc4f77cd4e0083b6450cfff981a648f2440c26ca09e7 Render the whole catalog when no keys were pre-counted.
+fn browse(s: &Search, works: &[Work]) -> ResponseResult<Value> {
+    let (matches, facets) = hits_and_facets(s, works)?;
+    render(s, matches.len() as u64, matches, facets)
+}
+
+// verus-boundary 127daa1a34c00ca798bdade33c7ff553c7e1af44d6b4c1ae59b0d00df5fb9f85 Render the selected work rows in cursor order with retain_page, exact total and option pages.
+fn render(
+    s: &Search,
+    total: u64,
+    mut matches: Vec<Hit<'_>>,
+    facets: Facets,
+) -> ResponseResult<Value> {
     matches.sort_by_key(|hit| (hit.kind, Reverse(hit.date), &hit.work.id));
-    let total = matches.len();
     if s.has("cursor") {
         if s.old_order() {
             matches.retain(|h| h.work.id.as_str() > s.get("cursor"));
@@ -699,28 +714,36 @@ pub(in crate::papers) async fn list(
     Ok(Json(listed(&app, &s, candidates.as_deref(), total).await?))
 }
 
-// verus-boundary 2621ce04d9486b0a24c45a0467859f15d3d86fb5c877123d3d1e73251f2fdaae Hydrate the MongoDB page and discard its early count when the verified stale_page test detects a lost public grant.
+// verus-boundary 123d9ac4fa32af2d97ede62e783918af8451efbaba18a3ffc19b6a9bdd137bef Check counted keys against current public matches and rebuild on a lost grant or match.
 async fn listed(
     app: &App,
     s: &Search,
     candidates: Option<&[String]>,
-    total: Option<u64>,
+    total: Option<catalog::Counted>,
 ) -> ResponseResult<Value> {
     let works = catalog::load(app, s, None, candidates).await?;
-    if policy::stale_page(
-        total.is_some(),
-        candidates.map_or(0, <[String]>::len),
-        works.len(),
-    ) {
-        // A grant was lost between the key page and the public record read.
+    let Some(counted) = total else {
+        return browse(s, &works);
+    };
+    let page = candidates
+        .and_then(|ids| ids.get(..counted.page_len))
+        .ok_or(DATA)?;
+    let (matches, facets) = hits_and_facets(s, &works)?;
+    let visible = matches
+        .iter()
+        .filter(|hit| page.binary_search(&hit.work.id).is_ok())
+        .count();
+    let Some(total) = policy::page_total(
+        counted.total,
+        page.len() as u64,
+        visible as u64,
+        matches.len() as u64,
+    ) else {
+        // A grant or textual match was lost after selecting the key page.
         // Rebuild counts and rows together, without using the earlier keys.
         return browse(s, &catalog::load(app, s, None, None).await?);
-    }
-    let mut response = browse(s, &works)?;
-    if let Some(n) = total {
-        response["total"] = json!(n);
-    }
-    Ok(response)
+    };
+    render(s, total, matches, facets)
 }
 
 #[utoipa::path(get,path="/api/v1/paper-discovery/{id}",operation_id="readPaperDiscovery",
@@ -782,6 +805,71 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires TEST_MONGODB_URI"]
+    async fn indexed_text_keeps_the_full_search_result_and_rechecks_changed_citations() {
+        use crate::auth::tests::{defaults, mongo_fixture};
+        let (env, db) = mongo_fixture().await;
+        let app = Application::new(defaults(), &env).await.unwrap();
+        let problems = app
+            .public_problems
+            .evidence_collection(&app.store)
+            .await
+            .unwrap();
+        for i in 0..45 {
+            let mut row = doc! {"stage":"ready","problemId":format!("L4H-20261211-145831-{i:04X}-Search"),
+            "title":"Unrelated","tags":[{"category":"source","key":"research-paper"}],
+            "references":[{"role":"open-as-of","citation":"Geometry   note",
+                "translations":{"en":{"citation":"Cafe\u{301}"},"zh":{"citation":"几何文献"}},
+                "url":format!("https://doi.org/10.1234/Example{}",i/2)},
+                {"role":"open-as-of","citation":"Other [notes]"}]};
+            work_sources::write_problem_sources(&mut row);
+            problems.insert_one(row).await.unwrap();
+        }
+        let papers = crate::papers::collection(&app).await.unwrap();
+        papers.insert_one(doc!{"status":"completed","pointCount":0,"title":"GEOMETRY",
+            "paperIdentity":"https://doi.org/10.1234/round","sourceUrl":"https://example.org/scan"}).await.unwrap();
+        for raw in [
+            "q=MeTrY&facet=category",
+            "q=几何",
+            "q=CAFÉ",
+            "q=note+café",
+            "q=geometry+note",
+            "q=example1",
+            "q=org/scan",
+            "q=[notes]",
+            "q=.*",
+            "q=文献&locale=zh",
+            "q=algebra",
+            "facet=category",
+            "q=metry&facet=problemStatus",
+            "q=example1&source=doi",
+        ] {
+            let mut s = Search::parse(raw, false).unwrap();
+            let works = catalog::load(&app, &s, None, None).await.unwrap();
+            for _ in 0..2 {
+                let expected = browse(&s, &works).unwrap();
+                let (keys, count) = catalog::candidates(&app, &s).await.unwrap();
+                let actual = listed(&app, &s, keys.as_deref(), count).await.unwrap();
+                assert_eq!(actual, expected, "{raw}");
+                let Some(cursor) = expected["nextCursor"].as_str() else {
+                    break;
+                };
+                s = Search::parse(&format!("{raw}&cursor={cursor}"), false).unwrap();
+            }
+        }
+        let s = Search::parse("q=geometry&facet=category", false).unwrap();
+        let (keys, count) = catalog::candidates(&app, &s).await.unwrap();
+        assert!(keys.as_ref().is_some_and(|v| v.len() <= PAGE + 2));
+        problems
+            .update_many(doc! {}, doc! {"$set":{"references.0.citation":"Changed"}})
+            .await
+            .unwrap();
+        let response = listed(&app, &s, keys.as_deref(), count).await.unwrap();
+        assert_eq!(response["total"], 1);
+        db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
     async fn withdrawal_between_key_selection_and_public_read_invalidates_the_count() {
         use crate::auth::tests::{defaults, mongo_fixture};
         let (env, db) = mongo_fixture().await;
@@ -794,7 +882,7 @@ mod tests {
         }
         let s = Search::parse("", false).unwrap();
         let (keys, total) = catalog::candidates(&app, &s).await.unwrap();
-        assert_eq!(total, Some(2));
+        assert_eq!(total.as_ref().map(|count| count.total), Some(2));
         papers
             .update_one(doc! {"_id":gone}, doc! {"$set":{"status":"withdrawn"}})
             .await
