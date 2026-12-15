@@ -168,13 +168,21 @@ pub(crate) fn source_scope(explicit: bool, matches: bool, known: bool) -> bool {
     !explicit || (matches && known)
 }
 
+/// The normalized phrase cannot start or end inside an adjacent word.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (!word_before && !word_after),
+))]
+pub(crate) fn whole_word(word_before: bool, word_after: bool) -> bool {
+    !word_before && !word_after
+}
+
 /// Only a work-ID ordered list can be sliced before hydration. Any requested
 /// facet must be fully covered by the separately checked supplement records.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
-    ok == (id_order && supplement_facets && !display_fallback),
+    ok == (id_order && supplement_facets && !text),
 ))]
-pub(crate) fn key_page(id_order: bool, supplement_facets: bool, display_fallback: bool) -> bool {
-    id_order && supplement_facets && !display_fallback
+pub(crate) fn key_page(id_order: bool, supplement_facets: bool, text: bool) -> bool {
+    id_order && supplement_facets && !text
 }
 
 /// The ordered key page and supplement candidates are disjoint. Recompute

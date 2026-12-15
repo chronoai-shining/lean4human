@@ -1,4 +1,8 @@
 {
+  "discoverIndexUnavailable": "检索索引暂不可用，请稍后重试。",
+  "discoverInvalid": "检索条件无效，请检查关键词和筛选项。",
+  "discoverTerms": "完整词、短语、DOI 或 arXiv 编号",
+  "discoverTitleTerms": "题名中的完整词或短语",
   "discoverUpdates": "公开动态",
   "discoverFollowing": "我的关注",
   "discoverFollow": "关注此检索",

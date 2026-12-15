@@ -191,7 +191,7 @@ impl Timeline {
     }
 }
 
-// verus-boundary 2c689ff2bbb68d3ded64656f70b04fe80e616c2cc84f6253a81ef514df702502 Read public MongoDB evidence once and encode matching event pages for the requested filters.
+// verus-boundary b947d2196f375f060a31bfaea2ec15f6a60ff4bb354a86614944b6d5ef531688 Read public MongoDB evidence once and encode matching event pages for the requested filters.
 pub(crate) async fn updates(
     app: &App,
     filters: &[String],
@@ -213,9 +213,29 @@ pub(crate) async fn updates(
             events: true,
             ..Search::default()
         };
-        for work in catalog::load(app, &search, None, None).await? {
-            for filter in &filters {
-                timeline.merge(filter, &work)?;
+        let mut candidates = Vec::new();
+        let mut union = BTreeSet::new();
+        let mut all = false;
+        for filter in &filters {
+            let ids = index::keys(app, &filter.search).await?;
+            if let Some(ids) = &ids {
+                union.extend(ids.iter().cloned())
+            } else if filter.search.has("workId") {
+                union.insert(filter.search.get("workId").to_owned());
+            } else {
+                all = true
+            }
+            candidates.push(ids);
+        }
+        let keys = (!all).then(|| union.into_iter().collect::<Vec<_>>());
+        for work in catalog::load(app, &search, None, keys.as_deref()).await? {
+            for (filter, ids) in filters.iter().zip(&candidates) {
+                if ids
+                    .as_ref()
+                    .is_none_or(|ids| ids.binary_search(&work.id).is_ok())
+                {
+                    timeline.merge(filter, &work)?;
+                }
             }
         }
     }

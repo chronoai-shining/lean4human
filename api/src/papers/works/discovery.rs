@@ -1,6 +1,8 @@
 //! Read-only Paper discovery. Match a single fixed record and a single ready
 //! problem before deduplicating at work level, including for facet counts.
 mod catalog;
+mod index;
+pub(crate) use index::prepare_search;
 mod query;
 pub(crate) mod updates;
 use super::*;
@@ -210,7 +212,7 @@ fn gaps(w: &Work, s: &Search) -> Vec<&'static str> {
     .collect()
 }
 
-// verus-boundary c09d0b58b9d9cbf34b912a7ad05244ef05dfb1b174f5d7ce9e207da272e08698 Decode scoped source keys, dates and literal metadata phrases for the date_matches predicate.
+// verus-boundary 28c572f13ef34075b2eced303f7357fa66f2dad3c80151ffd323eaeeb8ca83da Decode scoped source keys, dates and literal metadata phrases for the date_matches predicate.
 fn fields_match(s: &Search, w: &Work, r: &Value, m: &Value) -> bool {
     let source = &r["source"];
     for name in ["roundId", "treeId"] {
@@ -239,7 +241,7 @@ fn fields_match(s: &Search, w: &Work, r: &Value, m: &Value) -> bool {
     if s.has("title")
         && ![&r["title"], &m["title"]]
             .iter()
-            .any(|v| folded(string(v)).contains(s.get("title")))
+            .any(|v| index::phrase(string(v), s.get("title")))
     {
         return false;
     }
@@ -262,7 +264,7 @@ fn fields_match(s: &Search, w: &Work, r: &Value, m: &Value) -> bool {
     )
 }
 
-// verus-boundary f96c01de2e2f73fe3a8c39cb83c5773c5b82fc7326e6aba36799d195393bb909 Normalize lookup keys and textual evidence for the verified match classifier.
+// verus-boundary 941871301df2c8560541b78306d311a45342d0402f3f95e09ae332f509275253 Normalize lookup keys and textual evidence for the verified match classifier.
 fn classify(s: &Search, w: &Work, r: &Value, m: &Value) -> Option<Match> {
     if s.needle.is_empty() {
         return Some(Match::All);
@@ -293,26 +295,26 @@ fn classify(s: &Search, w: &Work, r: &Value, m: &Value) -> Option<Match> {
             &m["doi"],
         ]
         .iter()
-        .any(|v| folded(string(v)).contains(needle))
+        .any(|v| index::phrase(string(v), needle))
             || array(&m["authors"])
                 .iter()
-                .any(|a| folded(string(&a["name"])).contains(needle))
+                .any(|a| index::phrase(string(&a["name"]), needle))
             || ["categories", "subjects", "objects", "methods", "msc"]
                 .iter()
                 .any(|field| {
                     array(&m[field])
                         .iter()
-                        .any(|v| folded(string(v)).contains(needle))
+                        .any(|v| index::phrase(string(v), needle))
                 });
     }
-    let citation = folded(string(&r["terms"])).contains(needle)
+    let citation = index::phrase(string(&r["terms"]), needle)
         || array(&m["references"]).iter().any(|v| {
-            folded(string(&v["citation"])).contains(needle)
+            index::phrase(string(&v["citation"]), needle)
                 || v["url"].as_str().is_some_and(|url| {
                     if let Some(key) = &s.identity {
                         work_sources::search_key(url).as_ref() == Some(key)
                     } else {
-                        folded(url).contains(needle)
+                        index::phrase(url, needle)
                     }
                 })
         });
@@ -669,8 +671,8 @@ async fn detail(app: &App, s: &Search, hit: Hit<'_>) -> Result<Value> {
 
 #[utoipa::path(get,path="/api/v1/paper-discovery",operation_id="listPaperDiscovery",
 params(("locale"=Option<String>,Query),
-("q"=Option<String>,Query),
-("title"=Option<String>,Query),
+("q"=Option<String>,Query,description="An identifier or a literal phrase of whole words. An uninterrupted Chinese character sequence is one word. Requires search indexes."),
+("title"=Option<String>,Query,description="Case-insensitive whole words or a contiguous phrase in a published title. Punctuation is literal."),
 ("author"=Option<String>,Query),
 ("abstract"=Option<String>,Query),
 ("authorId"=Option<String>,Query),
@@ -704,7 +706,7 @@ params(("locale"=Option<String>,Query),
 ("facetCursor"=Option<String>,Query)),
 responses((status=200,description="Public works, exact total, nextCursor and requested facets. Each work includes metadata, metadataSource, matchKind, matchSource, requestedVersion, missing fields, matchedProblemCount and the first five matchedProblemIds. Repeat a group for OR, repeat author for AND. One problem must satisfy all problem groups. Facet counts exclude that group's current choices."),
 (status=400,description="Invalid query field or cursor."),(status=503,description="Public records unavailable.")))]
-// verus-boundary 59d261dbcff5f43cf9310224a2099eaf6538eddb03e42f02e8e9c35312693e4f Decode public filters and serialize the discovery page with its full candidate count.
+// verus-boundary 0e456365b7d9725be2adfde4b63bcf0887b0afc8317edee8d49fa813db1f336f Decode public filters and serialize the discovery page with its full candidate count.
 pub(in crate::papers) async fn list(
     State(app): State<App>,
     RawQuery(raw): RawQuery,
@@ -748,8 +750,8 @@ async fn listed(
 
 #[utoipa::path(get,path="/api/v1/paper-discovery/{id}",operation_id="readPaperDiscovery",
 params(("id"=String,Path),("locale"=Option<String>,Query),
-("q"=Option<String>,Query),
-("title"=Option<String>,Query),
+("q"=Option<String>,Query,description="An identifier or a literal phrase of whole words. An uninterrupted Chinese character sequence is one word. Requires search indexes."),
+("title"=Option<String>,Query,description="Case-insensitive whole words or a contiguous phrase in a published title. Punctuation is literal."),
 ("author"=Option<String>,Query),
 ("abstract"=Option<String>,Query),
 ("authorId"=Option<String>,Query),
@@ -783,7 +785,7 @@ params(("id"=String,Path),("locale"=Option<String>,Query),
 ("treeCursor"=Option<String>,Query)),
 responses((status=200,description="Public work, fixed sources, visible supplements and matching problems with tags and cross-work sources. Rounds, editions and matching problems are independently paged."),
 (status=400,description="Invalid query field."),(status=404,description="No matching public source."),(status=503,description="Public records unavailable.")))]
-// verus-boundary 5fab6a201e4ea62cb5f8bd678b158bd6262006f54cdebfa9070c9c2512c1efc8 Decode Axum query and path extractors and render the selected public work.
+// verus-boundary 1b11547169043bb6efd774444ce92875a283708611fea7e3c2c058a085d32131 Decode Axum query and path extractors and render the selected public work.
 pub(in crate::papers) async fn read(
     State(app): State<App>,
     Path(id): Path<String>,
@@ -793,7 +795,20 @@ pub(in crate::papers) async fn read(
     if id.len() > 180 || (s.has("workId") && id != s.get("workId")) {
         return Err(MISSING.into());
     }
-    let works = catalog::load(&app, &s, Some(&id), None).await?;
+    let indexed = index::keys(&app, &s).await?;
+    if indexed
+        .as_ref()
+        .is_some_and(|keys| keys.binary_search(&id).is_err())
+    {
+        return Err(MISSING.into());
+    }
+    let works = catalog::load(
+        &app,
+        &s,
+        Some(&id),
+        indexed.as_ref().map(|_| std::slice::from_ref(&id)),
+    )
+    .await?;
     let work = works.first().ok_or(MISSING)?;
     let hit = select(&s, work, &mut Facets::default())?.ok_or(MISSING)?;
     Ok(Json(detail(&app, &s, hit).await?))
@@ -827,16 +842,21 @@ mod tests {
         let papers = crate::papers::collection(&app).await.unwrap();
         papers.insert_one(doc!{"status":"completed","pointCount":0,"title":"GEOMETRY",
             "paperIdentity":"https://doi.org/10.1234/round","sourceUrl":"https://example.org/scan"}).await.unwrap();
+        prepare_search(&app).await.unwrap();
         for raw in [
             "q=MeTrY&facet=category",
             "q=几何",
+            "q=几何文献",
+            "title=几何文献&locale=zh",
+            "title=Geometry&facet=category",
+            "title=CAFÉ&locale=en",
+            "q=geometry&title=geometry&source=doi",
             "q=CAFÉ",
             "q=note+café",
             "q=geometry+note",
             "q=example1",
             "q=org/scan",
             "q=[notes]",
-            "q=.*",
             "q=文献&locale=zh",
             "q=algebra",
             "facet=category",
@@ -848,7 +868,11 @@ mod tests {
             "background=open-as-of&facet=source",
         ] {
             let mut s = Search::parse(raw, false).unwrap();
-            let works = catalog::load(&app, &s, None, None).await.unwrap();
+            let mut reference = Search::parse(raw, false).unwrap();
+            reference.params.remove("q");
+            reference.params.remove("title");
+            reference.needle.clear();
+            let works = catalog::load(&app, &reference, None, None).await.unwrap();
             for _ in 0..2 {
                 let expected = browse(&s, &works).unwrap();
                 let (keys, count) = catalog::candidates(&app, &s).await.unwrap();
@@ -864,14 +888,23 @@ mod tests {
             }
         }
         let s = Search::parse("q=geometry&facet=category", false).unwrap();
+        assert!(matches!(
+            catalog::load(&app, &s, None, None).await,
+            Err(ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "paper_search_index_unavailable"
+            ))
+        ));
         let (keys, count) = catalog::candidates(&app, &s).await.unwrap();
-        assert!(keys.as_ref().is_some_and(|v| v.len() <= PAGE + 2));
+        assert_eq!(keys.as_ref().map(Vec::len), Some(69));
+        assert!(count.is_none());
         problems
             .update_many(doc! {}, doc! {"$set":{"references.0.citation":"Changed"}})
             .await
             .unwrap();
         let response = listed(&app, &s, keys.as_deref(), count).await.unwrap();
         assert_eq!(response["total"], 1);
+        assert_eq!(index::keys(&app, &s).await.unwrap().unwrap().len(), 1);
         db.drop().await.unwrap();
     }
 
@@ -1076,6 +1109,8 @@ mod tests {
     #[test]
     fn malformed_filters_do_not_broaden_a_query() {
         for raw in [
+            "q=.*",
+            "title=---",
             "q=one&q=two",
             "from=2025-02-29",
             "to=2026-01-01&from=2026-02-01",

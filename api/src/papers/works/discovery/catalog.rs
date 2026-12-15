@@ -359,7 +359,7 @@ pub(super) async fn load(
     read_catalog(app, s, detail, candidates, false).await
 }
 
-// verus-boundary f0bc6ff5739019d8d2c9bc37a83e27a56218a901e6a40484388233b8b7fdecb8 Read public records for filtering or detail and authorize supplements at their fixed coordinates.
+// verus-boundary c101085d74456e8084ad9187862212b52b4f9510124d542c87f9b70e5c45e37e Read public records for filtering or detail and authorize supplements at their fixed coordinates.
 async fn read_catalog(
     app: &App,
     s: &Search,
@@ -367,12 +367,15 @@ async fn read_catalog(
     candidates: Option<&[String]>,
     filters_only: bool,
 ) -> Result<Vec<Work>> {
+    if s.text_search() && candidates.is_none() {
+        return Err(index::UNAVAILABLE);
+    }
     if candidates.is_some_and(|ids| ids.is_empty()) {
         return Ok(Vec::new());
     }
     let concern = work_sources::prepare(app).await?;
     let collection = app.store.durable_collection("proofProblems");
-    let mut cursor = collection
+    let query = collection
         .aggregate(pipeline(
             s,
             app.paper_trees_paused,
@@ -381,8 +384,14 @@ async fn read_catalog(
             filters_only,
         ))
         .read_concern(concern.clone())
-        .max_time(Duration::from_secs(15))
-        .await?;
+        .max_time(Duration::from_secs(15));
+    let mut cursor = if candidates.is_some() {
+        query
+            .hint(mongodb::options::Hint::Keys(doc! {"workSources.id":1}))
+            .await?
+    } else {
+        query.await?
+    };
     let mut works = BTreeMap::new();
     while let Some(row) = cursor.try_next().await? {
         let id = text_field(&row, "work")?;
@@ -514,109 +523,6 @@ async fn page_keys(app: &App, s: &Search, excluded: &[String]) -> Result<(Vec<St
     Ok((ids, total as u64))
 }
 
-// A word in the folded phrase must occur in a source field, unless that
-// field needs Unicode normalization. Keep those fields for the Rust check.
-// verus-boundary bdd1194e8c136c197cf714d2d2df4b8127212745a4d13bbef259c41a634650d3 Project candidate literal citation, identity and source fields from ready references, public rounds and consenting roots.
-async fn text_keys(app: &App, s: &Search, excluded: &[String]) -> Result<(Vec<String>, u64)> {
-    let mut ids = BTreeSet::new();
-    let word = s
-        .needle
-        .split_whitespace()
-        .filter(|w| w.is_ascii())
-        .max_by_key(|w| w.len());
-    let pattern = word.map_or_else(
-        || r"[^\x00-\x7f]".to_owned(),
-        |w| format!(r"{}|[^\x00-\x7f]", problems::literal_regex(w)),
-    );
-    let pattern = doc! {"$regex":pattern,"$options":"i"};
-    let mut stages = direct_rows(s.locale, None);
-    stages.insert(
-        0,
-        doc! {"$match":{"$or":[
-        {"references.citation":&pattern},{"references.translations.en.citation":&pattern},
-        {"references.translations.zh.citation":&pattern},{"workSources.url":&pattern},
-        {"workSources.citationKey":&pattern}]}},
-    );
-    stages.push(doc! {"$project":{"work":1,"citationTerms":1,"citationKey":1,"url":1}});
-    let source = doc! {"$project":{"_id":0,"work":"$workSource.id",
-    "citationTerms":"$workSource.title","citationKey":"$workSource.citationKey","url":"$workSource.url","sourceUrl":1}};
-    stages.push(doc! {"$unionWith":{"coll":"papers","pipeline":[
-    {"$match":corrections::public_filter(&["changes-requested"])},&source]}});
-    if publication_policy::paper_tree::tree_access(app.paper_trees_paused, true) {
-        let mut roots = tree::roots(None, None, s.locale);
-        roots.push(source);
-        stages.push(doc! {"$unionWith":{"coll":"papers","pipeline":roots}});
-    }
-    let mut cursor = app
-        .store
-        .durable_collection("proofProblems")
-        .aggregate(stages)
-        .read_concern(work_sources::prepare(app).await?)
-        .max_time(Duration::from_secs(15))
-        .await?;
-    while let Some(row) = cursor.try_next().await? {
-        if ["citationTerms", "citationKey", "url", "sourceUrl"]
-            .iter()
-            .filter_map(|field| row.get_str(field).ok())
-            .any(|value| folded(value).contains(&s.needle))
-        {
-            ids.insert(text_field(&row, "work")?.to_owned());
-        }
-    }
-    for key in excluded {
-        ids.remove(key);
-    }
-    let total = ids.len() as u64;
-    let page = ids
-        .into_iter()
-        .filter(|id| id.as_str() > s.get("cursor"))
-        .take(PAGE + 1)
-        .collect();
-    Ok((page, total))
-}
-
-// No publication writer maintains a citation token index. Limit this branch
-// to a literal text scan and only return work keys. The normal reader checks
-// the actual reference, current visibility and all other fields afterwards.
-// verus-boundary 30aab4e2aec512a434a2b3296c48fdb447c14066c1078cf151e8b120cf7fd3e1 Collect exact identifier, arXiv, direct citation and supplement candidate IDs before rechecking visibility.
-async fn identifier_keys(app: &App, s: &Search, key: &str) -> Result<Vec<String>> {
-    let mut ids = BTreeSet::from([key.to_owned()]);
-    let text = s.identifier_text();
-    if let Some(arxiv) = text.strip_prefix("10.48550/arxiv.") {
-        if let Some(id) = work_sources::search_key(arxiv) {
-            ids.insert(id);
-        }
-    }
-    let pattern = doc! {"$regex":problems::literal_regex(text),"$options":"i"};
-    let mut cursor = app
-        .store
-        .durable_collection("proofProblems")
-        .find(doc! {"$or":[
-        {"references.citation":&pattern},{"references.translations.en.citation":&pattern},
-        {"references.translations.zh.citation":&pattern}]})
-        .projection(doc! {"_id":0,"workSources.id":1,"workSources.confirmed":1,"problemId":1})
-        .read_concern(work_sources::prepare(app).await?)
-        .max_time(Duration::from_secs(15))
-        .await?;
-    while let Some(row) = cursor.try_next().await? {
-        for src in row
-            .get_array("workSources")
-            .into_iter()
-            .flatten()
-            .filter_map(Bson::as_document)
-        {
-            let Ok(id) = src.get_str("id") else { continue };
-            if src.get_bool("confirmed").unwrap_or(false) {
-                ids.insert(id.to_owned());
-            } else if let Ok(problem) = row.get_str("problemId") {
-                ids.insert(format!("{id}.{problem}"));
-            }
-        }
-    }
-    ids.extend(supplements::identifier_candidates(app, text).await?);
-    Ok(ids.into_iter().collect())
-}
-
 // The first page_len keys have already been counted. Supplement candidates
 // follow them and contribute only after checking live grants and metadata.
 pub(super) struct Counted {
@@ -625,28 +531,22 @@ pub(super) struct Counted {
     pub(super) facets: Option<Facets>,
 }
 
-// verus-boundary 1b6e4eda66bf33e2405423290765c8c42a2784994d06d2c455f0bbecbba352db Select the MongoDB page or exact identifier plan from the decoded filter and cursor fields.
+// verus-boundary 13a7f2126ea601da94423d1eb1017c916e5c9a10f97ef0296af6142437f2b20f Select the MongoDB page or exact identifier plan from the decoded filter and cursor fields.
 pub(super) async fn candidates(
     app: &App,
     s: &Search,
 ) -> Result<(Option<Vec<String>>, Option<Counted>)> {
+    if let Some(ids) = index::keys(app, s).await? {
+        return Ok((Some(ids), None));
+    }
     let metadata_only = s.values("facet").iter().all(|g| {
         matches!(
             g.as_str(),
             "category" | "workSubject" | "genre" | "language" | "msc" | "object" | "method"
         )
     });
-    let fallback = if s.locale == "zh" {
-        "参考文献"
-    } else {
-        "reference"
-    };
-    if policy::key_page(
-        s.old_order(),
-        metadata_only,
-        !s.needle.is_empty() && fallback.contains(&s.needle),
-    ) {
-        let extra = if s.has("facet") || !s.needle.is_empty() {
+    if policy::key_page(s.old_order(), metadata_only, s.text_search()) {
+        let extra = if s.has("facet") {
             const MAX_KEYS: usize = 1024;
             let keys = supplements::search_keys(app, MAX_KEYS as i64 + 1).await?;
             if keys.len() > MAX_KEYS {
@@ -656,11 +556,7 @@ pub(super) async fn candidates(
         } else {
             Vec::new()
         };
-        let (mut ids, total) = if s.needle.is_empty() {
-            page_keys(app, s, &extra).await?
-        } else {
-            text_keys(app, s, &extra).await?
-        };
+        let (mut ids, total) = page_keys(app, s, &extra).await?;
         let page_len = ids.len();
         ids.extend(extra);
         return Ok((
@@ -710,16 +606,6 @@ pub(super) async fn candidates(
                 facets: Some(facets),
             }),
         ));
-    }
-    if let Some(key) = &s.identity {
-        let text = s.identifier_text();
-        if !s.has("workId")
-            && text.is_ascii()
-            && !text.contains(char::is_whitespace)
-            && !text.is_empty()
-        {
-            return Ok((Some(identifier_keys(app, s, key).await?), None));
-        }
     }
     Ok((None, None))
 }

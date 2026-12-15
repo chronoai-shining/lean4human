@@ -42,7 +42,10 @@ async fn paper_discovery_supplement_options_cover_every_search_page() {
     .await;
     seed(&app, 0, 220).await;
     let headers = HeaderMap::new();
-    let query = format!("{DISCOVERY}?q=metry&facet=category");
+    crate::papers::discovery::prepare_search(&app)
+        .await
+        .unwrap();
+    let query = format!("{DISCOVERY}?q=Geometry&facet=category");
     let mut page = expect(&app, M::GET, &query, &headers, Value::Null, 200).await;
     let mut ids = Vec::new();
     for n in 0..2 {
@@ -183,29 +186,7 @@ impl Page<'_> {
         db: &mongodb::Database,
         rows: usize,
     ) -> std::result::Result<(), String> {
-        // Only this fixture owns the database. Include all reads, not just the old $facet.
-        let profile = db.collection::<Document>("system.profile");
-        profile.drop().await.unwrap();
-        db.run_command(doc! {"profile":2,"filter":{"$or":[
-            {"command.aggregate":{"$exists":true}},{"command.find":{"$exists":true}},
-            {"command.getMore":{"$exists":true}},{"command.count":{"$exists":true}},
-            {"command.distinct":{"$exists":true}}
-        ]}})
-        .await
-        .unwrap();
-        let result = self.read(client).await;
-        db.run_command(doc! {"profile":0}).await.unwrap();
-        let reads: Vec<Document> = profile
-            .find(doc! {})
-            .projection(doc! {
-                "ns":1,"op":1,"keysExamined":1,"docsExamined":1,"planSummary":1,
-                "hasSortStage":1,"usedDisk":1,"millis":1
-            })
-            .await
-            .unwrap()
-            .try_collect()
-            .await
-            .unwrap();
+        let (result, reads) = profiled(db, self.read(client)).await;
         println!(
             "paper_plan {}",
             json!({"rows":rows,"url":self.url.as_str(),"reads":reads})
@@ -216,6 +197,151 @@ impl Page<'_> {
         }
         Ok(())
     }
+}
+
+async fn profiled<T>(
+    db: &mongodb::Database,
+    read: impl std::future::Future<Output = T>,
+) -> (T, Vec<Document>) {
+    // Only this fixture owns the database. Include all reads, not just the old $facet.
+    let profile = db.collection::<Document>("system.profile");
+    profile.drop().await.unwrap();
+    db.run_command(doc! {"profile":2,"filter":{"$or":[
+        {"command.aggregate":{"$exists":true}},{"command.find":{"$exists":true}},
+        {"command.getMore":{"$exists":true}},{"command.count":{"$exists":true}},
+        {"command.distinct":{"$exists":true}}
+    ]}})
+    .await
+    .unwrap();
+    let result = read.await;
+    db.run_command(doc! {"profile":0}).await.unwrap();
+    let reads: Vec<Document> = profile
+        .find(doc! {})
+        .projection(doc! {
+            "ns":1,"op":1,"keysExamined":1,"docsExamined":1,"planSummary":1,
+            "hasSortStage":1,"usedDisk":1,"millis":1
+        })
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    (result, reads)
+}
+
+const SEARCH_INDEXES: [(&str, &str); 3] = [
+    ("proofProblems", "paper_reference_text_v1"),
+    ("papers", "paper_source_text_v1"),
+    ("paperWorkIdentities", "paper_supplement_search_v1"),
+];
+
+async fn index_accesses(db: &mongodb::Database) -> [i64; 3] {
+    let mut accesses = [0; 3];
+    for (i, (collection, name)) in SEARCH_INDEXES.iter().enumerate() {
+        let row = db
+            .collection::<Document>(collection)
+            .aggregate([doc! {"$indexStats":{}}, doc! {"$match":{"name":*name}}])
+            .await
+            .unwrap()
+            .try_next()
+            .await
+            .unwrap()
+            .unwrap_or_else(|| panic!("missing {collection}.{name}"));
+        accesses[i] = row
+            .get_document("accesses")
+            .unwrap()
+            .get_i64("ops")
+            .unwrap();
+    }
+    accesses
+}
+
+fn no_scan(query: &str, reads: &[Document]) {
+    for row in reads {
+        let plan = row.get_str("planSummary").unwrap_or_default();
+        assert!(!plan.contains("COLLSCAN"), "{query}: {row}");
+        // An unrelated IXSCAN on stage still reads all 350 ready references.
+        let examined = row
+            .get("docsExamined")
+            .and_then(|v| v.as_i64().or_else(|| v.as_i32().map(i64::from)));
+        assert!(examined.is_none_or(|n| n < 350), "{query}: {row}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_MONGODB_URI with profiling"]
+async fn discovery_text_index_plans() {
+    let (app, _server) = fixture().await;
+    app.store.initialize_catalog_indexes().await.unwrap();
+    seed(&app, 0, 350).await;
+    let paper = create(&app, "owner", 'b').await;
+    let mut input = supplement(&paper);
+    input["metadata"] = json!({"title":"Gnomon","abstract":"Heliotrope","authors":[{"name":"Emmy Noether","orcid":"0000-0002-1825-0097"}],"categories":["math.NT"]});
+    let receipt = expect(&app, M::POST, SUPPLEMENTS, &agent("owner"), input, 200).await;
+    let linked = receipt["workId"].as_str().unwrap().to_owned();
+    let direct = work_id(120);
+    let db = &app.store.db;
+    let h = HeaderMap::new();
+    let old = expect(&app, M::GET, WORKS, &h, Value::Null, 200).await;
+    crate::papers::discovery::prepare_search(&app)
+        .await
+        .unwrap();
+    for (query, expected) in [
+        ("q=Geometry%20120", &direct),
+        ("title=Geometry%20120", &direct),
+        ("q=10.1234%2Fdistinct120", &direct),
+        ("q=Geometry%20120&problemStatus=unproved", &direct),
+        ("title=Gnomon", &linked),
+        ("title=Example", &linked),
+        ("author=Noether", &linked),
+        ("authorId=0000-0002-1825-0097", &linked),
+        ("abstract=Heliotrope", &linked),
+        ("title=Gnomon&author=Noether&category=math.NT", &linked),
+    ] {
+        let url = format!("{DISCOVERY}?locale=zh&{query}");
+        let before = index_accesses(db).await;
+        let ((status, _, page), reads) =
+            profiled(db, call(&app, M::GET, &url, h.clone(), Value::Null)).await;
+        let after = index_accesses(db).await;
+        let delta = std::array::from_fn::<_, 3, _>(|i| after[i] - before[i]);
+        println!(
+            "paper_index {}",
+            json!({"query":query,"status":status.as_u16(),"total":page["total"],"reads":reads,"index_ops":delta})
+        );
+        assert_eq!(status, 200, "{query}: {page}");
+        assert_eq!(page["total"], 1, "{query}: {page}");
+        assert_eq!(page["works"][0]["id"], expected.as_str(), "{query}");
+        assert!(!reads.is_empty(), "{query}");
+        no_scan(query, &reads);
+        assert!(delta[2] > 0, "{query}: {delta:?}");
+        if query.starts_with("q=") || query.starts_with("title=") {
+            assert!(delta[0] > 0 && delta[1] > 0, "{query}: {delta:?}");
+        }
+    }
+    let url = format!("{DISCOVERY}?title=Geometry%20120");
+    for (collection, name) in SEARCH_INDEXES {
+        db.collection::<Document>(collection)
+            .drop_index(name)
+            .await
+            .unwrap();
+        let ((status, _, error), reads) =
+            profiled(db, call(&app, M::GET, &url, h.clone(), Value::Null)).await;
+        assert_eq!(status, 503, "{name}: {error}");
+        let code = if collection == "paperWorkIdentities" {
+            "paper_supplement_index_unavailable"
+        } else {
+            "paper_search_index_unavailable"
+        };
+        assert_eq!(error["error"], code, "{name}");
+        no_scan(name, &reads);
+        assert_eq!(expect(&app, M::GET, WORKS, &h, Value::Null, 200).await, old);
+        crate::papers::discovery::prepare_search(&app)
+            .await
+            .unwrap();
+        let recovered = expect(&app, M::GET, &url, &h, Value::Null, 200).await;
+        assert_eq!(recovered["works"][0]["id"], direct);
+    }
+    db.drop().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -234,6 +360,11 @@ async fn directory_cost_and_visibility() {
         .build()
         .unwrap();
     let old_only = baseline();
+    if !old_only {
+        crate::papers::discovery::prepare_search(&app)
+            .await
+            .unwrap();
+    }
     if old_only {
         assert_eq!(
             client
@@ -562,6 +693,11 @@ async fn lost_supplement_reply_and_doi_conflict_leave_the_original_intact() {
 #[ignore = "requires isolated TEST_MONGODB_URI"]
 async fn doi_search_keeps_primary_related_and_citing_works_separate() {
     let (app, _server) = fixture().await;
+    if !baseline() {
+        crate::papers::discovery::prepare_search(&app)
+            .await
+            .unwrap();
+    }
     seed(&app, 0, 1).await;
     let linked = create(&app, "author", 'a').await;
     let mut draft = inventory('b');

@@ -1,4 +1,8 @@
 {
+  "discoverIndexUnavailable": "The search index is unavailable. Try again later.",
+  "discoverInvalid": "Check your search terms and filters.",
+  "discoverTerms": "Whole words, phrases, DOI or arXiv ID",
+  "discoverTitleTerms": "Whole words or a phrase in the title",
   "discoverUpdates": "Public updates",
   "discoverFollowing": "Following",
   "discoverFollow": "Follow search",

@@ -1,5 +1,5 @@
 use super::*;
-use unicode_normalization::UnicodeNormalization;
+pub(super) use supplements::folded;
 
 pub(super) const PROBLEM: &[&str] = &[
     "problemSubject",
@@ -74,17 +74,6 @@ pub(super) fn parent(code: &str) -> Option<&'static str> {
         .map(|(name, _)| *name)
 }
 
-// verus-boundary 10d55515822d9b412c0138ec548bd1b86b0235b819550a435aeb1a261cdbbee0 Decode literal text into Unicode NFC, normalized whitespace and lowercase search bytes.
-pub(super) fn folded(value: &str) -> String {
-    value
-        .nfc()
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
-}
-
 // verus-boundary 753a3f7aa9ddcd05512cdaaa575207c7d8bd12840232575478c000cd2c67d827 Serialize the rejected field name as an Axum JSON error.
 pub(super) fn invalid_query(field: &str) -> JsonError {
     (
@@ -143,7 +132,7 @@ pub(super) struct Search {
 }
 
 impl Search {
-    // verus-boundary 8123114880133922f8502c69c361ce88dc6be245b2f8640f212715429ce1bea6 Decode URL pairs and typed filter parameters, canonical identifiers and requested arXiv versions using the shared budget.
+    // verus-boundary d9ad5e9e76d0ff7aa6fd68bf02a59a37d3c3db29e727fb2d5ee2b31a6495d975 Decode URL pairs and typed filter parameters, canonical identifiers and requested arXiv versions using the shared budget.
     pub(super) fn parse(raw: &str, detail: bool) -> std::result::Result<Self, JsonError> {
         if raw.len() > 8192 {
             return Err(invalid_query("query"));
@@ -211,6 +200,16 @@ impl Search {
         s.needle = folded(term);
         s.identity = work_sources::search_key(s.get("q"))
             .or_else(|| work_sources::identity(s.get("q"), true).map(|id| auth::sha256(&id)));
+        let term = if s.identity.is_some() {
+            s.identifier_text()
+        } else {
+            &s.needle
+        };
+        for (field, text) in [("q", term), ("title", s.get("title"))] {
+            if s.has(field) && index::anchor(text).is_none() {
+                return Err(invalid_query(field));
+            }
+        }
         if s.identity.is_some() {
             let bare = s
                 .needle
@@ -229,6 +228,13 @@ impl Search {
             }
         }
         Ok(s)
+    }
+
+    // verus-boundary c3727536b4c4636c1c027b4b48d80fb7d3576f3f17867741d30af5b613fb1030 Identify the parameters requiring a successful index read, including compound filters with work IDs.
+    pub(super) fn text_search(&self) -> bool {
+        ["q", "title", "author", "abstract", "authorId"]
+            .iter()
+            .any(|key| self.has(key))
     }
 
     // verus-boundary 76f63b14bfa48c240b8bbd461f523e7c2a85f024b7243c4761883664f0c0f597 Return the decoded multivalued query parameter as a slice.
