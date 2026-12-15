@@ -159,7 +159,7 @@ function Editor({ locale, subject, copy, route }: Props) {
   function show(chapter: Chapter) {
     setHead(chapter.data)
     setOutline(outlineOf(chapter.data))
-    setPdfMode(Boolean(chapter.data.pdfSha256 || (chapter.data.frozen && !Object.keys(chapter.data.pins).length)))
+    setPdfMode(Boolean(chapter.data.pdfSha256))
     setLocal(prev => prev?.sha256 === chapter.data.pdfSha256 ? prev : undefined)
     setOriginal(chapter.data.material?.text ?? '')
     setRows(chapter.rows)
@@ -186,11 +186,10 @@ function Editor({ locale, subject, copy, route }: Props) {
   const isLeaf = !node.children.length
   const text = pdfMode ? '' : texts.get(active) ?? original
   const hasText = Boolean(head && Object.keys(head.pins).length)
-  const legacyFile = head?.frozen && !hasText && !head.pdfSha256
   const pdfSha256 = pdfMode ? local?.sha256 ?? outline.pdfSha256 : undefined
   const manuscript = outlineOf({ ...outline, pdfSha256 })
   const dirty = !head || texts.size > 0 || (pdfMode && hasText)
-    || JSON.stringify(legacyFile && !edits.size ? outlineOf(outline) : manuscript) !== JSON.stringify(outlineOf(head))
+    || JSON.stringify(manuscript) !== JSON.stringify(outlineOf(head))
   const changed = dirty || edits.size > 0
   const hasPoints = rows.length > 0 || edits.size > 0
   const items = new Map(rows.map(row => [row.key, row]))
@@ -210,7 +209,7 @@ function Editor({ locale, subject, copy, route }: Props) {
   if (saves.some(s => requestBytes({ ...s, treeId: s.expectedRevision > 0 ? s.treeId ?? '0'.repeat(24) : undefined }) > limit)
     || items.size > 512 || requestBytes({ node, text, points: Array.from(items.values()) }) > limit) issue = copy.draftLimit
   if (nodes.some(n => n.pages && (n.pages[0] <= 0 || n.pages[1] < n.pages[0]))) issue = copy.draftRange
-  if (pdfMode && !pdfSha256 && (changed || !legacyFile)) issue = copy.draftFileNeeded
+  if (pdfMode && !pdfSha256) issue = copy.draftFileNeeded
   if (pdfSha256 && outline.source && outline.source.sourceSha256 !== pdfSha256) issue = copy.pdfMismatch
 
   async function selectFile(file: File) {
@@ -448,7 +447,7 @@ function Editor({ locale, subject, copy, route }: Props) {
         {pdfMode && local && (changed || !head?.frozen) && <PaperPdf key={local.sha256} file={local.file} onPreview={setPreviewed}
           copy={copy} page={page} changePage={setPage} positions={[]} active="" select={() => {}} numbers={new Map()} />}
         {!pinned && head && (changed ? <small>{copy.locationsReady}</small>
-          : (pdfMode ? head.frozen : Boolean(text)) && <PaperLocationEditor
+          : (pdfMode ? head.frozen && head.pdfSha256 : Boolean(text)) && <PaperLocationEditor
             key={head.revision + ':' + active + ':' + pdfMode + ':' + local?.sha256}
             node={active} head={head} rows={rows} pdfMode={pdfMode} file={pdfMode ? local?.file : undefined}
             subject={subject} copy={copy} text={text} onDirty={setEditingLocations} />)}

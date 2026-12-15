@@ -110,7 +110,7 @@ Point 的 derive 与 cite 各按有序键数组提交。树内用同版唯一的
 
 同一新版本全篇只选一种原文。草稿可暂缺，冻结前必须有至少一章非空正文或指定一份 PDF。正文沿用 `edit.text` 和公式。PDF 版本在清单中设置 `pdfSha256`，与已填的固定来源摘要一致，不能同时写正文；从正文切换时显式传 `clearContent: true` 移除新版本继承的全文引用，旧版保留。反向切换时移除 PDF 摘要，写入正文。来源、题号和处置继续单独保存。只有摘要而没有可核查材料时不能通过核验。
 
-申请附件与上传时核对整版正文引用和固定摘要，正文版拒绝上传。旧稿有正文时优先读正文，保留原附件撤回能力。旧稿没有正文时可按原授权规则使用 PDF。撤回不改题号和证明状态。
+申请附件与上传时核对整版正文引用和固定摘要，正文版拒绝上传。只接受本版明确固定的 PDF 摘要，不为旧地址设置兼容路径。撤回不改题号和证明状态。
 
 ## 公开 PDF 附件
 
@@ -122,9 +122,9 @@ Point 的 derive 与 cite 各按有序键数组提交。树内用同版唯一的
 
 | 入口 | 输入和可核对结果 |
 | --- | --- |
-| `POST /api/v1/account/paper-trees/{id}/pdf` | 提交 `requestId`、`revision`、`size`、`sha256`、`authorization` 以及适用的 Agent 披露。原 JSON 仍受 1 MiB 限制。文件大小以字节计，范围为 1 至 12,582,912。返回 `uploadId`、申请号、版号、摘要和状态。作者同键同输入重放取回原记录，同键异内容或本版已有另一有效申请返回 409。 |
+| `POST /api/v1/account/paper-trees/{id}/pdf` | 提交 `requestId`、`revision`、`size`、`sha256`、`authorization` 以及适用的 Agent 披露。原 JSON 仍受 1 MiB 限制。大小以字节计，服从 chrono-cd 单对象上限，网页不另设上限。返回 `uploadId`、申请号、版号、摘要和状态。作者同键同输入重放取回原记录，同键异内容或本版已有另一有效申请返回 409。 |
 | `PUT /api/paper-files/{uploadId}` | 同一作者经网页会话提交 `application/pdf` 原始字节。授权不明、摘要不符、超限、文件打不开或加密均不能确认。仅 `ready` 表明已关联，并返回 `pdf` 中的 `uploadId`、`url`、`sha256` 和 `pageCount`。 |
 | `GET /api/v1/account/paper-trees/{id}/pdf/requests/{requestId}` | 中断后按原申请查回。状态包括等待字节 `pending`、待确认传输 `transferring`、已就绪 `ready`、已撤回 `withdrawn`。本人之外不提供申请记录。 |
 | `POST /api/v1/account/paper-trees/{id}/pdf/{uploadId}/withdraw` | 本人单独撤回附件，原稿和题目保留。[撤销根公开](../api/src/papers/tree/review.rs)也撤回该版附件。先停止新读，再处理原对象删除，未完成时可按原记录补偿。 |
 
-章节读取只提供当前获准的文件。验收本地配置时，撤回后访问旧 `GET /api/paper-files/{uploadId}` 返回 404。使用 [chrono-cd](../api/src/papers/files/cdn.rs) 时分别检查站内链接消失及 CDN 地址停止提供文件的时间，不能承诺收回缓存副本。[部署与恢复边界](../docs/architecture-paper-annotations.zh.md#本地候选的文件配置)
+章节读取只提供当前获准的文件。验收本地配置时，最后一处引用撤回后访问 `GET /api/paper-files/{sha256}` 返回 404。本环境相同字节共用 `papers/<完整 SHA-256>.pdf`。共享原件有其他引用时保留，上传回执按版次独立。使用 [chrono-cd](../api/src/papers/files/cdn.rs) 时分别检查站内链接消失及 CDN 地址停止提供文件的时间，不能承诺收回缓存副本。[部署与恢复边界](../docs/architecture-paper-annotations.zh.md#本地候选的文件配置)

@@ -13,16 +13,16 @@ const position = z.object({
 })
 const reference = z.object({problemId: z.string(), refIndex: integer, refDigest: z.string()})
 export function paperFileUrl(value: string) {
-  const local = /^\/api\/paper-files\/([a-f0-9]{24})$/.exec(value)
+  const local = /^\/api\/paper-files\/([a-f0-9]{64})$/.exec(value)
   if (local) return '/api/paper-files/' + local[1]
-  const cdn = /^https:\/\/cdn\.unidrop\.io\/([a-z0-9-]+)\/lean4human\/papers\/([a-f0-9]{24})\.pdf$/.exec(value)
+  const cdn = /^https:\/\/cdn\.unidrop\.io\/([a-z0-9-]+)\/lean4human\/papers\/([a-f0-9]{64})\.pdf$/.exec(value)
   if (cdn) return 'https://cdn.unidrop.io/' + cdn[1] + '/lean4human/papers/' + cdn[2] + '.pdf'
 }
 const file = z.object({
   uploadId: key.optional(),
   url: z.string().refine(url => paperFileUrl(url) !== undefined),
   sha256: z.string().regex(/^[0-9a-f]{64}$/), pageCount: integer.positive(),
-})
+}).refine(f => f.url.endsWith('/' + f.sha256 + '.pdf') || f.url === '/api/paper-files/' + f.sha256)
 export const privateLocations = z.object({
   treeId: key, revision: integer, node: key, locationRevision: integer,
   pdfUploadEnabled: z.boolean().default(false),
@@ -69,7 +69,7 @@ export function archiveReading(base:string, work:Work, problems:(Reading['proble
   const entry = entries.data.find(file => file.sourceUrl === work.sourceUrl?.split('#')[0])
   if (!entry) return
   const {sha256,pageCount,sourceUrl,authors,license} = entry
-  const pdf = {sha256,pageCount,url:base+'papers/'+sha256.slice(0,24)+'.pdf'}
+  const pdf = {sha256,pageCount,url:base+'papers/'+sha256+'.pdf'}
   const locations = problems.flatMap(({problemId,locator,sourceUrl:url}) => {
     if (!url || url.split('#')[0] !== sourceUrl) return []
     const page = Number(url.match(/#page=(\d+)(?:&|$)/)?.[1])

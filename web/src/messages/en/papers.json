@@ -20,7 +20,7 @@
   "pdfWithdraw": "Withdraw PDF",
   "pdfWithdrawn": "PDF withdrawn",
   "pdfPending": "Upload awaiting confirmation.",
-  "pdfTooLarge": "This PDF exceeds the 12 MiB upload limit.",
+  "pdfTooLarge": "This PDF exceeds the upload service’s file size limit.",
   "locationsEdit": "Source annotations",
   "locationsTarget": "Related point or problem",
   "locationsNew": "New location",

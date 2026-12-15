@@ -1,5 +1,5 @@
 //! An upload is authorized by a public, immutable tree revision. Only locally
-//! enabled previews store PDF bytes in MongoDB. Production objects live on CDN.
+//! enabled previews store PDF bytes in GridFS. Production objects live on CDN.
 use super::community::text_field;
 use super::*;
 use crate::publication_policy::paper_tree as policy;
@@ -7,12 +7,14 @@ use axum::{
     body::{to_bytes, Body, Bytes},
     routing::{get, post, put},
 };
-use mongodb::bson::{spec::BinarySubtype, Binary};
+use futures_util::io::{AsyncReadExt, AsyncWriteExt};
+use mongodb::bson::{Bson, DateTime};
 use tokio::sync::{OnceCell, Semaphore};
 
 mod cdn;
 
-const LIMIT: usize = 12 * 1024 * 1024;
+// chrono-cd CHRONO_CD_OBJECT_STORAGE_MAX_OBJECT_BYTES, in decimal bytes.
+const LIMIT: usize = 100_000_000;
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_paper_pdf");
 const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "paper_pdf_conflict");
 const TOO_BIG: ApiError = ApiError(StatusCode::PAYLOAD_TOO_LARGE, "paper_pdf_too_large");
@@ -62,7 +64,7 @@ pub(super) fn routes(paused: bool) -> Router<App> {
         .route("/api/paper-files/{upload}", put(send_bytes).get(download))
 }
 
-// verus-boundary 9c3c56faa234192922fcc7d1164ac08a64b47548d52da984f88fa97d6a962cfa Initializes MongoDB request and active-edition unique indexes for concurrent author requests.
+// verus-boundary aafb183b213c54e09c7ba928225cd595cecf6fde07eee009814ab1c6c484074b Initializes MongoDB request and active-edition unique indexes for concurrent author requests.
 async fn records(app: &App) -> Result<&Collection<Document>> {
     if !app.paper_files.enabled {
         return Err(UNAVAILABLE);
@@ -88,6 +90,9 @@ async fn records(app: &App) -> Result<&Collection<Document>> {
                     doc! {"owner":1,"treeId":1,"revision":1},
                     Some(doc! {"active":true}),
                 ),
+                IndexModel::builder()
+                    .keys(doc! {"url":1,"active":1})
+                    .build(),
             ])
             .await?;
             Ok(c)
@@ -101,7 +106,7 @@ fn edition(owner: &str, tree: &str, revision: i64) -> Document {
 }
 
 // Apply the same public grant and pinned-round checks used by the reader.
-// verus-boundary a93735f74d9cf1ccdfb6252644b2f5f4128568f9e2bd27a6588266d2074f5433 Checks MongoDB consent, pinned root and source metadata using pdf_edition.
+// verus-boundary d64259781ece50485a4df659d59c3a2786afa6acd2eb38e1dafe8b1ae0ca0c67 Checks MongoDB consent, pinned root and source metadata using pdf_edition.
 async fn check_public(a: &App, row: &Document) -> Result<()> {
     if a.paper_trees_paused {
         return Err(MISSING);
@@ -117,11 +122,16 @@ async fn check_public(a: &App, row: &Document) -> Result<()> {
         .await?
         .ok_or(MISSING)?;
     let owner = text_field(row, "owner")?;
+    if row.get_str("status").ok() == Some("ready")
+        && row.get_str("url").ok() != Some(object_url(a, text_field(row, "sha256")?).as_str())
+    {
+        return Err(CONFLICT);
+    }
     let pinned = a
         .store
         .durable_collection("paperTreeRevisions")
         .find_one(doc! {"owner":owner,"treeId":tree,"revision":revision,"manifest.frozen":true})
-        .projection(doc! {"manifest.source":1,"manifest.pins":1,"manifest.pdfSha256":1,"manifest.nodePins.root.reviewDigest":1})
+        .projection(doc! {"manifest.frozen":1,"manifest.source":1,"manifest.pins":1,"manifest.pdfSha256":1,"manifest.nodePins.root.reviewDigest":1})
         .await?
         .ok_or(MISSING)?;
     let v = json!(pinned);
@@ -138,15 +148,7 @@ async fn check_public(a: &App, row: &Document) -> Result<()> {
                     .ok()
                     .is_some_and(|s| manifest["nodePins"]["root"]["reviewDigest"] == s)
         });
-    if !policy::original(
-        manifest["pins"]
-            .as_object()
-            .is_some_and(|pins| !pins.is_empty()),
-        true,
-        true,
-    ) || manifest["pdfSha256"]
-        .as_str()
-        .is_some_and(|v| row.get_str("sha256").ok() != Some(v))
+    if original_sha(manifest) != Some(text_field(row, "sha256")?)
         || !policy::pdf_edition(
             same,
             text_field(&root, "owner")? == owner,
@@ -159,36 +161,42 @@ async fn check_public(a: &App, row: &Document) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary 92c8d8e7fd34c705fd3c4c90c6961fc2c8a6580fca7c08878c7c96be74ea9e97 Encodes public URL, file identity, page count and SHA-256 for the reading response.
+// verus-boundary 24eaddc94430734a55b133dc664781139456e00419e912c7c67390d4fe748ae5 Reads the frozen original digest and rejects mixed or unpinned editions.
+pub(super) fn original_sha(view: &Value) -> Option<&str> {
+    let pins = view["pins"].as_object()?;
+    let sha = view["pdfSha256"].as_str()?;
+    (view["frozen"] == true && pins.is_empty() && sha256(sha)).then_some(sha)
+}
+
+// verus-boundary ea422dff99742df0a31b767d600587fc27a79194e003c61e9627519c5db680ea Encodes public URL, file identity, page count and SHA-256 for the reading response.
 fn descriptor(row: &Document) -> Result<Value> {
     let id = row.get_object_id("_id").map_err(|_| DATA)?;
-    let url = row
-        .get_str("url")
-        .map(String::from)
-        .unwrap_or_else(|_| format!("/api/paper-files/{id}"));
+    let url = text_field(row, "url")?;
     Ok(
         json!({"uploadId":id.to_hex(),"url":url,"sha256":text_field(row,"sha256")?,"pageCount":row.get_i64("pageCount").map_err(|_|DATA)?}),
     )
 }
 
 // The caller has already authorized the exact root and checked its pins.
-// verus-boundary 828e962fbcb5677fb2e253ad5fc5510ccd56e9d5299ebe1a27747d5642dea255 Retrieves a ready file descriptor for the authorized root from MongoDB.
+// verus-boundary 95e55aed06b3fcb98ade376ee86beca7778819243a9840279120f77f6ec250db Retrieves a ready file descriptor for the authorized root from MongoDB.
 pub(in crate::papers) async fn reader(
     a: &App,
     owner: &str,
     tree: &str,
     revision: i64,
+    view: &Value,
 ) -> Result<Option<Value>> {
     if !a.paper_files.enabled || a.paper_trees_paused {
         return Ok(None);
     }
+    let Some(sha) = original_sha(view) else {
+        return Ok(None);
+    };
     let mut filter = edition(owner, tree, revision);
+    filter.insert("url", object_url(a, sha));
+    filter.insert("sha256", sha);
     filter.insert("status", "ready");
-    let row = records(a)
-        .await?
-        .find_one(filter)
-        .projection(doc! {"bytes":0})
-        .await?;
+    let row = records(a).await?.find_one(filter).await?;
     row.as_ref().map(descriptor).transpose()
 }
 
@@ -217,7 +225,7 @@ pub(crate) struct Upload {
 #[utoipa::path(post,path="/api/v1/account/paper-trees/{id}/pdf",operation_id="preparePaperPdf",
     params(("id"=String,Path)),request_body=Upload,security(("BrowserSession"=[]),("NyxIDProxy"=[])),
     responses((status=200,description="Owner receipt for an explicitly public PDF. Send its bytes with the same owner's browser session."),(status=409,description="Edition, digest or request conflict.")))]
-// verus-boundary 4c9f104d70c31eef17f76c00999fead54e7704d0322b3da3d898b4f2a890c373 Authenticates the owner, validates upload and edition facts with pdf_upload and pdf_edition, then inserts or replays a durable request.
+// verus-boundary dd6bc9c42b9f51874803074078980f6cd3d17701d3267befef5d145f10bad209 Authenticates the owner, validates upload and edition facts with pdf_upload and pdf_edition, then inserts or replays a durable request.
 pub(crate) async fn prepare(
     State(a): State<App>,
     h: HeaderMap,
@@ -244,7 +252,6 @@ pub(crate) async fn prepare(
     let replay = || async {
         let row = c
             .find_one(doc! {"owner":&owner,"requestId":&input.request_id})
-            .projection(doc! {"bytes":0})
             .await?;
         if let Some(row) = row {
             if text_field(&row, "requestDigest")? != digest {
@@ -277,7 +284,7 @@ pub(crate) async fn prepare(
 #[utoipa::path(get,path="/api/v1/account/paper-trees/{id}/pdf/requests/{key}",operation_id="readPaperPdfReceipt",
     params(("id"=String,Path),("key"=String,Path)),security(("BrowserSession"=[]),("NyxIDProxy"=[])),
     responses((status=200,description="The signed-in owner's PDF transfer receipt.")))]
-// verus-boundary 7831b89c66db7aeb74b57f29e5807b90677d476f5b1c135699786b84f39564c9 Retrieves the authenticated owner's transfer record and rechecks the published edition before returning a URL.
+// verus-boundary 09e3a70ea41089f0ca51ba3297a44e10726c42462954b637ac8166ef4ef3f4b2 Retrieves the authenticated owner's transfer record and rechecks the published edition before returning a URL.
 pub(crate) async fn receipt(
     State(a): State<App>,
     h: HeaderMap,
@@ -287,7 +294,6 @@ pub(crate) async fn receipt(
     let row = records(&a)
         .await?
         .find_one(doc! {"owner":account_key(&issuer,&sub),"treeId":tree,"requestId":key})
-        .projection(doc! {"bytes":0})
         .await?
         .ok_or(MISSING)?;
     if text_field(&row, "status")? == "ready" {
@@ -319,8 +325,8 @@ fn inspect(bytes: &[u8], size: i64, sha: &str) -> Result<i64> {
 
 #[utoipa::path(put,path="/api/paper-files/{upload}",operation_id="uploadPaperPdf",
     params(("upload"=String,Path)),request_body(content=String,content_type="application/pdf"),security(("BrowserSession"=[])),
-    responses((status=200,description="Author's verified PDF receipt."),(status=400,description="Unreadable PDF."),(status=413,description="PDF exceeds 12 MiB.")))]
-// verus-boundary 76a3c4f97963abbd4924ef7adb4a629d9dd4f9a6bd94b91339e78b79c28e0a86 Accepts bounded browser bytes, runs the PDF parser and reconciles the conditional storage update with current authorization.
+    responses((status=200,description="Author's verified PDF receipt."),(status=400,description="Unreadable PDF."),(status=413,description="PDF exceeds the object storage limit.")))]
+// verus-boundary 39d14352cd14d199741082f494c46ce96c1226ee2cad51a524e11ae91f5d401f Accepts bounded browser bytes, runs the PDF parser and reconciles the conditional storage update with current authorization.
 pub(crate) async fn send_bytes(
     State(a): State<App>,
     h: HeaderMap,
@@ -342,51 +348,24 @@ pub(crate) async fn send_bytes(
     let c = records(&a).await?;
     let id = parse_id(&upload)?;
     let filter = doc! {"_id":id,"owner":account_key(&issuer,&sub),"active":true,"cdn":a.paper_files.cdn.is_some()};
-    let row = c
-        .find_one(filter.clone())
-        .projection(doc! {"bytes":0})
-        .await?
-        .ok_or(MISSING)?;
+    let row = c.find_one(filter.clone()).await?.ok_or(MISSING)?;
     check_public(&a, &row).await?;
     let size = row.get_i64("size").map_err(|_| DATA)?;
     let sha = text_field(&row, "sha256")?.to_owned();
     let bytes = to_bytes(body, LIMIT).await.map_err(|_| TOO_BIG)?;
     let raw = bytes.clone();
-    let pages = tokio::task::spawn_blocking(move || inspect(&raw, size, &sha))
+    let expected = sha.clone();
+    let pages = tokio::task::spawn_blocking(move || inspect(&raw, size, &expected))
         .await
         .map_err(|_| INVALID)??;
     if text_field(&row, "status")? == "ready" {
         return response(&row);
     }
-    let mut update = doc! {"status":"ready","pageCount":pages};
-    if let Some(storage) = &a.paper_files.cdn {
-        let mut claim = filter.clone();
-        claim.insert("status", "pending");
-        let first = c
-            .update_one(claim, doc! {"$set":{"status":"transferring"}})
-            .await?
-            .matched_count
-            == 1;
-        check_public(&a, &row).await?;
-        if c.find_one(filter.clone()).await?.is_none() {
-            return Err(MISSING);
-        }
-        let url = storage.write(&a.http, id, bytes, first).await?;
-        update.insert("url", url);
-    } else {
-        update.insert(
-            "bytes",
-            Binary {
-                subtype: BinarySubtype::Generic,
-                bytes: bytes.to_vec(),
-            },
-        );
-    }
-    let saved = c
-        .find_one_and_update(filter, doc! {"$set":update})
-        .projection(doc! {"bytes":0})
-        .return_document(ReturnDocument::After)
-        .await?;
+    let url = object_url(&a, &sha);
+    let lease = claim(&a, &url).await?;
+    let result = activate(&a, c, filter, &url, &sha, bytes, pages).await;
+    release(&a, lease).await?;
+    let saved = result?;
     if let Some(saved) = saved {
         if let Err(e) = check_public(&a, &saved).await {
             if e.0 == StatusCode::NOT_FOUND {
@@ -401,26 +380,127 @@ pub(crate) async fn send_bytes(
     Err(MISSING)
 }
 
+// verus-boundary 2ad94bfc28de22edd13cdde8bd29b4e39bb3d2b6b3dc7a34eecd73df15371875 Constructs the sole content address for the current backend.
+fn object_url(a: &App, sha: &str) -> String {
+    match &a.paper_files.cdn {
+        Some(cdn) => format!("{}papers/{sha}.pdf", cdn.base_url),
+        None => format!("/api/paper-files/{sha}"),
+    }
+}
+
+// The unique URL serializes attachment and final deletion across replicas.
+// A cancelled request's lease expires after the entire ingress write deadline.
+// verus-boundary fadc2428b059ef7aa49aa5f3f860d548a6db1c5109e3268fed5086e832511a1e Acquires a fenced MongoDB write lease on the selected storage URL.
+async fn claim(a: &App, url: &str) -> Result<Document> {
+    let id = ObjectId::new();
+    let duration =
+        crate::runtime_policy::origin_deadline_seconds(false, false, false, false, false);
+    let end = DateTime::from_millis(DateTime::now().timestamp_millis() + duration as i64 * 1000);
+    let result = a
+        .store
+        .durable_collection("paperFileObjects")
+        .update_one(
+            doc! {"_id":url,"$or":[{"until":{"$exists":false}},{"until":{"$lte":DateTime::now()}}]},
+            doc! {"$set":{"lease":id,"until":end}},
+        )
+        .upsert(true)
+        .await;
+    match result {
+        Ok(_) => Ok(doc! {"_id":url,"lease":id}),
+        Err(e) if store::duplicate_key(&e) => Err(UNAVAILABLE),
+        Err(e) => Err(e.into()),
+    }
+}
+
+// verus-boundary ab0dc9d878750fe0e365d136eb80cef4072cdeafb7c8c508fcee33342f05890f Releases only this request's lease, including after a storage error.
+async fn release(a: &App, lease: Document) -> Result<()> {
+    a.store
+        .durable_collection("paperFileObjects")
+        .update_one(lease, doc! {"$unset":{"until":"","lease":""}})
+        .await?;
+    Ok(())
+}
+
+// verus-boundary 2479ad24c8c57de3ad32e1c4bc986f1efd2a0cacfd3730908156334c492437cf Writes one new object or reuses existing bytes and then binds the independent edition receipt.
+async fn activate(
+    a: &App,
+    c: &Collection<Document>,
+    filter: Document,
+    url: &str,
+    sha: &str,
+    bytes: Bytes,
+    pages: i64,
+) -> Result<Option<Document>> {
+    let row = c.find_one(filter.clone()).await?.ok_or(MISSING)?;
+    if text_field(&row, "status")? == "ready" {
+        return Ok(Some(row));
+    }
+    check_public(a, &row).await?;
+    let objects = a.store.durable_collection("paperFileObjects");
+    // Reuse a published reference without signing a second PUT.
+    if c.find_one(doc! {"url":url,"active":true}).await?.is_none() {
+        if let Some(storage) = &a.paper_files.cdn {
+            let mut pending = filter.clone();
+            pending.insert("status", "pending");
+            let first = c
+                .update_one(pending, doc! {"$set":{"status":"transferring"}})
+                .await?
+                .matched_count
+                == 1;
+            storage.write(&a.http, sha, bytes, first, &objects).await?;
+        } else {
+            let bucket = a.store.db.gridfs_bucket(None);
+            if bucket.find_one(doc! {"_id":sha}).await?.is_none() {
+                let mut writer = bucket
+                    .open_upload_stream(format!("{sha}.pdf"))
+                    .id(Bson::String(sha.into()))
+                    .await?;
+                writer.write_all(&bytes).await.map_err(|_| UNAVAILABLE)?;
+                writer.close().await.map_err(|_| UNAVAILABLE)?;
+            }
+            objects
+                .update_one(doc! {"_id":url}, doc! {"$set":{"owned":true}})
+                .await?;
+        }
+    }
+    Ok(c.find_one_and_update(
+        filter,
+        doc! {"$set":{"status":"ready","pageCount":pages,"url":url}},
+    )
+    .return_document(ReturnDocument::After)
+    .await?)
+}
+
 #[utoipa::path(get,path="/api/paper-files/{upload}",operation_id="downloadPaperPdf",
     params(("upload"=String,Path)),responses((status=200,description="Readable fixed PDF."),(status=404,description="Not publicly available.")))]
-// verus-boundary b5716976fa70711955a04a89d3441c26dbe6c7ec2a52af365234a32fd6166eda Confirms the active grant and emits the saved BSON binary as a noncacheable PDF response.
+// verus-boundary 9605e8052aad569a7fb8f05336e4ff53823653234815a422dce15433ed3cd435 Confirms an active edition grant and emits the GridFS object as a noncacheable PDF response.
 pub(crate) async fn download(State(a): State<App>, Path(upload): Path<String>) -> Result<Response> {
+    if !sha256(&upload) || a.paper_files.cdn.is_some() {
+        return Err(MISSING);
+    }
     let c = records(&a).await?;
-    let filter = doc! {"_id":parse_id(&upload)?,"active":true,"status":"ready","cdn":false};
-    let row = c
-        .find_one(filter.clone())
-        .projection(doc! {"bytes":0})
-        .await?
-        .ok_or(MISSING)?;
-    check_public(&a, &row).await?;
-    let mut file = c
-        .find_one(filter)
-        .projection(doc! {"bytes":1})
-        .await?
-        .ok_or(MISSING)?;
-    let Some(mongodb::bson::Bson::Binary(data)) = file.remove("bytes") else {
-        return Err(DATA);
-    };
+    let mut rows = c
+        .find(doc! {"url":object_url(&a,&upload),"active":true,"status":"ready","cdn":false})
+        .await?;
+    loop {
+        let row = rows.try_next().await?.ok_or(MISSING)?;
+        match check_public(&a, &row).await {
+            Ok(()) => break,
+            Err(e) if e.0 == StatusCode::NOT_FOUND => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    let mut reader = a
+        .store
+        .db
+        .gridfs_bucket(None)
+        .open_download_stream(Bson::String(upload))
+        .await?;
+    let mut data = Vec::new();
+    reader
+        .read_to_end(&mut data)
+        .await
+        .map_err(|_| UNAVAILABLE)?;
     Ok((
         [
             ("content-type", "application/pdf"),
@@ -428,36 +508,73 @@ pub(crate) async fn download(State(a): State<App>, Path(upload): Path<String>) -
             ("x-content-type-options", "nosniff"),
             ("content-disposition", "inline; filename=paper.pdf"),
         ],
-        data.bytes,
+        data,
     )
         .into_response())
 }
 
-// verus-boundary 62b2efea8d5c49332c0197a5053a7b60a47bc281b0e4a2dab72a99bf4cd0ebde Disables an attachment in MongoDB and records deletion status for remote objects.
+// verus-boundary e50d220821661e386c9e180f52b03c7986e393210fb0b78ae6a6c333ae71509f Serializes the last-reference check with activation and deletes only a site-owned object.
+async fn cleanup(
+    a: &App,
+    c: &Collection<Document>,
+    url: &str,
+    sha: &str,
+    lease: &Document,
+) -> Result<()> {
+    let objects = a.store.durable_collection("paperFileObjects");
+    if objects
+        .find_one(lease.clone())
+        .await?
+        .is_some_and(|r| r.get_bool("owned").unwrap_or(false))
+        && c.find_one(doc! {"url":url,"active":true}).await?.is_none()
+    {
+        if let Some(storage) = &a.paper_files.cdn {
+            storage.delete(&a.http, sha).await?;
+        } else {
+            let bucket = a.store.db.gridfs_bucket(None);
+            if bucket.find_one(doc! {"_id":sha}).await?.is_some() {
+                bucket.delete(Bson::String(sha.into())).await?;
+            }
+        }
+        objects.delete_one(lease.clone()).await?;
+    }
+    Ok(())
+}
+
+// verus-boundary a70d6a8a413587af906a4c3ee51d3e34ea4a648d5f22d4296cc2059411249d15 Disables an attachment in MongoDB and records deletion status for remote objects.
 async fn remove(a: &App, row: &Document) -> Result<Json<Value>> {
     let c = records(a).await?;
     let id = row.get_object_id("_id").map_err(|_| DATA)?;
     let cdn = row.get_bool("cdn").map_err(|_| DATA)?;
-    let withdrawn=c.find_one_and_update(doc!{"_id":id},
-        doc!{"$set":{"active":false,"status":"withdrawn","deletePending":cdn},"$unset":{"bytes":"","url":""}})
-        .return_document(ReturnDocument::After).await?.ok_or(MISSING)?;
-    if cdn {
-        a.paper_files
-            .cdn
-            .as_ref()
-            .ok_or(UNAVAILABLE)?
-            .delete(&a.http, id)
-            .await?;
-        c.update_one(doc! {"_id":id}, doc! {"$set":{"deletePending":false}})
-            .await?;
+    if cdn != a.paper_files.cdn.is_some() {
+        return Err(UNAVAILABLE);
     }
+    let sha = text_field(row, "sha256")?;
+    let url = object_url(a, sha);
+    if row.get_str("url").is_ok_and(|v| v != url) {
+        return Err(UNAVAILABLE);
+    }
+    let withdrawn = c
+        .find_one_and_update(
+            doc! {"_id":id},
+            doc! {"$set":{"active":false,"status":"withdrawn","deletePending":true}},
+        )
+        .return_document(ReturnDocument::After)
+        .await?
+        .ok_or(MISSING)?;
+    let lease = claim(a, &url).await?;
+    let result = cleanup(a, c, &url, sha, &lease).await;
+    release(a, lease).await?;
+    result?;
+    c.update_one(doc! {"_id":id}, doc! {"$set":{"deletePending":false}})
+        .await?;
     response(&withdrawn)
 }
 
 #[utoipa::path(post,path="/api/v1/account/paper-trees/{id}/pdf/{upload}/withdraw",operation_id="withdrawPaperPdf",
     params(("id"=String,Path),("upload"=String,Path)),security(("BrowserSession"=[]),("NyxIDProxy"=[])),
     responses((status=200,description="Unlinked PDF. Already downloaded copies may persist.")))]
-// verus-boundary 2d421846916dc26722ac5a5733552b0e0b0710c5abf1e277e10f83454432c814 Authenticates the writer, resolves the owned file row and dispatches deletion.
+// verus-boundary 457bfa85b87715b2624427754a156bacdd8d5793b14cd1c1443e5997e85bda3d Authenticates the writer, resolves the owned file row and dispatches deletion.
 pub(crate) async fn withdraw(
     State(a): State<App>,
     h: HeaderMap,
@@ -467,13 +584,12 @@ pub(crate) async fn withdraw(
     let row = records(&a)
         .await?
         .find_one(doc! {"_id":parse_id(&upload)?,"owner":account_key(&issuer,&sub),"treeId":tree})
-        .projection(doc! {"bytes":0})
         .await?
         .ok_or(MISSING)?;
     remove(&a, &row).await
 }
 
-// verus-boundary 0764394c59773ab7a83f8347a82ff679963915d94e27811afc9fcdb13459b6fe Enumerates active or unfinished attachments for one withdrawn root in MongoDB and completes deletion.
+// verus-boundary f0e23242ba7c803973f5c8b404b8121a108a60922b3c5321ab013394f399abb9 Enumerates active or unfinished attachments for one withdrawn root in MongoDB and completes deletion.
 pub(in crate::papers) async fn revoke(
     a: &App,
     owner: &str,
@@ -487,7 +603,6 @@ pub(in crate::papers) async fn revoke(
         .await?
         .find(doc! {"owner":owner,"treeId":tree,"revision":revision,
         "$or":[{"active":true},{"deletePending":true}]})
-        .projection(doc! {"bytes":0})
         .await?;
     while let Some(row) = rows.try_next().await? {
         let _ = remove(a, &row).await?;
@@ -535,13 +650,122 @@ mod tests {
         for bad in [b"%PDF-1.7\nfailed".as_slice(), b"<html/>"] {
             assert!(inspect(bad, bad.len() as i64, &hash(bad)).is_err());
         }
-        assert!(policy::pdf_upload(LIMIT as u64, 1, true, true));
-        assert!(!policy::pdf_upload(LIMIT as u64 + 1, 1, true, true));
+        assert!(policy::pdf_upload(100_000_000, 1, true, true));
+        assert!(!policy::pdf_upload(100_000_001, 1, true, true));
         assert!(!policy::pdf_upload(0, 1, true, true));
         assert!(!policy::pdf_upload(1234, 1, false, true));
         assert!(!policy::pdf_edition(true, true, true, false));
         assert!(!policy::pdf_edition(false, true, true, true));
         assert!(!policy::pdf_edition(true, false, true, true));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn distinct_authors_share_one_object_but_never_own_a_catalog_copy() {
+        use crate::auth::tests::{browser, defaults, mongo_fixture};
+        let (mut env, db) = mongo_fixture().await;
+        env.insert("PAPER_PDF_STORAGE".into(), "local".into());
+        let a = Application::new(defaults(), &env).await.unwrap();
+        let b = Application::new(defaults(), &env).await.unwrap();
+        let bytes = one_page();
+        let sha = hash(&bytes);
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let mut receipts = vec![];
+        for (app, subject) in [(&a, "first"), (&b, "second")] {
+            let owner = account_key("https://issuer.test", subject);
+            let tree = ObjectId::new().to_hex();
+            db.collection::<Document>("papers")
+                .insert_one(
+                    doc! {"owner":&owner,"status":"verified","contentLicense":"CC-BY-4.0",
+                    "treeScope":{"treeId":&tree,"revision":1_i64,"node":"root","public":true,
+                    "pinnedRoundIds":[],"reviewDigest":"fixed"}},
+                )
+                .await
+                .unwrap();
+            db.collection::<Document>("paperTreeRevisions")
+                .insert_one(doc! {"owner":&owner,"treeId":&tree,
+                "revision":1_i64,"manifest":{"frozen":true,"pins":{},"pdfSha256":&sha,
+                "nodePins":{"root":{"reviewDigest":"fixed"}}}})
+                .await
+                .unwrap();
+            let metadata = Upload {
+                request_id: request_id.clone(),
+                revision: 1,
+                size: bytes.len() as u64,
+                sha256: sha.clone(),
+                authorization: "CC BY 4.0".into(),
+            };
+            let applied = prepare(
+                State(app.clone()),
+                browser(app, subject, None),
+                Path(tree.clone()),
+                Json(metadata),
+            )
+            .await
+            .unwrap()
+            .0;
+            let upload = applied["uploadId"].as_str().unwrap().to_string();
+            let mut headers = browser(app, subject, None);
+            headers.insert("content-type", "application/pdf".parse().unwrap());
+            let ready = send_bytes(
+                State(app.clone()),
+                headers,
+                Path(upload.clone()),
+                Body::from(bytes.clone()),
+            )
+            .await
+            .unwrap()
+            .0;
+            assert_eq!(ready["pdf"]["url"], object_url(app, &sha));
+            receipts.push((tree, upload));
+        }
+        assert_ne!(receipts[0].1, receipts[1].1);
+        assert_eq!(
+            db.collection::<Document>("fs.files")
+                .count_documents(doc! {})
+                .await
+                .unwrap(),
+            1
+        );
+        let unlink = |who, index: usize| {
+            withdraw(
+                State(b.clone()),
+                browser(&b, who, None),
+                Path(receipts[index].clone()),
+            )
+        };
+        assert_eq!(
+            unlink("second", 0).await.unwrap_err().0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(unlink("first", 0).await.unwrap().0["status"], "withdrawn");
+        assert_eq!(
+            download(State(b.clone()), Path(sha.clone()))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        // Simulate a catalog copy without this service's creation receipt.
+        db.collection::<Document>("paperFileObjects")
+            .update_one(
+                doc! {"_id":object_url(&a,&sha)},
+                doc! {"$unset":{"owned":""}},
+            )
+            .await
+            .unwrap();
+        assert_eq!(unlink("second", 1).await.unwrap().0["status"], "withdrawn");
+        assert!(db
+            .gridfs_bucket(None)
+            .find_one(doc! {"_id":&sha})
+            .await
+            .unwrap()
+            .is_some());
+        assert_eq!(
+            download(State(a), Path(sha)).await.unwrap_err().0,
+            StatusCode::NOT_FOUND
+        );
+        db.drop().await.unwrap();
     }
 
     #[tokio::test]
@@ -553,7 +777,14 @@ mod tests {
         let a = Application::new(defaults(), &env).await.unwrap();
         let tree = ObjectId::new().to_hex();
         let owner = account_key("https://issuer.test", "author");
-        let bytes = one_page();
+        let mut bytes = one_page();
+        // Keep the file structure intact, with a long comment before EOF.
+        let offset = bytes.windows(9).position(|w| w == b"startxref").unwrap();
+        let tail = bytes.split_off(offset);
+        bytes.push(b'%');
+        bytes.resize(17 * 1024 * 1024, b' ');
+        bytes.push(b'\n');
+        bytes.extend(tail);
         let sha = hash(&bytes);
         let req = uuid::Uuid::new_v4().to_string();
         let args = || {
@@ -586,6 +817,20 @@ mod tests {
             )
             .await
             .unwrap();
+        assert_eq!(register().await.unwrap_err().0, StatusCode::CONFLICT);
+        let revisions = db.collection::<Document>("paperTreeRevisions");
+        revisions
+            .update_one(
+                doc! {"owner":&owner},
+                doc! {"$set":{"manifest.pdfSha256":&sha,"manifest.pins.root":{"digest":"text"}}},
+            )
+            .await
+            .unwrap();
+        assert_eq!(register().await.unwrap_err().0, StatusCode::CONFLICT);
+        revisions
+            .update_one(doc! {"owner":&owner}, doc! {"$set":{"manifest.pins":{}}})
+            .await
+            .unwrap();
         let applied = register().await.unwrap().0;
         assert_eq!(register().await.unwrap().0, applied);
         let upload = applied["uploadId"].as_str().unwrap().to_owned();
@@ -609,7 +854,15 @@ mod tests {
             send("author", wrong).await.unwrap_err().0,
             StatusCode::CONFLICT
         );
+        let url = object_url(&a, &sha);
+        let lease = claim(&a, &url).await.unwrap();
+        assert_eq!(
+            claim(&a, &url).await.unwrap_err().0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        release(&a, lease).await.unwrap();
         let ready = send("author", bytes.clone()).await.unwrap().0;
+        assert_eq!(ready["pdf"]["url"], format!("/api/paper-files/{sha}"));
         assert_eq!(ready["pdf"]["pageCount"], 1);
         assert_eq!(register().await.unwrap().0, ready);
         let result = receipt(State(a.clone()), h(), Path((tree.clone(), req.clone())))
@@ -617,7 +870,7 @@ mod tests {
             .unwrap()
             .0;
         assert_eq!(result, ready);
-        let read = || download(State(a.clone()), Path(upload.clone()));
+        let read = || download(State(a.clone()), Path(sha.clone()));
         assert_eq!(
             to_bytes(read().await.unwrap().into_body(), LIMIT)
                 .await
@@ -635,8 +888,25 @@ mod tests {
         assert_eq!(read().await.unwrap_err().0, StatusCode::NOT_FOUND);
         revoke(&a, &owner, &tree, 1).await.unwrap();
         revoke(&a, &owner, &tree, 1).await.unwrap();
+        assert!(a
+            .store
+            .db
+            .gridfs_bucket(None)
+            .find_one(doc! {"_id":&sha})
+            .await
+            .unwrap()
+            .is_none());
         assert_eq!(register().await.unwrap().0["status"], "withdrawn");
-        assert!(reader(&a, &owner, &tree, 1).await.unwrap().is_none());
+        assert!(reader(
+            &a,
+            &owner,
+            &tree,
+            1,
+            &json!({"frozen":true,"pins":{},"pdfSha256":sha})
+        )
+        .await
+        .unwrap()
+        .is_none());
         db.drop().await.unwrap();
     }
 }

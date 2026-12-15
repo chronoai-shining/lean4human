@@ -16,7 +16,7 @@ test('historical PDFs bind to the public work and exact edition, never infer mis
   assert.equal(result.data.locations.length,1)
   assert.equal(result.data.locations[0].pdf[0].page,10)
   assert.equal(result.data.problems.length,4)
-  assert.equal(reading.parse(result.data).pdf?.url,base+'papers/'+'a'.repeat(24)+'.pdf')
+  assert.equal(reading.parse(result.data).pdf?.url,base+'papers/'+'a'.repeat(64)+'.pdf')
   assert.equal(archiveReading(base,work,problems,{A2:[entry]}),undefined)
   assert.equal(archiveReading(base,work,problems,{A1:[{...entry,sourceUrl:sourceUrl+'2'}]}),undefined)
   assert.equal(archiveReading(base,work,problems,{A1:[{...entry,license:'javascript:bad'}]}),undefined)
@@ -59,16 +59,20 @@ test('overlapping references split into complete pieces, keep all markers and re
 
 test('PDF links accept only application files or the public paper bucket', () => {
   const id = 'abcdefabcdefabcdefabcdef'
-  const file = '/api/paper-files/' + id
-  const path = '/lean4human/lean4human/papers/' + id + '.pdf'
+  const digest = 'a'.repeat(64)
+  const file = '/api/paper-files/' + digest
+  const path = '/lean4human/lean4human/papers/' + digest + '.pdf'
   const accepted = (url: string) => reading.safeParse({
     locationRevision: 1, locations: [], problems: [], pdf: {url, sha256:'a'.repeat(64), pageCount:1},
   }).success
   assert.ok(accepted(file))
+  assert.equal(accepted('/api/paper-files/'+id),false)
+  assert.equal(accepted('/api/paper-files/'+'b'.repeat(64)),false)
   assert.ok(accepted('https://cdn.unidrop.io' + path))
   for (const url of ['javascript:void(0)', '//example.org', file + '/../other',
     'https://cdn.unidrop.io.evil.test' + path, 'https://cdn.unidrop.io' + path + '?other',
-    'https://cdn.unidrop.io/owner/other/papers/' + id + '.pdf']) {
+    'https://cdn.unidrop.io/owner/other/papers/' + digest + '.pdf',
+    ...[id, digest.slice(1), digest + 'a', digest.toUpperCase()].map(invalid => 'https://cdn.unidrop.io' + path.replace(digest, invalid))]) {
     assert.equal(accepted(url), false, url)
   }
 })
@@ -144,14 +148,15 @@ test('a manuscript keeps one original across sections, edits and recovered snaps
   assert.equal(snapshot.safeParse({...pdf,pdfSha256:'bad'}).success, false)
 })
 
-test('PDF selection checks the byte limit, signature and source digest', async () => {
+test('PDF selection checks the signature and source digest, including files larger than 12 MiB', async () => {
   const file = new File(['%PDF-1.4\n'], 'original.pdf')
   const sha = await pdfDigest(file)
   assert.match(sha, /^[0-9a-f]{64}$/)
   assert.equal(await pdfDigest(file, sha), sha)
   await assert.rejects(pdfDigest(file, '0'.repeat(64)), /pdfMismatch/)
   await assert.rejects(pdfDigest(new File(['html'], 'fake.pdf')), /pdfError/)
-  await assert.rejects(pdfDigest(new File([new Uint8Array(12 * 1024 * 1024 + 1)], 'large.pdf')), /pdfTooLarge/)
+  const large = new File([file, new Uint8Array(12 * 1024 * 1024)], 'large.pdf')
+  assert.match(await pdfDigest(large), /^[0-9a-f]{64}$/)
 })
 
 test('private draft links carry only an opaque id and a pinned revision across languages', () => {

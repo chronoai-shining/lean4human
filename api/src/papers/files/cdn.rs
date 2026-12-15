@@ -64,39 +64,60 @@ impl Storage {
             .header("X-API-Key", self.key.clone())
     }
 
-    // verus-boundary 8500063f95d81300da1f66ca20bd24e430e353624af6e611e417b1a961de1445 Reconciles the signed upload with the bound storage URL and reports usage.
+    // verus-boundary 114cf6e21467718e22a68f357d70c4e52a4a5a86cdc949c4adf8f724b8fe6721 Reconciles the signed upload with the bound storage URL and reports usage.
     pub(super) async fn write(
         &self,
         http: &reqwest::Client,
-        id: ObjectId,
+        sha: &str,
         bytes: Bytes,
         first: bool,
-    ) -> Result<String> {
-        let path = format!("papers/{id}.pdf");
+        ownership: &Collection<Document>,
+    ) -> Result<()> {
+        let path = format!("papers/{sha}.pdf");
         let size = bytes.len();
         let checksum = STANDARD.encode(Md5::digest(&bytes));
+        let mut created = false;
         if first {
-            let data=self.call(http,Method::POST,"uploads").json(&json!({"files":[{
+            let reply=self.call(http,Method::POST,"uploads").json(&json!({"files":[{
                 "path":path,"content_type":"application/pdf","size":size,"md5":checksum,"cache_control":"public, max-age=60"
-            }]})).send().await.and_then(reqwest::Response::error_for_status).map_err(|_|UNAVAILABLE)?
-                .json::<Value>().await.map_err(|_|UNAVAILABLE)?;
-            let link = &data["uploads"][0];
-            if link["path"] != path || link["method"] != "PUT" {
-                return Err(UNAVAILABLE);
+            }]})).send().await.map_err(|_|UNAVAILABLE)?;
+            if reply.status() != StatusCode::CONFLICT {
+                let data = reply
+                    .error_for_status()
+                    .map_err(|_| UNAVAILABLE)?
+                    .json::<Value>()
+                    .await
+                    .map_err(|_| UNAVAILABLE)?;
+                let link = &data["uploads"][0];
+                if link["path"] != path || link["method"] != "PUT" {
+                    return Err(UNAVAILABLE);
+                }
+                let url = link["url"]
+                    .as_str()
+                    .filter(|s| s.starts_with("https://"))
+                    .ok_or(UNAVAILABLE)?;
+                let mut put = http.put(url).timeout(Duration::from_secs(90));
+                for (name, value) in link["headers"].as_object().ok_or(UNAVAILABLE)? {
+                    put = put.header(name, value.as_str().ok_or(UNAVAILABLE)?);
+                }
+                let put = put
+                    .body(bytes.clone())
+                    .send()
+                    .await
+                    .map_err(|_| UNAVAILABLE)?;
+                if put.status() != StatusCode::PRECONDITION_FAILED {
+                    put.error_for_status().map_err(|_| UNAVAILABLE)?;
+                    // Persist ownership before the object list or usage report
+                    // can fail. A recovered upload can then be withdrawn.
+                    ownership
+                        .update_one(
+                            doc! {"_id":format!("{}{path}",self.base_url)},
+                            doc! {"$set":{"owned":true}},
+                        )
+                        .await?;
+                    created = true;
+                }
             }
-            let url = link["url"]
-                .as_str()
-                .filter(|s| s.starts_with("https://"))
-                .ok_or(UNAVAILABLE)?;
-            let mut put = http.put(url).timeout(Duration::from_secs(90));
-            for (name, value) in link["headers"].as_object().ok_or(UNAVAILABLE)? {
-                put = put.header(name, value.as_str().ok_or(UNAVAILABLE)?);
-            }
-            put.body(bytes)
-                .send()
-                .await
-                .and_then(reqwest::Response::error_for_status)
-                .map_err(|_| UNAVAILABLE)?;
         }
         // Retrying a transfer never issues a second PUT. Only a matching
         // object can finish a previously interrupted receipt.
@@ -111,18 +132,40 @@ impl Storage {
             .await
             .map_err(|_| UNAVAILABLE)?;
         let url = confirmed_url(&objects, &self.base_url, &path, size, &checksum)?;
+        // A catalog object belongs to its existing publisher. Check its actual
+        // content before sharing it and never claim ownership after a conflict.
+        if !created {
+            let mut remote = http
+                .get(url)
+                .timeout(Duration::from_secs(90))
+                .send()
+                .await
+                .and_then(reqwest::Response::error_for_status)
+                .map_err(|_| UNAVAILABLE)?;
+            let mut offset = 0;
+            while let Some(chunk) = remote.chunk().await.map_err(|_| UNAVAILABLE)? {
+                let end = offset + chunk.len();
+                if bytes.get(offset..end) != Some(chunk.as_ref()) {
+                    return Err(CONFLICT);
+                }
+                offset = end;
+            }
+            if offset != size {
+                return Err(CONFLICT);
+            }
+        }
         self.call(http, Method::POST, "uploads/complete")
             .json(&json!({}))
             .send()
             .await
             .and_then(reqwest::Response::error_for_status)
             .map_err(|_| UNAVAILABLE)?;
-        Ok(url)
+        Ok(())
     }
 
-    // verus-boundary 69cf5841c6abb50dcdfaaf813e2d83c8286ffa9524cdd22af4248daf8bbeac48 Calls the object deletion API and maps its HTTP status to a retryable result.
-    pub(super) async fn delete(&self, http: &reqwest::Client, id: ObjectId) -> Result<()> {
-        let path = format!("papers/{id}.pdf");
+    // verus-boundary 34d5628290a6a3da2b663fd6366e3ae8af0e436b355d1bd7b0b1dcc64aadf6bf Calls the object deletion API and maps its HTTP status to a retryable result.
+    pub(super) async fn delete(&self, http: &reqwest::Client, sha: &str) -> Result<()> {
+        let path = format!("papers/{sha}.pdf");
         let reply = self
             .call(http, Method::DELETE, "objects")
             .query(&[("path", path)])

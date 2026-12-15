@@ -306,7 +306,7 @@ async fn references(
 #[utoipa::path(get,path="/api/v1/account/paper-trees/{id}/locations",operation_id="readPaperLocations",
 params(("id"=String,Path),("revision"=i64,Query),("node"=String,Query)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),
 responses((status=200,description="Own chapter positions, current location revision and authorized original references."),(status=404,description="Inaccessible revision.")))]
-// verus-boundary 5fd3346e1cb598717f39f35f8dca9c46cddd84c7466c67f4fd68991a106b2b88 Authenticates the editor and returns one chapter's positions, file, configured upload availability and source data.
+// verus-boundary 6fe4b84ef821aceafa6336f312e08fa58bd7230d290495911a903cd587a61555 Authenticates the editor and returns one chapter's positions, file, configured upload availability and source data.
 pub(in crate::papers) async fn read(
     State(a): State<App>,
     h: HeaderMap,
@@ -322,12 +322,10 @@ pub(in crate::papers) async fn read(
     data["revision"] = json!(q.revision);
     data["node"] = json!(q.node);
     data["pdfUploadEnabled"] = json!(
-        a.paper_files.enabled
-            && !a.paper_trees_paused
-            && view["pins"].as_object().is_some_and(|p| p.is_empty())
+        a.paper_files.enabled && !a.paper_trees_paused && files::original_sha(&view).is_some()
     );
     data["references"] = json!(references(&a, &view, "en", None).await?);
-    if let Some(pdf) = files::reader(&a, &owner, &tree, q.revision).await? {
+    if let Some(pdf) = files::reader(&a, &owner, &tree, q.revision, &view).await? {
         data["pdf"] = pdf;
     }
     Ok(Json(data))
@@ -336,7 +334,7 @@ pub(in crate::papers) async fn read(
 #[utoipa::path(post,path="/api/v1/account/paper-trees/{id}/locations",operation_id="savePaperLocations",
 request_body=LocationWrite,params(("id"=String,Path)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),
 responses((status=200,description="Durable receipt of the entire position list."),(status=400,description="Invalid anchor or target."),(status=409,description="Stale location revision or conflicting request ID.")))]
-// verus-boundary c48d735d818af37861751e58a167c489c2dbf9db9f28b5b99725cb7b56707c10 Validates authored positions and uses unique MongoDB keys to persist or replay the versioned location receipt.
+// verus-boundary 0dcc63b0a336ae8a9540370f2e3e95df3b5a91c505f6106e478872c5ec6e6288 Validates authored positions and uses unique MongoDB keys to persist or replay the versioned location receipt.
 pub(in crate::papers) async fn save(
     State(a): State<App>,
     h: HeaderMap,
@@ -367,9 +365,9 @@ pub(in crate::papers) async fn save(
     let locations = json!(&input.locations);
     let refs = references(&a, &view, "en", locations.as_array().map(Vec::as_slice)).await?;
     let pdf = if input.locations.iter().any(|l| l.pdf.is_some())
-        && view["pins"].as_object().is_some_and(|p| p.is_empty())
+        && files::original_sha(&view).is_some()
     {
-        files::reader(&a, &owner, &tree, revision).await?
+        files::reader(&a, &owner, &tree, revision, &view).await?
     } else {
         None
     };
@@ -410,7 +408,7 @@ pub(in crate::papers) async fn receipt(
     Ok(Json(write_receipt(&row)?))
 }
 
-// verus-boundary 144297cc7a5559d552c8218605057937f14d176f3b145fce412b557e83fc7438 Assembles chapter locations, citation data and the public file record before projecting visible problems.
+// verus-boundary 4be96c15ad5c59a4979766d2084d0afd50a631b329e82ce8429f87ec26656427 Assembles chapter locations, citation data and the public file record before projecting visible problems.
 pub(in crate::papers) async fn reading(
     app: &App,
     owner: &str,
@@ -429,11 +427,7 @@ pub(in crate::papers) async fn reading(
         saved["locations"].as_array().map(Vec::as_slice),
     )
     .await?;
-    let pdf = if view["pins"].as_object().is_some_and(|p| p.is_empty()) {
-        files::reader(app, owner, tree, revision).await?
-    } else {
-        None
-    };
+    let pdf = files::reader(app, owner, tree, revision, view).await?;
     project(view, root, node, &saved, &refs, pdf)
 }
 

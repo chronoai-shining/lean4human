@@ -60,7 +60,6 @@ export function manuscriptEdits(head: Snapshot | undefined, texts: Map<string, s
 }
 
 export async function pdfDigest(file: File, expected?: string) {
-  if (file.size > 12 * 1024 * 1024) throw new Error('pdfTooLarge')
   if (await file.slice(0,5).text() !== '%PDF-') throw new Error('pdfError')
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()))
   const value = [...digest].map(b => b.toString(16).padStart(2, '0')).join('')

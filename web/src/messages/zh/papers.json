@@ -20,7 +20,7 @@
   "pdfWithdraw": "撤回 PDF",
   "pdfWithdrawn": "PDF 已撤回",
   "pdfPending": "上传结果待确认。",
-  "pdfTooLarge": "PDF 超过 12 MiB，无法上传。",
+  "pdfTooLarge": "文件超过上传服务允许的大小，无法上传。",
   "locationsEdit": "原文引注",
   "locationsTarget": "对应条目或题目",
   "locationsNew": "新增位置",

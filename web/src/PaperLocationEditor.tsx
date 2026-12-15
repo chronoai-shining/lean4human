@@ -143,13 +143,13 @@ export function PaperLocationEditor({node, head, text, rows, subject, copy, onDi
   }
 
   async function publish() {
-    if (!file || !grant || !data?.pdfUploadEnabled || busy) return
+    if (!file || !head.pdfSha256 || !grant || !data?.pdfUploadEnabled || busy) return
     setBusy(true)
     setError('')
     const requestId = upload || crypto.randomUUID()
     let submitted = false
     try {
-      const sha256 = await pdfDigest(file, head.pdfSha256 ?? head.source?.sourceSha256)
+      const sha256 = await pdfDigest(file, head.pdfSha256)
       const operation = {requestId, revision, size:file.size, sha256, authorization:copy.pdfGrant}
       rememberRequest(fileScope,requestId,false)
       const lookup = () => paperRequest(filePath + '/requests/' + requestId,subject)
@@ -180,7 +180,7 @@ export function PaperLocationEditor({node, head, text, rows, subject, copy, onDi
     } catch (err) {
       const {status} = err as {status?:number}
       if (submitted || upload || !status || status >= 500 || status === 408) {
-        setUpload(requestId); setError(copy.pdfPending)
+        setUpload(requestId); setError(status === 413 ? copy.pdfTooLarge : copy.pdfPending)
       } else { rememberRequest(fileScope,requestId,true); setUpload(''); setError(status === 413 ? copy.pdfTooLarge : copy.unavailable) }
     } finally {setBusy(false)}
   }
@@ -189,7 +189,7 @@ export function PaperLocationEditor({node, head, text, rows, subject, copy, onDi
     setBusy(true)
     setError('')
     try {
-      const id = data?.pdf?.uploadId ?? data?.pdf?.url.split('/').at(-1)?.replace(/\.pdf$/, '') ?? pendingFile
+      const id = data?.pdf?.uploadId ?? pendingFile
       if (!id) throw Error()
       await paperRequest(filePath+'/'+id+'/withdraw',subject,{method:'POST',body:'{}'})
       if (upload) rememberRequest(fileScope,upload,true)
