@@ -1,6 +1,6 @@
 mod personal;
 pub mod service_setup;
-pub(crate) use personal::account_assertion;
+pub(crate) use personal::{account_assertion, identity_assertion};
 
 use super::*;
 use crate::auth_policy as policy;
@@ -1149,14 +1149,14 @@ pub(crate) async fn grant_administrator<'a>(
     Ok((issuer, subject))
 }
 
-// verus-boundary 8fcd3de4468e7f21db747c98f3dfef2be119292499c6887f514b2426ad08c609 Authenticate a read-only account connection once, reusing its personal profile or checking a registered service delegation.
+// verus-boundary 58c932761238da6769922e60144aa51c999b02d126310fc7efc5cb24fd981bc0 Authenticate a read-only account connection once, reusing its personal profile or checking a registered service delegation.
 pub(crate) async fn monitoring_administrator(a: &App, h: &HeaderMap, org: &str) -> Result<String> {
     if h.contains_key("authorization") {
         return Err(BAD);
     }
     expected(a, h, None, true)?;
     let delegation = valid_token(one(h, DELEGATION_HEADER)?.ok_or(LOGIN)?)?;
-    let (assertion, profile) = personal::account_connection(a, h).await?;
+    let (assertion, profile) = personal::account_connection(a, h, policy::Purpose::Account).await?;
     if let Some((profile, expires)) = profile {
         let subject = assertion["sub"]
             .as_str()

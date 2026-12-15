@@ -153,9 +153,21 @@ impl Keys {
         Ok(decode::<Value>(token, &key, &v).map_err(|_| BAD)?.claims)
     }
 }
-struct Proxy {
+struct Authority {
     issuer: String,
     jwks: Url,
+    keys: Keys,
+}
+
+struct CatalogBinding {
+    id: String,
+    audience: String,
+    authority: Option<Authority>,
+}
+
+struct Proxy {
+    primary: Authority,
+    catalog: Option<CatalogBinding>,
     audience: String,
     services: HashMap<String, Document>,
     personal: Document,
@@ -164,7 +176,6 @@ struct Proxy {
 
 pub struct Verifier {
     proxy: Option<Proxy>,
-    keys: Keys,
 }
 impl Verifier {
     // verus-boundary 33359b2e6c738638430c4886dc0fbf9f68b1ccb63ba9bb45c5024a3c258b96ed Reads the initialization state of the optional proxy service registry.
@@ -172,7 +183,7 @@ impl Verifier {
         self.proxy.is_some()
     }
 
-    // verus-boundary 921f38eb7ebd0f2403053791a9871ec9cf9518ee09728ef7be517cf9d31039eb Loads environment settings, validates trusted endpoints and identifiers, and builds distinct replay scopes and opens their shared MongoDB collection.
+    // verus-boundary be66dce32f5da1e5812ae7758c43b752c5408aa0c25de33f9790439aff927ce3 Loads environment settings, validates trusted endpoints and identifiers, and builds distinct replay scopes and opens their shared MongoDB collection.
     pub fn new(
         env: &Settings,
         db: &mongodb::Database,
@@ -185,7 +196,14 @@ impl Verifier {
             "NYXID_SERVICE_ID",
         ];
         let additional = env.get("NYXID_ADDITIONAL_SERVICE_IDS");
-        let proxy = if additional.is_some() || names.iter().any(|n| env.contains_key(*n)) {
+        let catalog_aud = env.get("NYXID_CATALOG_JWT_AUDIENCE");
+        let catalog_issuer = env.get("NYXID_CATALOG_JWT_ISSUER");
+        let catalog_keys = env.get("NYXID_CATALOG_JWKS_URL");
+        let separate = catalog_aud.is_some() || catalog_issuer.is_some() || catalog_keys.is_some();
+        let proxy = if separate
+            || additional.is_some()
+            || names.iter().any(|n| env.contains_key(*n))
+        {
             let [issuer, url, aud, svc] =
                 names.map(|n| env.get(n).map(String::as_str).unwrap_or(""));
             endpoint(issuer, LOCAL_CLUSTER)?;
@@ -193,13 +211,11 @@ impl Verifier {
                 return Err("incomplete NYXID JWT settings".into());
             }
             let mut services = HashMap::new();
-            let configured = std::iter::once(svc)
-                .chain(agent_service.map(|service| service.id.as_str()))
-                .chain(
-                    additional
-                        .into_iter()
-                        .flat_map(|ids| ids.split(',').map(str::trim)),
-                );
+            let configured = std::iter::once(svc).chain(
+                additional
+                    .into_iter()
+                    .flat_map(|ids| ids.split(',').map(str::trim)),
+            );
             for id in configured {
                 if !ident(id) {
                     return Err("invalid trusted NyxID service ID".into());
@@ -209,9 +225,56 @@ impl Verifier {
                     doc! { "issuer": issuer, "audience": aud, "service": id },
                 );
             }
+            let catalog = if separate {
+                let service = agent_service
+                    .filter(|s| s.catalog_slug.is_some())
+                    .ok_or("missing NyxID catalog binding")?;
+                let id = &service.id;
+                if !policy::catalog_override(
+                    !services.contains_key(id),
+                    catalog_aud.is_some_and(|v| ident(v)),
+                    catalog_issuer.map(|v| v != issuer),
+                    catalog_keys.is_some(),
+                ) {
+                    return Err("invalid NyxID catalog identity settings".into());
+                }
+                let audience = catalog_aud.ok_or("missing catalog audience")?;
+                let authority = if let Some(other) = catalog_issuer {
+                    endpoint(other, LOCAL_CLUSTER)?;
+                    Some(Authority {
+                        issuer: other.clone(),
+                        jwks: endpoint(catalog_keys.ok_or("missing catalog keys")?, LOCAL_CLUSTER)?,
+                        keys: Keys::new(),
+                    })
+                } else {
+                    None
+                };
+                let signer = catalog_issuer.map_or(issuer, String::as_str);
+                services.insert(
+                    id.clone(),
+                    doc! {"issuer": signer, "audience": audience, "service": id},
+                );
+                Some(CatalogBinding {
+                    id: id.clone(),
+                    audience: audience.clone(),
+                    authority,
+                })
+            } else {
+                if let Some(service) = agent_service {
+                    services.insert(
+                        service.id.clone(),
+                        doc! {"issuer": issuer, "audience": aud, "service": &service.id},
+                    );
+                }
+                None
+            };
             Some(Proxy {
-                issuer: issuer.into(),
-                jwks: endpoint(url, LOCAL_CLUSTER)?,
+                primary: Authority {
+                    issuer: issuer.into(),
+                    jwks: endpoint(url, LOCAL_CLUSTER)?,
+                    keys: Keys::new(),
+                },
+                catalog,
                 audience: aud.into(),
                 services,
                 personal: doc! { "issuer": issuer },
@@ -220,24 +283,25 @@ impl Verifier {
         } else {
             None
         };
-        Ok(Self {
-            proxy,
-            keys: Keys::new(),
-        })
+        Ok(Self { proxy })
     }
-    // verus-boundary 6353c0d499f708737a3ba8bcd9a7fcb8c2553d878aa3d8b7529fe25c9e8b4a10 Runs verify_connection with registered-service audiences for ordinary proxy requests.
+    // verus-boundary bbe2a46d0ec4b9f259c23ae7b2104f129140dc964723622bd0264c93476984c8 Runs verify_connection with registered-service audiences for ordinary proxy requests.
     pub async fn verify(&self, http: &reqwest::Client, h: &HeaderMap) -> Result<Value> {
-        Ok(self.verify_connection(http, h, None).await?.0)
+        Ok(self
+            .verify_connection(http, h, None, policy::Purpose::Account)
+            .await?
+            .0)
     }
 
     /// Registered services retain their own replay scope. Ordinary account endpoints can also
     /// validate unregistered connections against the portal origin and an online NyxID delegation.
-    // verus-boundary 5f06f4d1ee220942b73962f945ddddeb7af4d5788777ef5a4bdd631b0e0119ec Validates the signed token and its audience, applies assertion and replay_stream, and claims the token ID under the selected persistent replay scope.
+    // verus-boundary a3207f1ddec46df14df01b7542dfee020f1171ee7963bafc0cd6b1a4bb358f38 Validates the signed token and its audience, applies assertion and replay_stream, and claims the token ID under the selected persistent replay scope.
     pub(crate) async fn verify_connection(
         &self,
         http: &reqwest::Client,
         h: &HeaderMap,
         personal_origin: Option<&str>,
+        purpose: policy::Purpose,
     ) -> Result<(Value, bool)> {
         let proxy = self.proxy.as_ref().ok_or(ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -246,13 +310,22 @@ impl Verifier {
         let token = one(h, "x-nyxid-identity-token")?
             .filter(|v| policy::identity_token(v.len()))
             .ok_or(BAD)?;
-        let c = self
+        // This hint selects only a locally configured key set. No claim is
+        // consumed until signature verification and the signed route check.
+        let catalog = proxy.catalog.as_ref().filter(|binding| {
+            jsonwebtoken::dangerous::insecure_decode_claims::<Value>(token)
+                .is_ok_and(|hint| hint["nyx_service_id"] == binding.id)
+        });
+        let foreign = catalog.and_then(|binding| binding.authority.as_ref());
+        let authority = foreign.unwrap_or(&proxy.primary);
+        let audience = catalog.map_or(&proxy.audience, |binding| &binding.audience);
+        let c = authority
             .keys
             .claims(
                 http,
-                &proxy.jwks,
-                &proxy.issuer,
-                &[&proxy.audience, personal_origin.unwrap_or(&proxy.audience)],
+                &authority.jwks,
+                &authority.issuer,
+                &[audience, personal_origin.unwrap_or(audience)],
                 token,
                 true,
             )
@@ -261,7 +334,7 @@ impl Verifier {
         let exp = c["exp"].as_u64().ok_or(BAD)?;
         let now = now();
         if !policy::assertion(
-            c["aud"] == proxy.audience || personal_origin.is_some_and(|origin| c["aud"] == origin),
+            c["aud"] == *audience || personal_origin.is_some_and(|origin| c["aud"] == origin),
             c.get("token_type").is_some(),
             c["sub"].as_str().is_some_and(ident),
             access_policy::assertion_time(iat, exp, now),
@@ -272,10 +345,21 @@ impl Verifier {
         }
         let id = c["jti"].as_str().filter(|v| ident(v)).ok_or(BAD)?;
         let service = c["nyx_service_id"].as_str().ok_or(BAD)?;
+        if !policy::catalog_route(
+            catalog.is_some(),
+            proxy
+                .catalog
+                .as_ref()
+                .is_some_and(|binding| binding.id == service),
+            foreign.is_some(),
+            purpose,
+        ) {
+            return Err(BAD);
+        }
         let registered = proxy.services.get(service);
         let scope = match policy::replay_stream(
             registered.is_some(),
-            c["aud"] == proxy.audience,
+            c["aud"] == *audience,
             personal_origin.is_some_and(|origin| c["aud"] == origin),
             permissions::service_account_id(service),
             c["sub"]
@@ -294,7 +378,20 @@ impl Verifier {
 #[cfg(test)]
 impl Verifier {
     pub fn test_key_url(&mut self, url: Url) {
-        self.proxy.as_mut().unwrap().jwks = url;
+        self.proxy.as_mut().unwrap().primary.jwks = url;
+    }
+
+    pub fn test_catalog_url(&mut self, url: Url) {
+        self.proxy
+            .as_mut()
+            .unwrap()
+            .catalog
+            .as_mut()
+            .unwrap()
+            .authority
+            .as_mut()
+            .unwrap()
+            .jwks = url;
     }
 }
 
