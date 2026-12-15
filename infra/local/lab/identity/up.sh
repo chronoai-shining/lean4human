@@ -62,4 +62,9 @@ sed -e "s|ISSUER_IP|$issuer|" -e "s|API_IMAGE|$LAB_API_IMAGE|" -e "s|WEB_IMAGE|$
 kubectl apply -f "$work/app.yaml"
 kubectl rollout status deployment/api --timeout=240s
 kubectl rollout status deployment/web --timeout=150s
+kubectl get pod -l 'app.kubernetes.io/name in (api,web)' -o json >"$work/rollout"
+jq -r '.items[] | select(.metadata.deletionTimestamp!=null) | .metadata.name' "$work/rollout" >"$work/leaving"
+while read -r name; do
+    kubectl wait --for=delete "pod/$name" --timeout=60s
+done <"$work/leaving"
 kubectl apply -f infra/local/lab/hpa.yaml
