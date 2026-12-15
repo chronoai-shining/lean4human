@@ -374,11 +374,6 @@ fn fixed_replica_drift_is_repaired_and_autoscaling_resources_survive_for_both_se
         .unwrap()
         .remove("replicas");
     fixed["spec"]["services"]["demo-api"]["replicas"] = json!(1);
-    // Apps created before the API declared OTLP gain it on their next image update.
-    fixed["spec"]["services"]["demo-api"]
-        .as_object_mut()
-        .unwrap()
-        .remove("otlp");
     let mut io = Mock::new(vec![
         (200, fixed),
         (200, f.app.clone()),
@@ -389,7 +384,7 @@ fn fixed_replica_drift_is_repaired_and_autoscaling_resources_survive_for_both_se
     let writes = io.written();
     assert_eq!(writes[0].1["services"]["demo-web"]["replicas"], 2);
     assert_eq!(writes[0].1["services"]["demo-api"]["replicas"], 3);
-    assert_eq!(writes[0].1["services"]["demo-api"]["otlp"], json!({}));
+    assert!(writes[0].1["services"]["demo-api"].get("otlp").is_none());
     assert!(writes[0].1["services"]["demo-web"].get("otlp").is_none());
     for (kind, engine) in [("web", "keda"), ("api", "")] {
         let name = format!("demo-{kind}");
@@ -683,50 +678,49 @@ fn main_single_only_accepts_compatible_legacy_images_with_a_verified_origin() {
 }
 
 #[test]
-fn a_missing_otlp_declaration_alone_requires_a_write_and_fails_verification() {
+fn otlp_is_preserved_exactly_and_never_triggers_an_image_update() {
+    let mut f = Fixture::new("");
+    for config in [None, Some(json!({})), Some(json!({"mode":"custom"}))] {
+        let api = &mut f.app["spec"]["services"]["demo-api"];
+        if let Some(value) = config.clone() {
+            api["otlp"] = value;
+        } else {
+            api.as_object_mut().unwrap().remove("otlp");
+        }
+        let mut io = Mock::new(vec![
+            (200, f.app.clone()),
+            (200, f.status.clone()),
+            (200, f.app.clone()),
+        ]);
+        f.run(&mut io, None).unwrap();
+        assert!(io.written().is_empty());
+
+        let mut changed = f.app.clone();
+        let api = &mut changed["spec"]["services"]["demo-api"];
+        if config.is_some() {
+            api.as_object_mut().unwrap().remove("otlp");
+        } else {
+            api["otlp"] = json!({});
+        }
+        assert!(f.verify(f.status.clone(), changed).is_err());
+    }
+}
+
+#[test]
+fn service_validation_errors_are_not_retried_with_a_different_spec() {
     let f = Fixture::new("");
-    let mut missing = f.app.clone();
-    missing["generation"] = json!(2);
-    missing["spec"]["services"]["demo-api"]
-        .as_object_mut()
-        .unwrap()
-        .remove("otlp");
-    // Image, capacity and organization already match, so only OTLP drift selects the write.
+    let mut before = f.app.clone();
+    before["spec"]["services"]["demo-api"]["image"] = json!("ghcr.io/org/demo-api:v1");
     let mut io = Mock::new(vec![
-        (200, missing.clone()),
-        (200, f.app.clone()),
-        (200, f.status.clone()),
-        (200, f.app.clone()),
+        (200, before),
+        (400, json!({"error":"validation_error"})),
     ]);
-    f.run(&mut io, None).unwrap();
-    let writes = io.written();
-    assert_eq!(writes.len(), 1);
-    assert_eq!(writes[0].1["services"]["demo-api"]["otlp"], json!({}));
-    assert!(writes[0].1["services"]["demo-web"].get("otlp").is_none());
-
-    // A matching app is left alone.
-    let mut io = Mock::new(vec![
-        (200, f.app.clone()),
-        (200, f.status.clone()),
-        (200, f.app.clone()),
-    ]);
-    f.run(&mut io, None).unwrap();
-    assert!(io.written().is_empty());
-
-    // A readback that lost the declaration fails, whether or not a write happened.
-    let mut dropped = f.app.clone();
-    dropped["spec"]["services"]["demo-api"]
-        .as_object_mut()
-        .unwrap()
-        .remove("otlp");
-    assert!(f.verify(f.status.clone(), dropped.clone()).is_err());
-    let mut io = Mock::new(vec![
-        (200, missing),
-        (200, f.app.clone()),
-        (200, f.status.clone()),
-        (200, dropped),
-    ]);
-    assert!(f.run(&mut io, None).is_err());
+    assert!(f
+        .run(&mut io, None)
+        .unwrap_err()
+        .to_string()
+        .contains("HTTP 400"));
+    assert_eq!(io.written().len(), 1);
 }
 
 #[test]

@@ -79,6 +79,25 @@ fn preserves_non_image_fields_and_only_allows_the_registered_operations() {
 }
 
 #[test]
+fn api_scope_only_pins_otlp_when_configured_on_the_target() {
+    let t = target(ORG);
+    let mut live = current(&t);
+    live["spec"]["services"]["sample-api"]
+        .as_object_mut()
+        .unwrap()
+        .remove("otlp");
+    let missing = scope_inputs(&t, &live, &endpoints()).unwrap();
+    let field = "/put/body/properties/services/properties/sample-api/properties/otlp";
+    assert!(missing.pointer(field).is_none());
+    live["spec"]["services"]["sample-api"]["otlp"] = json!({});
+    let enabled = scope_inputs(&t, &live, &endpoints()).unwrap();
+    assert_eq!(
+        enabled.pointer(field),
+        Some(&json!({"type":"exact","value":{}}))
+    );
+}
+
+#[test]
 fn rejects_other_targets_packages_and_ambiguous_or_missing_operations() {
     let t = target("");
     let mut live = current(&t);
