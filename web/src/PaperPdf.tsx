@@ -38,7 +38,8 @@ export function PaperPdf({source, file, copy, page, changePage, positions, activ
     setReady(false)
     setFailed(false)
     async function open() {
-      const [pdf, worker] = await Promise.all([import('pdfjs-dist'), import('pdfjs-dist/build/pdf.worker.min.mjs?url')])
+      // Emit a .js worker so the production static server serves a JavaScript MIME type.
+      const [pdf, worker] = await Promise.all([import('pdfjs-dist'), import('pdfjs-dist/build/pdf.worker.min.mjs?worker&url')])
       pdf.GlobalWorkerOptions.workerSrc = worker.default
       if (!file && !url) throw new Error('Invalid paper file')
       const input = file ? {data: await file.arrayBuffer()} : {url}
