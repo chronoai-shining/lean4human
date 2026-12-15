@@ -714,7 +714,7 @@ pub(in crate::papers) async fn list(
     Ok(Json(listed(&app, &s, candidates.as_deref(), total).await?))
 }
 
-// verus-boundary 123d9ac4fa32af2d97ede62e783918af8451efbaba18a3ffc19b6a9bdd137bef Check counted keys against current public matches and rebuild on a lost grant or match.
+// verus-boundary e4a36ef2dbc15f1c4bf28a508fd4ee25d9563925d08e98f70b124b0f95bdb2d5 Check counted keys against current public matches and rebuild on a lost grant or match.
 async fn listed(
     app: &App,
     s: &Search,
@@ -743,7 +743,7 @@ async fn listed(
         // Rebuild counts and rows together, without using the earlier keys.
         return browse(s, &catalog::load(app, s, None, None).await?);
     };
-    render(s, total, matches, facets)
+    render(s, total, matches, counted.facets.unwrap_or(facets))
 }
 
 #[utoipa::path(get,path="/api/v1/paper-discovery/{id}",operation_id="readPaperDiscovery",
@@ -842,12 +842,19 @@ mod tests {
             "facet=category",
             "q=metry&facet=problemStatus",
             "q=example1&source=doi",
+            "problemStatus=unknown&source=doi",
+            "problemStatus=unknown&facet=problemSubject",
+            "facet=problemStatus&facet=source",
+            "background=open-as-of&facet=source",
         ] {
             let mut s = Search::parse(raw, false).unwrap();
             let works = catalog::load(&app, &s, None, None).await.unwrap();
             for _ in 0..2 {
                 let expected = browse(&s, &works).unwrap();
                 let (keys, count) = catalog::candidates(&app, &s).await.unwrap();
+                if raw.starts_with("problemStatus=") {
+                    assert!(keys.as_ref().is_some_and(|v| v.len() <= PAGE + 2));
+                }
                 let actual = listed(&app, &s, keys.as_deref(), count).await.unwrap();
                 assert_eq!(actual, expected, "{raw}");
                 let Some(cursor) = expected["nextCursor"].as_str() else {
