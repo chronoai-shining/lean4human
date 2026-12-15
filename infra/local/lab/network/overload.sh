@@ -13,9 +13,9 @@ overload() {
         .spec.hostAliases=$api.hostAliases |
         .spec.volumes=($api.volumes + [{name:"samples",emptyDir:{sizeLimit:"8Mi"}}]) |
         .spec.initContainers=[
-            ($probe.containers[0] + {restartPolicy:"Always",startupProbe:$probe.containers[1].readinessProbe}),
+            ($probe.containers[0] + {restartPolicy:"Always"}),
             ($probe.containers[1] | del(.readinessProbe) | .name="wire" |
-                .command=["curl","-q","--noproxy","*","-fsS","--max-time","5","-H","Content-Type: application/json",
+                .command=["curl","-q","--noproxy","*","-fsS","--retry-connrefused","--retry","2","--max-time","5","-H","Content-Type: application/json",
                     "-d",({name:"storage",listen:"127.0.0.1:27018",upstream:$primary,enabled:true}|tojson),
                     "http://127.0.0.1:8474/proxies"])
         ] |

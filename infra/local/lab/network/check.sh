@@ -16,6 +16,10 @@ finish() {
     status=$?
     trap - EXIT HUP INT TERM
     if [ -n "$pod" ]; then
+        if [ "$status" -ne 0 ]; then
+            kubectl get pod "$pod" -o json >"$run/failure" || :
+            kubectl logs "$pod" --all-containers --tail=30 >"$run/failure.log" || :
+        fi
         dispose_probe || status=2
     fi
     printf '%s\n' "$status" >"$run/exit"
