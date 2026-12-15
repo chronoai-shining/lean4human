@@ -23,11 +23,12 @@ async fn contributor_profile_burst_after_invalidation() {
             .await
             .unwrap();
     }
-    assert_eq!(profiles.read(SCALE_AUTHOR).await.unwrap().works.len(), 750);
-    if profile {
-        assert_eq!(profiler.count_documents(load.clone()).await.unwrap(), 1);
-    }
-    for (phase, expected) in [("warm", 750), ("invalidated", 749), ("rewarmed", 749)] {
+    for (phase, expected) in [
+        ("cold", 750),
+        ("warm", 750),
+        ("invalidated", 749),
+        ("rewarmed", 749),
+    ] {
         if phase == "invalidated" {
             let id = "L4H-20261209-120000-0001-Scale";
             let edit = db
@@ -68,7 +69,7 @@ async fn contributor_profile_burst_after_invalidation() {
             "p95_us":times[(95*readers).div_ceil(100)-1],"max_us":times[readers-1]})
         );
         if let Some(loads) = loads {
-            if phase == "invalidated" {
+            if matches!(phase, "cold" | "invalidated") {
                 assert!((1..=readers as u64).contains(&loads));
             } else {
                 assert_eq!(loads, 0);
