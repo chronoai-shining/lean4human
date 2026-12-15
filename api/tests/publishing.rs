@@ -299,8 +299,10 @@ async fn existing_tag_keys_are_persisted_once_with_their_aliases_and_frozen_inpu
     assert!(!repaired.contains_key("tagMigrationError"));
     assert_eq!(migrate_tag_keys(&records).await.unwrap(), 0);
     records
-        .insert_many((0..65).map(|i| doc! {
-            "_id":format!("pending-{i}"), "subjects":["算法"], "frozen":&frozen
+        .insert_many((0..65).map(|i| {
+            doc! {
+                "_id":format!("pending-{i}"), "subjects":["算法"], "frozen":&frozen
+            }
         }))
         .await
         .unwrap();
