@@ -124,8 +124,10 @@ kubectl get pods -o json -l "$selector" >"$run/after"
 rc=0
 wait "$traffic" || rc=$?
 traffic=
-wait "$reader"
+reader_status=0
+wait "$reader" || reader_status=$?
 reader=
+[ "$reader_status" -eq 0 ] || exit "$reader_status"
 if [ "$1" = scale ]; then
     kubectl wait --for=jsonpath='{.status.readyReplicas}'=3 deployment/api --timeout=300s
     kubectl get hpa api -o json >"$run/recovered"
