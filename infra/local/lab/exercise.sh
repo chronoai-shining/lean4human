@@ -114,7 +114,12 @@ case "$1" in
         ;;
 esac
 date -u +%FT%TZ >"$run/observed"
-kubectl top pods >"$run/during"
+metrics=0
+kubectl top pods >"$run/during" 2>"$run/during.stderr" || metrics=$?
+printf '%s\n' "$metrics" >"$run/during.exit"
+if [ "$metrics" -ne 0 ]; then
+    cat "$run/during.stderr" >&2
+fi
 kubectl get pods -o json -l "$selector" >"$run/after"
 rc=0
 wait "$traffic" || rc=$?
@@ -151,4 +156,5 @@ fi
 kubectl get events -o json >"$run/timeline"
 kubectl top pods >"$run/end"
 jq -c 'select(.event != "window")' "$run/load.jsonl"
+if [ "$metrics" -ne 0 ] && [ "$rc" -eq 0 ]; then exit 2; fi
 exit "$rc"
