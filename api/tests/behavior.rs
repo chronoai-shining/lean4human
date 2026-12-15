@@ -6390,10 +6390,9 @@ async fn concurrent_votes_and_reads_converge_on_every_replica() {
         .await
         .unwrap();
     let app = Application::new(defaults(), &env).await.unwrap();
-    let replicas = join_all((0..3).map(|_| async {
-        Replica::start(Application::new(defaults(), &env).await.unwrap()).await
-    }))
-    .await;
+    let nodes =
+        join_all((0..3).map(|_| async { Application::new(defaults(), &env).await.unwrap() })).await;
+    let replicas = join_all(nodes.iter().cloned().map(Replica::start)).await;
     let guest = &HeaderMap::new();
     let mut sockets = Vec::new();
     let vote = format!("/api/v1/problems/{}/vote", ids[0]);
@@ -6474,9 +6473,6 @@ async fn concurrent_votes_and_reads_converge_on_every_replica() {
             times
         }
     }));
-    let (written, read) = tokio::join!(async { (writers.await, Instant::now()) }, readers);
-    let (write_times, committed) = written;
-    let elapsed = begin.elapsed();
     let catchup = join_all(sockets.iter_mut().map(|socket| {
         let ids = &ids;
         async move {
@@ -6491,7 +6487,25 @@ async fn concurrent_votes_and_reads_converge_on_every_replica() {
             .await;
         }
     }));
-    visible(committed, "final vote -> three local actors", catchup).await;
+    // Consume frames during HTTP traffic so long runs keep answering WebSocket pings.
+    let write_and_verify = async {
+        tokio::pin!(writers, catchup);
+        let (times, caught_up) = tokio::select! {
+            result = &mut writers => (result, false),
+            _ = &mut catchup => (writers.await, true),
+        };
+        let committed = Instant::now();
+        visible(committed, "final vote -> three local actors", async {
+            if !caught_up {
+                catchup.await;
+            }
+        })
+        .await;
+        (times, committed)
+    };
+    let ((write_times, committed), (read, read_end)) =
+        tokio::join!(write_and_verify, async { (readers.await, Instant::now()) });
+    let elapsed = committed.max(read_end) - begin;
     let ballots = db.collection::<Document>("proofProblemVotes");
     for id in &ids {
         assert_eq!(
@@ -6519,7 +6533,22 @@ async fn concurrent_votes_and_reads_converge_on_every_replica() {
         socket.close(None).await.unwrap();
     }
     join_all(replicas.into_iter().map(Replica::stop)).await;
+    // Finish endSessions on each independent pool before the test runtime exits.
+    for node in nodes.into_iter().chain([app]) {
+        node.leaderboard.stop_gracefully().await.unwrap();
+        node.catalog_taxonomy.stop_gracefully().await.unwrap();
+        node.hot_problems.stop_gracefully().await.unwrap();
+        node.research_board.stop_gracefully().await.unwrap();
+        tokio::join!(
+            node.leaderboard.wait_for_shutdown(),
+            node.catalog_taxonomy.wait_for_shutdown(),
+            node.hot_problems.wait_for_shutdown(),
+            node.research_board.wait_for_shutdown(),
+        );
+        node.store.db.client().clone().shutdown().await;
+    }
     db.drop().await.unwrap();
+    db.client().clone().shutdown().await;
 }
 
 #[tokio::test]
