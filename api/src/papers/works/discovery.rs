@@ -1,0 +1,892 @@
+//! Read-only Paper discovery. Match a single fixed record and a single ready
+//! problem before deduplicating at work level, including for facet counts.
+mod catalog;
+mod query;
+use super::*;
+use crate::papers::supplements;
+use crate::publication_policy::discovery::{self as policy, Match};
+use crate::tags::{self, Tag, TagCategory};
+use axum::extract::RawQuery;
+use catalog::{Problem, Work};
+use query::{folded, invalid_query, Search, PROBLEM, WORK};
+use std::cmp::Reverse;
+use std::collections::BTreeSet;
+type ResponseResult<T> = std::result::Result<T, JsonError>;
+
+// verus-boundary c532cfefa8391b477c82dfaa0543793a469ea8f09724b24a7d2208404e2a6c21 Decode a JSON list with the empty representation for absent optional fields.
+fn array(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], Vec::as_slice)
+}
+// verus-boundary abfefa7f9be1e5c4a49200e20f04032214888f3466010e2ba3555b124eb1cdf6 Read an optional JSON string without changing its displayed contents.
+fn string(value: &Value) -> &str {
+    value.as_str().unwrap_or_default()
+}
+
+// verus-boundary e47ffdb39bcb091c49f6ed85efd84df8074f83faa8b56e8fee5b871d2fdb5a44 Pass the projected work, round and revision coordinates to the verified attachment rule.
+fn attached(source: &Value, supplement: &Value) -> bool {
+    policy::attached(
+        source["workId"] == supplement["workId"],
+        source["treeId"].is_string(),
+        source["treeId"] == supplement["treeId"],
+        source["revision"].is_number() && source["revision"] == supplement["revision"],
+        source["roundId"].is_string()
+            && source["roundId"] == supplement["roundId"]
+            && !supplement["treeId"].is_string(),
+    )
+}
+
+#[derive(Clone)]
+struct Label {
+    group: &'static str,
+    tag: Tag,
+    aliases: Vec<String>,
+}
+impl Label {
+    // verus-boundary c503d8a84578efd3ae53a9c7a981a9a908316acd0195f54d1e4afb3a926a5e13 Map a public category code or subject key to a tag DTO and the catalog label registry.
+    fn simple(group: &'static str, key: &str) -> Self {
+        let tag = if group == "workSubject" {
+            Tag::from_subject(key, None, None)
+        } else {
+            Tag {
+                category: if group == "problemStatus" {
+                    TagCategory::Status
+                } else {
+                    TagCategory::Subject
+                },
+                key: key.to_owned(),
+                en: key.to_owned(),
+                zh: key.to_owned(),
+            }
+        };
+        Self {
+            group,
+            tag,
+            aliases: Vec::new(),
+        }
+    }
+    // verus-boundary 375aea9a9f9f0ffe0dfd1137e4ac20e3c88351ae4774c0a48f33857d0666a9a7 Read canonical keys and their stored aliases from the decoded selection.
+    fn selected(&self, s: &Search) -> bool {
+        s.values(self.group)
+            .iter()
+            .any(|k| k == &self.tag.key || self.aliases.contains(k))
+    }
+}
+
+// verus-boundary 37bd41390ec55dc401f66f955f8b03a95e4dcaef4bf18e947b05ef437a7da344 Encode matching stable keys into the per-record group bitmap consumed by covers.
+fn hits(s: &Search, groups: &[&str], labels: &[Label]) -> u32 {
+    groups.iter().enumerate().fold(0, |mask, (i, g)| {
+        if labels.iter().any(|l| l.group == *g && l.selected(s)) {
+            mask | (1 << i)
+        } else {
+            mask
+        }
+    })
+}
+
+// verus-boundary 48b54adb04fa1f8f98aa7d56d5504b0572a8d482e8cb040237796fa9344ee73a Project original category codes, published taxonomy parents and metadata into searchable label DTOs.
+fn work_labels(s: &Search, record: &Value, m: &Value, gaps: &[&str]) -> Vec<Label> {
+    let mut labels = Vec::new();
+    for (i, key) in array(&m["categories"])
+        .iter()
+        .filter_map(Value::as_str)
+        .enumerate()
+    {
+        if i > 0 && s.get("primaryOnly") == "true" {
+            break;
+        }
+        labels.push(Label::simple("category", key));
+        let mut parent = query::parent(key);
+        while let Some(code) = parent {
+            labels.push(Label::simple("category", code));
+            parent = query::parent(code);
+        }
+    }
+    for (group, field) in [
+        ("workSubject", "subjects"),
+        ("object", "objects"),
+        ("method", "methods"),
+        ("msc", "msc"),
+    ] {
+        for key in array(&m[field]).iter().filter_map(Value::as_str) {
+            labels.push(Label::simple(group, key));
+        }
+    }
+    for group in ["genre", "language"] {
+        if let Some(value) = m[group].as_str() {
+            labels.push(Label::simple(group, value));
+        }
+    }
+    let identity = string(&record["identity"]);
+    let kind = if identity.starts_with("arxiv:") {
+        "arxiv"
+    } else if identity.starts_with("doi:") {
+        "doi"
+    } else if identity.starts_with("rfc:") {
+        "rfc"
+    } else {
+        "url"
+    };
+    if !identity.is_empty() || record["source"]["sourceUrl"].is_string() {
+        labels.push(Label::simple("source", kind));
+    }
+    if m["journal"].is_string() {
+        labels.push(Label::simple("source", "journal"));
+    }
+    if m["doi"].is_string() {
+        labels.push(Label::simple("source", "doi"));
+    }
+    labels.extend(gaps.iter().map(|key| Label::simple("missing", key)));
+    labels
+}
+
+// verus-boundary c8dd729d0ddca81cfaaa6dd840ebbcc28e001bb1a4e1eb7d4e27e7c6a757bd1d Read optional public fields and emit their missing-field keys without interpreting write privileges.
+fn gaps(w: &Work, s: &Search) -> Vec<&'static str> {
+    let has = |field: &str| {
+        w.supplements.iter().any(|v| {
+            let val = &v["metadata"][field];
+            !array(val).is_empty() || !string(val).trim().is_empty()
+        })
+    };
+    [
+        ("authors", !has("authors")),
+        ("abstract", !has("abstract")),
+        ("categories", !has("categories")),
+        ("date", !has(s.date())),
+        (
+            "source",
+            !w.records
+                .iter()
+                .any(|r| r["source"]["sourceUrl"].is_string()),
+        ),
+        ("inventory", w.rounds.is_empty() && w.editions.is_empty()),
+        ("problems", w.problems.is_empty()),
+    ]
+    .into_iter()
+    .filter_map(|(field, missing)| missing.then_some(field))
+    .collect()
+}
+
+// verus-boundary e42eae811ec02e0f84f8b1b3c7f6b9abd66800add519cfe3df968fe1ca7ecfe2 Decode scoped source keys, dates and literal metadata phrases for the date_matches predicate.
+fn fields_match(s: &Search, r: &Value, m: &Value) -> bool {
+    let source = &r["source"];
+    for name in ["roundId", "treeId"] {
+        if s.has(name) && source[name] != s.get(name) {
+            return false;
+        }
+    }
+    if s.has("revision") && source["revision"].as_i64() != s.get("revision").parse().ok() {
+        return false;
+    }
+    let authors = array(&m["authors"]);
+    if s.has("authorId") && !authors.iter().any(|a| a["orcid"] == s.get("authorId")) {
+        return false;
+    }
+    if !s.values("author").iter().all(|name| {
+        authors
+            .iter()
+            .any(|a| folded(string(&a["name"])).contains(name))
+    }) {
+        return false;
+    }
+    if s.has("title")
+        && ![&r["title"], &m["title"]]
+            .iter()
+            .any(|v| folded(string(v)).contains(s.get("title")))
+    {
+        return false;
+    }
+    if s.has("abstract") && !folded(string(&m["abstract"])).contains(s.get("abstract")) {
+        return false;
+    }
+    let date = string(&m[s.date()]);
+    policy::date_matches(
+        !date.is_empty(),
+        s.has("from"),
+        s.has("to"),
+        date >= s.get("from"),
+        date <= s.get("to"),
+    )
+}
+
+// verus-boundary 374dc85e5ba6022f722b0bad958e062987e39a7c909b185c144d5760ee9faad5 Normalize lookup keys and textual evidence for the verified match classifier.
+fn classify(s: &Search, w: &Work, r: &Value, m: &Value) -> Option<Match> {
+    if s.needle.is_empty() {
+        return Some(Match::All);
+    }
+    let mut primary = false;
+    let mut related = false;
+    let mut needle = s.needle.as_str();
+    let mut text = false;
+    if let Some(id) = s.identity.as_ref() {
+        primary = *id == w.id;
+        if let Some(doi) = m["doi"].as_str() {
+            related = work_sources::search_key(doi).as_ref() == Some(id);
+        }
+        if let Some(arxiv) = string(&r["identity"]).strip_prefix("arxiv:") {
+            related |=
+                work_sources::search_key(&format!("10.48550/arxiv.{arxiv}")).as_ref() == Some(id);
+        }
+        needle = needle.split(['?', '#']).next().unwrap_or_default();
+        needle = [
+            "https://doi.org/",
+            "https://dx.doi.org/",
+            "http://doi.org/",
+            "http://dx.doi.org/",
+            "doi:",
+            "arxiv:",
+        ]
+        .iter()
+        .find_map(|p| needle.strip_prefix(p))
+        .unwrap_or(needle)
+        .trim();
+    } else {
+        text = [
+            &r["title"],
+            &r["identity"],
+            &r["url"],
+            &r["source"]["sourceUrl"],
+            &m["title"],
+            &m["abstract"],
+            &m["journal"],
+            &m["doi"],
+        ]
+        .iter()
+        .any(|v| folded(string(v)).contains(needle))
+            || array(&m["authors"])
+                .iter()
+                .any(|a| folded(string(&a["name"])).contains(needle))
+            || ["categories", "subjects", "objects", "methods", "msc"]
+                .iter()
+                .any(|field| {
+                    array(&m[field])
+                        .iter()
+                        .any(|v| folded(string(v)).contains(needle))
+                });
+    }
+    let citation = folded(string(&r["terms"])).contains(needle)
+        || array(&m["references"]).iter().any(|v| {
+            folded(string(&v["citation"])).contains(needle)
+                || v["url"].as_str().is_some_and(|url| {
+                    if let Some(key) = &s.identity {
+                        work_sources::search_key(url).as_ref() == Some(key)
+                    } else {
+                        folded(url).contains(needle)
+                    }
+                })
+        });
+    policy::classify(true, s.identity.is_some(), primary, related, citation, text)
+}
+
+#[derive(Default)]
+struct Facets(BTreeMap<String, BTreeMap<String, (Label, usize)>>);
+impl Facets {
+    // verus-boundary abacb53576ea1768dbc34c341fae53aa4d1f9597488e586cf9098ea7d6f87b15 Pass per-work option-set insertion to count_work and attach the resulting count to a label.
+    fn add(&mut self, label: &Label, seen: &mut BTreeSet<(&'static str, String)>) -> Result<()> {
+        let entry = self
+            .0
+            .entry(label.group.to_owned())
+            .or_default()
+            .entry(label.tag.key.clone())
+            .or_insert_with(|| (label.clone(), 0));
+        entry.1 = policy::count_work(entry.1, seen.insert((label.group, label.tag.key.clone())))
+            .ok_or(DATA)?;
+        Ok(())
+    }
+
+    // verus-boundary cf2d74ac8ab4133e27923876fd96aeb2935987434181743a88cc5222f7b24b1d Encode localized labels, selected keys and retain_page continuation cursors.
+    fn page(mut self, s: &Search) -> ResponseResult<Value> {
+        let mut result = json!({});
+        for group in s.values("facet") {
+            let mut rows = self.0.remove(group).unwrap_or_default();
+            for key in s.values(group) {
+                if !rows.values().any(|(l, _)| l.aliases.contains(key)) {
+                    let name = PROBLEM
+                        .iter()
+                        .chain(WORK)
+                        .copied()
+                        .find(|k| *k == group)
+                        .ok_or_else(|| invalid_query("facet"))?;
+                    rows.entry(key.clone())
+                        .or_insert_with(|| (Label::simple(name, key), 0));
+                }
+            }
+            let mut options = Vec::new();
+            let mut pinned = Vec::new();
+            for (label, n) in rows.into_values() {
+                let tag = &label.tag;
+                let entry = json!({"key":tag.key,"en":tag.en,"zh":tag.zh,"count":n});
+                if label.selected(s) {
+                    pinned.push(entry);
+                } else if !s.has("facetQ")
+                    || [&tag.key, &tag.en, &tag.zh]
+                        .into_iter()
+                        .chain(label.aliases.iter())
+                        .any(|v| folded(v).contains(s.get("facetQ")))
+                {
+                    options.push(entry);
+                }
+            }
+            options.sort_by(|a, b| {
+                b["count"]
+                    .as_u64()
+                    .cmp(&a["count"].as_u64())
+                    .then_with(|| string(&a["key"]).cmp(string(&b["key"])))
+            });
+            if s.has("facetCursor") {
+                let offset = options
+                    .iter()
+                    .position(|r| {
+                        s.cursor(group, string(&r["key"]), &r["count"].to_string())
+                            == s.get("facetCursor")
+                    })
+                    .ok_or_else(|| invalid_query("facetCursor"))?;
+                options.drain(..=offset);
+            }
+            let next = crate::pagination::retain_page(&mut options, PAGE).map(|i| {
+                s.cursor(
+                    group,
+                    string(&options[i]["key"]),
+                    &options[i]["count"].to_string(),
+                )
+            });
+            pinned.extend(options);
+            result[group] = json!({"options":pinned,"nextCursor":next});
+        }
+        Ok(result)
+    }
+}
+
+struct Hit<'a> {
+    work: &'a Work,
+    record: &'a Value,
+    metadata: &'a Value,
+    kind: Match,
+    problems: Vec<&'a Problem>,
+    missing: Vec<&'static str>,
+    date: &'a str,
+}
+impl Hit<'_> {
+    // verus-boundary 8b6fd8bb7918f1ea71f22b4c26cfd1831883b44cc8b4d35d901360d72496c3bd Serialize the public work, selected metadata evidence and matched problem sample.
+    fn summary(&self, s: &Search) -> Value {
+        let mut row = self.work.summary();
+        row["metadata"] = if self.metadata.is_null() {
+            json!({})
+        } else {
+            self.metadata.clone()
+        };
+        row["metadataSource"] = if self.metadata.is_null() {
+            Value::Null
+        } else {
+            self.record["source"].clone()
+        };
+        row["missing"] = json!(self.missing);
+        row["matchedProblemCount"] = json!(self.problems.len());
+        row["matchedProblemIds"] = json!(self
+            .problems
+            .iter()
+            .take(5)
+            .map(|p| &p.data["problemId"])
+            .collect::<Vec<_>>());
+        row["matchKind"] = json!(match self.kind {
+            Match::All => "all",
+            Match::Text => "text",
+            Match::Primary => "primary",
+            Match::Related => "related",
+            Match::Citation => "citation",
+        });
+        row["requestedVersion"] = json!(s.requested);
+        row["matchSource"] = self.record["source"].clone();
+        row
+    }
+    // verus-boundary ddc53efd5a60aa027f8930c50c5f23feb5900204bcf30fffdd27b8596da1848f Encode the ordering tuple and filter fingerprint for the work page.
+    fn cursor(&self, s: &Search) -> String {
+        if s.old_order() {
+            self.work.id.clone()
+        } else {
+            s.cursor(
+                "works",
+                &self.work.id,
+                &format!("{:?}{}", self.kind, self.date),
+            )
+        }
+    }
+}
+
+// verus-boundary 5f33c8dd2259d4905de2fc6b63f1f09cb40c04e178aa4a2dfce0b82092459c7f Map the protocol dimension name to the bit consumed by excluding.
+fn dimension(group: &str, groups: &[&str]) -> u32 {
+    groups
+        .iter()
+        .position(|g| *g == group)
+        .map_or(0, |i| 1 << i)
+}
+
+// verus-boundary b4cb1985f022a5fa5e9dfa00b765357535f749309a67184a123a4dee5a4eea21 Feed each record and each ready problem separately to covers, excluding and include, collecting visible facet DTOs.
+fn select<'a>(s: &Search, w: &'a Work, facets: &mut Facets) -> Result<Option<Hit<'a>>> {
+    let work_mask = s.mask(WORK);
+    let problem_mask = s.mask(PROBLEM);
+    let missing = gaps(w, s);
+    let mut records = Vec::new();
+    for r in &w.records {
+        let m = w
+            .supplements
+            .iter()
+            .find(|v| attached(&r["source"], v))
+            .map_or(&Value::Null, |v| &v["metadata"]);
+        if !fields_match(s, r, m) {
+            continue;
+        }
+        let Some(kind) = classify(s, w, r, m) else {
+            continue;
+        };
+        let labels = work_labels(s, r, m, &missing);
+        let mask = hits(s, WORK, &labels);
+        let date = match s.get("sort") {
+            "submitted" => string(&m["submittedDate"]),
+            "revised" => string(&m["revisedDate"]),
+            _ => "",
+        };
+        records.push((r, m, kind, labels, mask, date));
+    }
+    let best = records
+        .iter()
+        .filter(|(_, _, _, _, mask, _)| policy::covers(work_mask, *mask))
+        .min_by_key(|(_, m, k, _, _, date)| (*k, Reverse(*date), m.is_null()));
+    let mut problems = Vec::new();
+    let mut seen = BTreeSet::new();
+    for problem in w.problems.values() {
+        if (s.has("treeId") || s.has("roundId"))
+            && !problem.sources.iter().any(|r| {
+                (!s.has("treeId") || r["treeId"] == s.get("treeId"))
+                    && (!s.has("revision")
+                        || r["revision"].as_i64() == s.get("revision").parse().ok())
+                    && (!s.has("roundId") || r["roundId"] == s.get("roundId"))
+            })
+        {
+            continue;
+        }
+        let mask = hits(s, PROBLEM, &problem.labels);
+        if policy::covers(problem_mask, mask) {
+            problems.push(problem);
+        }
+        if best.is_some() {
+            for label in &problem.labels {
+                if s.values("facet").iter().any(|key| key == label.group)
+                    && policy::covers(
+                        policy::excluding(problem_mask, dimension(label.group, PROBLEM)),
+                        mask,
+                    )
+                {
+                    facets.add(label, &mut seen)?;
+                }
+            }
+        }
+    }
+    if policy::include(true, problem_mask != 0, !problems.is_empty()) {
+        for (_, _, _, labels, mask, _) in &records {
+            for label in labels {
+                if s.values("facet").iter().any(|key| key == label.group)
+                    && policy::covers(
+                        policy::excluding(work_mask, dimension(label.group, WORK)),
+                        *mask,
+                    )
+                {
+                    facets.add(label, &mut seen)?;
+                }
+            }
+        }
+        if let Some((record, metadata, kind, _, _, date)) = best {
+            return Ok(Some(Hit {
+                work: w,
+                record,
+                metadata,
+                kind: *kind,
+                problems,
+                missing,
+                date,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+// verus-boundary dff5e6468ccf7c3c8ec5ee5c2355c8c1c17885c4bae1d8f966394ddaa86bced3 Render the selected work rows in cursor order with retain_page, exact total and option pages.
+fn browse(s: &Search, works: &[Work]) -> ResponseResult<Value> {
+    let mut facets = Facets::default();
+    let mut matches = Vec::new();
+    for work in works {
+        if let Some(hit) = select(s, work, &mut facets)? {
+            matches.push(hit);
+        }
+    }
+    matches.sort_by_key(|hit| (hit.kind, Reverse(hit.date), &hit.work.id));
+    let total = matches.len();
+    if s.has("cursor") {
+        if s.old_order() {
+            matches.retain(|h| h.work.id.as_str() > s.get("cursor"));
+        } else {
+            let start = matches
+                .iter()
+                .position(|h| h.cursor(s) == s.get("cursor"))
+                .ok_or_else(|| invalid_query("cursor"))?;
+            matches.drain(..=start);
+        }
+    }
+    let next = crate::pagination::retain_page(&mut matches, PAGE).map(|i| matches[i].cursor(s));
+    let works = matches
+        .into_iter()
+        .map(|h| h.summary(s))
+        .collect::<Vec<_>>();
+    Ok(json!({"total":total,"works":works,"nextCursor":next,"facets":facets.page(s)?}))
+}
+
+// verus-boundary 672dc416f17c09804a63f5f3cbd8e9e770460ee8120a25aa1b2e73195c572a41 Read public works and encode all selected IDs for downstream Paper readers.
+pub(crate) async fn work_ids(app: &App, raw_query: &str) -> Result<Vec<String>> {
+    let s = Search::parse(raw_query, false)
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_paper_discovery_query"))?;
+    let mut ids = Vec::new();
+    for work in catalog::load(app, &s, None).await? {
+        if select(&s, &work, &mut Facets::default())?.is_some() {
+            ids.push(work.id);
+        }
+    }
+    Ok(ids)
+}
+
+// verus-boundary d4871ac3f27c00b4d07c7234df721bf9dd7079ac3f6d75483886bd40df93049a Apply the existing retain_page cursor to sorted public round and edition DTOs.
+fn portion<'a>(
+    items: &'a BTreeMap<String, Value>,
+    after: &str,
+) -> (Vec<&'a Value>, Option<&'a str>) {
+    let mut rows = items
+        .iter()
+        .filter(|(id, _)| id.as_str() > after)
+        .take(PAGE + 1)
+        .map(|(_, v)| v)
+        .collect::<Vec<_>>();
+    let next = crate::pagination::retain_page(&mut rows, PAGE).map(|i| string(&rows[i]["id"]));
+    (rows, next)
+}
+
+// verus-boundary 7af9dcd00bc96a5274b6d691fe49bd5aa99c3a067b693b4a6f01893a037b5d20 Assemble paged public problem, topology, supplement and fixed source JSON.
+async fn detail(app: &App, s: &Search, hit: Hit<'_>) -> Result<Value> {
+    let w = hit.work;
+    let (rounds, round_cursor) = portion(&w.rounds, s.get("roundCursor"));
+    let mut problems = hit
+        .problems
+        .iter()
+        .filter(|p| string(&p.data["problemId"]) > s.get("problemCursor"))
+        .take(PAGE + 1)
+        .map(|p| {
+            let mut v = p.data.clone();
+            v["tags"] = json!(p.labels.iter().map(|l| &l.tag).collect::<Vec<_>>());
+            v["sources"] = json!(p.sources);
+            v
+        })
+        .collect::<Vec<_>>();
+    let next = crate::pagination::retain_page(&mut problems, PAGE)
+        .map(|i| problems[i]["problemId"].clone());
+    catalog::cross_sources(app, s, &w.id, &mut problems).await?;
+    let sources = w.records.iter().map(|r| &r["source"]).collect::<Vec<_>>();
+    let mut response = json!({"work":hit.summary(s),"problems":problems,"rounds":rounds,
+        "nextRoundCursor":round_cursor,"nextProblemCursor":next,"sources":sources,"supplements":w.supplements});
+    if let Some(topology) = &w.topology {
+        response["topology"] = topology.clone();
+    }
+    if !w.editions.is_empty() {
+        let (editions, next) = portion(&w.editions, s.get("treeCursor"));
+        response["trees"] = json!(editions);
+        response["nextTreeCursor"] = json!(next);
+    }
+    if !app.paper_trees_paused {
+        if let Some(storage) = &app.paper_files.cdn {
+            response["paperCdn"] = json!(storage.base_url);
+        }
+    }
+    Ok(response)
+}
+
+#[utoipa::path(get,path="/api/v1/paper-discovery",operation_id="listPaperDiscovery",
+params(("locale"=Option<String>,Query),
+("q"=Option<String>,Query),
+("title"=Option<String>,Query),
+("author"=Option<String>,Query),
+("abstract"=Option<String>,Query),
+("authorId"=Option<String>,Query),
+("workId"=Option<String>,Query),
+("roundId"=Option<String>,Query),
+("treeId"=Option<String>,Query),
+("revision"=Option<i64>,Query),
+("dateField"=Option<String>,Query),
+("from"=Option<String>,Query),
+("to"=Option<String>,Query),
+("sort"=Option<String>,Query),
+("primaryOnly"=Option<bool>,Query),
+("category"=Option<String>,Query),
+("workSubject"=Option<String>,Query),
+("source"=Option<String>,Query),
+("genre"=Option<String>,Query),
+("language"=Option<String>,Query),
+("msc"=Option<String>,Query),
+("object"=Option<String>,Query),
+("method"=Option<String>,Query),
+("missing"=Option<String>,Query),
+("problemSubject"=Option<String>,Query),
+("form"=Option<String>,Query),
+("collection"=Option<String>,Query),
+("background"=Option<String>,Query),
+("contribution"=Option<String>,Query),
+("problemStatus"=Option<String>,Query),
+("cursor"=Option<String>,Query),
+("facet"=Option<String>,Query),
+("facetQ"=Option<String>,Query),
+("facetCursor"=Option<String>,Query)),
+responses((status=200,description="Public works, exact total, nextCursor and requested facets. Each work includes metadata, metadataSource, matchKind, matchSource, requestedVersion, missing fields, matchedProblemCount and the first five matchedProblemIds. Repeat a group for OR, repeat author for AND. One problem must satisfy all problem groups. Facet counts exclude that group's current choices."),
+(status=400,description="Invalid query field or cursor."),(status=503,description="Public records unavailable.")))]
+// verus-boundary 33c189afcd1452e93879d4ec2250f4d40372cd80aff37058f26c9edce36c364d Decode Axum query pairs and serialize the complete public discovery page.
+pub(in crate::papers) async fn list(
+    State(app): State<App>,
+    RawQuery(raw): RawQuery,
+) -> ResponseResult<Json<Value>> {
+    let s = Search::parse(raw.as_deref().unwrap_or_default(), false)?;
+    let works = catalog::load(&app, &s, None).await?;
+    Ok(Json(browse(&s, &works)?))
+}
+
+#[utoipa::path(get,path="/api/v1/paper-discovery/{id}",operation_id="readPaperDiscovery",
+params(("id"=String,Path),("locale"=Option<String>,Query),
+("q"=Option<String>,Query),
+("title"=Option<String>,Query),
+("author"=Option<String>,Query),
+("abstract"=Option<String>,Query),
+("authorId"=Option<String>,Query),
+("workId"=Option<String>,Query),
+("roundId"=Option<String>,Query),
+("treeId"=Option<String>,Query),
+("revision"=Option<i64>,Query),
+("dateField"=Option<String>,Query),
+("from"=Option<String>,Query),
+("to"=Option<String>,Query),
+("sort"=Option<String>,Query),
+("primaryOnly"=Option<bool>,Query),
+("category"=Option<String>,Query),
+("workSubject"=Option<String>,Query),
+("source"=Option<String>,Query),
+("genre"=Option<String>,Query),
+("language"=Option<String>,Query),
+("msc"=Option<String>,Query),
+("object"=Option<String>,Query),
+("method"=Option<String>,Query),
+("missing"=Option<String>,Query),
+("problemSubject"=Option<String>,Query),
+("form"=Option<String>,Query),
+("collection"=Option<String>,Query),
+("background"=Option<String>,Query),
+("contribution"=Option<String>,Query),
+("problemStatus"=Option<String>,Query),
+("status"=Option<String>,Query),
+("problemCursor"=Option<String>,Query),
+("roundCursor"=Option<String>,Query),
+("treeCursor"=Option<String>,Query)),
+responses((status=200,description="Public work, fixed sources, visible supplements and matching problems with tags and cross-work sources. Rounds, editions and matching problems are independently paged."),
+(status=400,description="Invalid query field."),(status=404,description="No matching public source."),(status=503,description="Public records unavailable.")))]
+// verus-boundary 64f30ae8aa68746be1ff237fb1b88b75135a0f935726cfd33e09df4cb079272c Decode Axum query and path extractors and render the selected public work.
+pub(in crate::papers) async fn read(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    RawQuery(raw): RawQuery,
+) -> ResponseResult<Json<Value>> {
+    let s = Search::parse(raw.as_deref().unwrap_or_default(), true)?;
+    if id.len() > 180 || (s.has("workId") && id != s.get("workId")) {
+        return Err(MISSING.into());
+    }
+    let works = catalog::load(&app, &s, Some(&id)).await?;
+    let work = works.first().ok_or(MISSING)?;
+    let hit = select(&s, work, &mut Facets::default())?.ok_or(MISSING)?;
+    Ok(Json(detail(&app, &s, hit).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(id: &str, metadata: Value) -> Work {
+        let source = json!({"workId":id,"roundId":"615dec01ccfab1ff92123520","sourceUrl":"https://arxiv.org/pdf/2506.10796v4"});
+        let mut record = source.clone();
+        record["metadata"] = metadata;
+        Work {
+            id: id.into(),
+            records: vec![json!({"kind":"round","title":"Report","source":source,
+            "identity":"arxiv:2506.10796","confirmed":true})],
+            supplements: vec![record],
+            rounds: BTreeMap::from([("615dec01ccfab1ff92123520".into(), json!({}))]),
+            ..Work::default()
+        }
+    }
+
+    fn page(q: &str, works: &[Work]) -> Value {
+        browse(&Search::parse(q, false).unwrap(), works).unwrap()
+    }
+
+    #[test]
+    fn identifiers_keep_primary_association_and_citation_distinct() {
+        let doi = "10.1234/paper";
+        let works = [
+            sample(
+                "citation",
+                json!({"references":[{"citation":"See DOI:10.1234/Paper"}]}),
+            ),
+            sample("related", json!({"doi":doi})),
+            sample(&work_sources::search_key(doi).unwrap(), json!({})),
+            sample("abs", json!({"abstract":doi})),
+        ];
+        let p = page("q=https://doi.org/10.1234/Paper%3Fsource%3Darticle", &works);
+        assert_eq!(p["total"], 3);
+        for (i, k) in ["primary", "related", "citation"].iter().enumerate() {
+            assert_eq!(p["works"][i]["matchKind"], *k);
+        }
+        let arxiv = [sample(
+            &work_sources::search_key("2506.10796").unwrap(),
+            json!({}),
+        )];
+        let p = page("q=https://arxiv.org/pdf/2506.10796v1.pdf%23page=8", &arxiv);
+        assert_eq!(p["works"][0]["requestedVersion"], "v1");
+        assert_eq!(
+            p["works"][0]["matchSource"]["sourceUrl"],
+            "https://arxiv.org/pdf/2506.10796v4"
+        );
+        assert_eq!(
+            page("q=10.48550/arXiv.2506.10796", &arxiv)["works"][0]["matchKind"],
+            "related"
+        );
+    }
+
+    #[test]
+    fn one_fixed_source_must_supply_all_selected_fields() {
+        let mut w = sample(
+            "work",
+            json!({"authors":[{"name":"Kovač","orcid":"0000-0002-1825-0097"},{"name":"Tao"}],
+            "categories":["math.NT","math.CA"],"submittedDate":"2024-02-29","objects":["partition"]}),
+        );
+        let tree = json!({"treeId":"615dec01ccfab1ff92123523","revision":2,"workId":"work"});
+        w.records.push(json!({"kind":"edition","source":tree}));
+        w.supplements
+            .push(json!({"treeId":tree["treeId"],"revision":2,"workId":"work",
+            "metadata":{"abstract":"A   result","categories":["quant-ph"]}}));
+        let works = [w];
+        for q in [
+            "author=Kovac%CC%8C&author=tao&authorId=0000-0002-1825-0097",
+            "abstract=a+result&category=physics",
+            "category=math.CA&object=partition",
+            "category=math&dateField=submitted&from=2024-02-29&to=2024-02-29",
+        ] {
+            assert_eq!(page(q, &works)["total"], 1, "{q}");
+        }
+        for q in [
+            "author=Tao&abstract=result",
+            "category=math.CA&primaryOnly=true",
+            "abstract=.*",
+            "category=physics&object=partition",
+            "from=2024-03-01",
+            "missing=authors",
+            "treeId=615dec01ccfab1ff92123523&revision=1",
+        ] {
+            assert_eq!(page(q, &works)["total"], 0, "{q}");
+        }
+        let empty = [sample("unknown", json!({}))];
+        assert_eq!(page("missing=authors&missing=abstract", &empty)["total"], 1);
+        assert_eq!(page("missing=date", &empty)["total"], 1);
+        assert!(!attached(
+            &tree,
+            &json!({"workId":"work","treeId":tree["treeId"],"revision":1})
+        ));
+    }
+
+    #[test]
+    fn filtered_cursors_bind_order_and_keep_unknown_dates_last() {
+        let works = (0..22)
+            .map(|i| {
+                sample(
+                    &format!("w{i:02}"),
+                    json!({"categories":["math.NT","math.CO"],
+            "submittedDate":if i==0{None}else{Some("2025-01-02")}}),
+                )
+            })
+            .collect::<Vec<_>>();
+        let q = "sort=submitted&category=math&facet=category";
+        let first = page(q, &works);
+        assert_eq!(first["total"], 22);
+        assert_eq!(first["works"][0]["id"], "w01");
+        assert_eq!(first["works"][19]["id"], "w20");
+        assert_eq!(first["facets"]["category"]["options"][0]["count"], 22);
+        let cursor = string(&first["nextCursor"]);
+        let last = page(&format!("{q}&locale=zh&cursor={cursor}"), &works);
+        assert_eq!(last["works"][0]["id"], "w21");
+        assert_eq!(last["works"][1]["id"], "w00");
+        assert!(last["nextCursor"].is_null());
+        for changed in [
+            format!("category=math.NT&cursor={cursor}"),
+            format!("{q}&cursor={cursor}x"),
+        ] {
+            assert!(browse(&Search::parse(&changed, false).unwrap(), &works).is_err());
+        }
+    }
+
+    #[test]
+    fn long_tail_aliases_and_zero_counts_stay_reachable() {
+        let mut w = sample("work", json!({}));
+        let mut labels = (0..23)
+            .map(|i| Label::simple("problemSubject", &format!("topic-{i:02}")))
+            .collect::<Vec<_>>();
+        labels[22].aliases.push("historical".into());
+        labels[22].tag.zh = "数论".into();
+        w.problems.insert(
+            "p".into(),
+            Problem {
+                labels,
+                data: json!({"problemId":"p","status":"unproved"}),
+                ..Problem::default()
+            },
+        );
+        let works = [w];
+        let q = "facet=problemSubject";
+        let first = page(q, &works);
+        let cursor = string(&first["facets"]["problemSubject"]["nextCursor"]);
+        let tail = page(&format!("{q}&facetCursor={cursor}"), &works);
+        assert_eq!(
+            tail["facets"]["problemSubject"]["options"][2]["key"],
+            "topic-22"
+        );
+        for search in ["historical", "数论", "topic-22"] {
+            let p = page(&format!("{q}&facetQ={search}"), &works);
+            assert_eq!(
+                p["facets"]["problemSubject"]["options"][0]["key"],
+                "topic-22"
+            );
+        }
+        let p = page(
+            "problemSubject=historical&facet=problemSubject&facetQ=absent",
+            &works,
+        );
+        assert_eq!(p["facets"]["problemSubject"]["options"][0]["count"], 1);
+    }
+
+    #[test]
+    fn malformed_filters_do_not_broaden_a_query() {
+        for raw in [
+            "q=one&q=two",
+            "from=2025-02-29",
+            "to=2026-01-01&from=2026-02-01",
+            "problemStatus=accepted",
+            "revision=3",
+            "owner=secret",
+            "primaryOnly=1",
+            "facetCursor=other",
+            "facet=typo",
+            "missing=doi",
+        ] {
+            let err = Search::parse(raw, false).err().unwrap();
+            assert_eq!(err.0, StatusCode::BAD_REQUEST);
+            assert!(!string(&err.1 .0["field"]).is_empty());
+        }
+    }
+}

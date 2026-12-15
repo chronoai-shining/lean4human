@@ -788,6 +788,7 @@ dependencies = [
  "tokio-tungstenite",
  "tower",
  "tracing-subscriber",
+ "unicode-normalization",
  "url",
  "uuid",
  "validator",

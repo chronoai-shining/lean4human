@@ -8,6 +8,95 @@ mod paper_quality;
 #[path = "paper_review_pilot.rs"]
 mod paper_review_pilot;
 
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn paper_discovery_intersects_on_one_ready_problem_and_keeps_all_locations() {
+    let app = Application::new(defaults(), &mongo_settings())
+        .await
+        .unwrap();
+    let rounds = crate::papers::collection(&app).await.unwrap();
+    let problems = app
+        .public_problems
+        .evidence_collection(&app.store)
+        .await
+        .unwrap();
+    let first = "L4H-20261211-145831-AE70-NumberTheory";
+    let second = "L4H-20261211-145829-AE6F-GraphTheory";
+    let url = "https://arxiv.org/pdf/2611.37813v1#page=16";
+    for (id, subject, status) in [(first, "nt", "proved"), (second, "graphs", "unproved")] {
+        problems.insert_one(doc!{"problemId":id,"title":subject,"stage":"ready",
+            "tags":[{"category":"source","key":"research-paper","en":"Paper","zh":"论文"},
+                {"category":"subject","key":subject,"en":subject,"zh":subject}],
+            "tagKeyAliases":[{"key":subject,"alias":format!("old-{subject}"),"category":"subject"}],
+            "publicEvidence":{"status":status,"version":1_i64},
+            "references":[{"role":"open-as-of","url":url,"citation":"Partition functions","locator":"p. 16"}]}).await.unwrap();
+    }
+    let round = ObjectId::new();
+    rounds.insert_one(doc!{"_id":round,"paperIdentity":"https://arxiv.org/abs/2611.37813",
+        "sourceUrl":url,"title":"Partitions","status":"completed","pointCount":2,
+        "planResults":[{"kind":"create","problemId":first,"locator":"A"},{"kind":"local","problemId":first,"locator":"B"}]}).await.unwrap();
+    let base = "/api/v1/paper-discovery";
+    let h = HeaderMap::new();
+    let filters = "problemSubject=nt&problemStatus=unproved&facet=problemSubject";
+    let empty = expect(
+        &app,
+        M::GET,
+        &format!("{base}?{filters}"),
+        &h,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(empty["total"], 0);
+    let options = empty["facets"]["problemSubject"]["options"]
+        .as_array()
+        .unwrap();
+    assert!(options
+        .iter()
+        .any(|o| o["key"] == "graphs" && o["count"] == 1));
+    assert!(options.iter().any(|o| o["key"] == "nt" && o["count"] == 0));
+    let filters =
+        "problemSubject=old-nt&problemSubject=graphs&problemStatus=proved&background=open-as-of";
+    let page = expect(
+        &app,
+        M::GET,
+        &format!("{base}?{filters}"),
+        &h,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(page["total"], 1);
+    let work = &page["works"][0];
+    assert_eq!(work["matchedProblemIds"], json!([first]));
+    assert_eq!(work["matchedProblemCount"], 1);
+    assert_eq!(work["problemCounts"]["unproved"], 1);
+    let path = format!("{base}/{}?{filters}", work["id"].as_str().unwrap());
+    let detail = expect(&app, M::GET, &path, &h, Value::Null, 200).await;
+    assert_eq!(detail["work"], *work);
+    assert_eq!(detail["problems"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        detail["problems"][0]["sources"].as_array().unwrap().len(),
+        3
+    );
+    rounds
+        .update_one(doc! {"_id":round}, doc! {"$set":{"status":"withdrawn"}})
+        .await
+        .unwrap();
+    let changed = expect(&app, M::GET, &path, &h, Value::Null, 200).await;
+    assert_eq!(
+        changed["problems"][0]["sources"].as_array().unwrap().len(),
+        1
+    );
+    assert!(!changed.to_string().contains(&round.to_hex()));
+    problems
+        .update_many(doc! {}, doc! {"$set":{"stage":"draft"}})
+        .await
+        .unwrap();
+    expect(&app, M::GET, &path, &h, Value::Null, 404).await;
+    app.store.db.drop().await.unwrap();
+}
+
 const CLAIM: &str = "/api/v1/papers/review-task";
 const CAST: &str = "/api/v1/papers/reviews";
 const PAPERS: &str = "/api/v1/papers";

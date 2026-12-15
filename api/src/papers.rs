@@ -17,6 +17,7 @@ mod tree;
 pub(crate) mod work_sources;
 mod works;
 pub(crate) use community::{threshold as review_threshold, HonorRestriction};
+pub(crate) use works::discovery;
 pub(crate) mod execution;
 use super::*;
 use publication_policy::revisions::{self, Phase};
@@ -1574,6 +1575,8 @@ async fn withdraw(
         governance_policy::preview,
         governance_policy::publish,
         works::list,
+        discovery::list,
+        discovery::read,
         works::read,
         works::tree::read,
         files::prepare,
@@ -1627,7 +1630,7 @@ pub(crate) struct PaperCatalog;
 pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
     PaperCatalog::openapi().merge_from(community::CommunityCatalog::openapi())
 }
-// verus-boundary 05ad4bf2b056cc58cc66f4b76fc7d33ffa6c48c0332202b848c52d3a76edbec7 Wires the authorized Axum tree routes and independent bounded PDF transfer to the paused or active application.
+// verus-boundary ddd498937896549855b7aeaf8f41288f7838bb9e823de6f5ecb1feda76b6f247 Wires the existing application routes and independent discovery GET handlers to Axum.
 pub(crate) fn routes(paused: bool) -> Router<App> {
     let routes = Router::new()
         .route("/api/v1/admin/papers/overview", get(overview::read))
@@ -1653,6 +1656,8 @@ pub(crate) fn routes(paused: bool) -> Router<App> {
             get(governance_policy::preview),
         )
         .route("/api/v1/paper-works", get(works::list))
+        .route("/api/v1/paper-discovery", get(discovery::list))
+        .route("/api/v1/paper-discovery/{id}", get(discovery::read))
         .route("/api/v1/paper-contributors", get(contributors::list))
         .route(
             "/api/v1/paper-contributors/{alias}",

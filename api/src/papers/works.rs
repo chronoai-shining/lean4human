@@ -1,4 +1,5 @@
 //! Public works group visible round receipts and ready problem sources, including protocol and system specifications.
+pub(crate) mod discovery;
 pub(super) mod tree;
 use super::community::text_field;
 use super::*;
