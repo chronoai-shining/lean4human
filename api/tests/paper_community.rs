@@ -4838,3 +4838,169 @@ async fn paper_works_page_distinct_sources_during_reconciliation() {
     }
     app.store.db.drop().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires isolated TEST_MONGODB_URI with database profiling"]
+async fn paper_works_scale_and_refresh() {
+    use futures_util::future::join_all;
+    use std::time::{Duration, Instant};
+
+    // The shared CI job runs ignored tests concurrently. Opt in to the full matrix.
+    let full = std::env::var("WORKS_BATCHES");
+    let batches = full.as_ref().map_or(1, |v| v.parse::<usize>().unwrap());
+    assert!((1..=100).contains(&batches));
+    let (env, db) = mongo_fixture().await;
+    let app = Application::new(defaults(), &env).await.unwrap();
+    app.store.initialize_catalog_indexes().await.unwrap();
+    let problems = app
+        .public_problems
+        .evidence_collection(&app.store)
+        .await
+        .unwrap();
+    let server = MockServer::start(crate::router(app.clone()).await.unwrap()).await;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap();
+    let mut ids = Vec::new();
+    let mut matches = Vec::new();
+    let mut window = DateTime::now();
+    for rows in [350_usize, 2500, 5000, 10000] {
+        if rows > 350 && full.is_err() {
+            break;
+        }
+        for begin in (ids.len()..rows).step_by(500) {
+            let mut docs = Vec::new();
+            for i in begin..rows.min(begin + 500) {
+                let title = if i % 10 == 0 { "Geometry" } else { "Algebra" };
+                let mut row = doc! {
+                    "problemId":format!("L4H-20261211-145831-{i:04X}-DistinctArticle"),
+                    "stage":"ready","title":"Question","revision":1,
+                    "publicEvidence":{"status":"unproved","version":1_i64},
+                    "tags":[{"category":"source","key":"research-paper"}],
+                    "references":[{"role":"open-as-of","citation":format!("{title} {i}"),
+                        "url":format!("https://doi.org/10.1234/distinct{i}")}]
+                };
+                crate::papers::work_sources::write_problem_sources(&mut row);
+                let key = row.get_array("workSources").unwrap()[0]
+                    .as_document()
+                    .unwrap()
+                    .get_str("id")
+                    .unwrap()
+                    .to_owned();
+                if i % 10 == 0 {
+                    matches.push(key.clone());
+                }
+                ids.push(key);
+                docs.push(row);
+            }
+            problems.insert_many(docs).await.unwrap();
+        }
+        ids.sort_unstable();
+        matches.sort_unstable();
+        let mut cases = vec![("default", 4_usize)];
+        if rows >= 5000 {
+            cases.push(("default", 8));
+        }
+        if rows == 5000 {
+            cases.push(("refresh", 8));
+        }
+        if rows == 10000 {
+            cases.extend([("default", 16), ("search", 8), ("deep", 8)]);
+        }
+        for (case, concurrency) in cases {
+            let mut url = server.url.join("/api/v1/paper-works?locale=zh").unwrap();
+            let expected = if case == "search" { &matches } else { &ids };
+            let offset = if case == "deep" { rows - 20 } else { 0 };
+            if case == "search" {
+                url.query_pairs_mut().append_pair("q", "Geometry");
+            }
+            if case == "deep" {
+                // Use the actual canonical ID before the final page as a keyset cursor.
+                url.query_pairs_mut()
+                    .append_pair("cursor", &ids[offset - 1]);
+            }
+            let fetch = || async {
+                let start = Instant::now();
+                let response = client.get(url.clone()).send().await.unwrap();
+                let status = response.status();
+                let bytes = response.bytes().await.unwrap();
+                let us = start.elapsed().as_micros();
+                assert_eq!(status.as_u16(), 200, "{case} {rows} {bytes:?}");
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(body["total"], expected.len());
+                let page = body["works"].as_array().unwrap();
+                assert_eq!(page.len(), 20);
+                for (item, id) in page.iter().zip(&expected[offset..]) {
+                    assert_eq!(item["id"].as_str(), Some(id.as_str()));
+                    assert_eq!(item["problemCounts"]["unproved"], 1);
+                }
+                if case == "deep" {
+                    assert!(body["nextCursor"].is_null());
+                } else {
+                    assert_eq!(body["nextCursor"].as_str(), Some(expected[19].as_str()));
+                }
+                us
+            };
+            fetch().await;
+            let mut times = Vec::new();
+            let mut refresh_us = Vec::new();
+            let start = Instant::now();
+            for _ in 0..batches {
+                let reads = join_all((0..concurrency).map(|_| fetch()));
+                if case == "refresh" {
+                    window = next_snapshot_window(window);
+                    let refresh = async {
+                        let tick = Instant::now();
+                        let (ledger, board) = tokio::join!(
+                            app.catalog_overview.refresh(window),
+                            app.leaderboard.ask(snapshots::RefreshAt(window)).send()
+                        );
+                        ledger.unwrap();
+                        board.unwrap();
+                        tick.elapsed().as_micros()
+                    };
+                    let (samples, duration) = tokio::join!(reads, refresh);
+                    times.extend(samples);
+                    refresh_us.push(duration);
+                } else {
+                    times.extend(reads.await);
+                }
+            }
+            let elapsed = start.elapsed().as_secs_f64();
+            times.sort_unstable();
+            let q = |percent: usize| times[(percent * times.len()).div_ceil(100) - 1];
+            println!(
+                "works_scale {}",
+                json!({"rows":rows,"case":case,"concurrency":concurrency,
+                "n":times.len(),"rps":times.len() as f64 / elapsed,"p50_us":q(50),"p95_us":q(95),
+                "p99_us":q(99),"max_us":q(100),"refresh_us":refresh_us,"times_us":times})
+            );
+            if case == "refresh" || (case == "default" && concurrency != 4) {
+                continue;
+            }
+            // Profile a separate request, excluding profiler overhead from the latency samples.
+            let profiles = db.collection::<Document>("system.profile");
+            profiles.drop().await.unwrap();
+            db.run_command(doc! {"profile":2,"filter":{"command.aggregate":"proofProblems"}})
+                .await
+                .unwrap();
+            fetch().await;
+            db.run_command(doc! {"profile":0}).await.unwrap();
+            let plan = profiles
+                .find_one(doc! {"command.aggregate":"proofProblems","command.pipeline.$facet.works":{"$exists":true}})
+                .sort(doc! {"$natural":-1}).await.unwrap().unwrap();
+            println!(
+                "works_plan {}",
+                json!({"rows":rows,"case":case,"plan":plan.get("planSummary"),
+                "docs":plan.get("docsExamined"),"keys":plan.get("keysExamined"),
+                "sort":plan.get("hasSortStage"),"ms":plan.get("millis")})
+            );
+        }
+    }
+    drop(server);
+    db.drop().await.unwrap();
+    app.store.db.client().clone().shutdown().await;
+    db.client().clone().shutdown().await;
+}
