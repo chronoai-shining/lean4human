@@ -446,7 +446,7 @@ fn visible_entities(locale: &str, id: Option<&str>, query: &str, paused: bool) -
 #[utoipa::path(get,path="/api/v1/paper-works",operation_id="listPaperWorks",
 params(("q"=Option<String>, Query, description="Search by title, citation, DOI, arXiv identifier or RFC number, such as RFC 9000."),("locale"=Option<String>, Query),("cursor"=Option<String>, Query)),
 responses((status=200,description="Public works grouped by bibliographic identity. Returns works, total and nextCursor. Counts use distinct ready problem IDs and current public rounds. Each work includes edgeCounts for create, local, external and derived receipts from its latest charted public round.")))]
-// verus-boundary 17676fbf9c1b24e2e5781e562ff41cb6a9db23b3a50fec52c96ed574cb9fb2b8 Decodes public search parameters, executes the work aggregation and serializes its bounded page and total.
+// verus-boundary 8c31c1f78517012f5ea7a18dd40fada7e33997725db7cff5a614bc26c36eb9c1 Decodes public search parameters, executes the work aggregation and serializes its bounded page and total.
 pub(super) async fn list(
     State(app): State<App>,
     Query(query): Query<Browse>,
@@ -470,7 +470,11 @@ pub(super) async fn list(
     stages.push(
         doc! {"$facet":{"works":page("id",query.cursor.as_deref()),"total":[{"$count":"n"}]}},
     );
-    let result = collect(&app, stages).await?;
+    let result = {
+        let _read = crate::telemetry::phase("paper_works", "read");
+        collect(&app, stages).await?
+    };
+    let _prepare = crate::telemetry::phase("paper_works", "prepare");
     let (works, next) = rows(&result, "works", "id", work_summary)?;
     let total = result
         .get_array("total")

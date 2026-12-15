@@ -713,6 +713,7 @@ fn database_labels_are_bounded_names_never_arguments() {
     let mut cmd = redis::cmd("set");
     cmd.arg(SECRET).arg(SECRET);
     assert_eq!(redis_command(&cmd), "SET");
+    assert_eq!(redis_command(&redis::cmd("eval_ro")), "EVAL_RO");
     assert_eq!(redis_command(&redis::cmd(SECRET)), "_OTHER");
 }
 
@@ -780,6 +781,7 @@ fn saturation_is_visible_even_after_capacity_recovers() {
 #[derive(Default, Clone, Debug)]
 struct RequestSnapshot {
     causes: HashMap<String, u64>,
+    responses: HashMap<(String, String, String), u64>,
     active: Vec<i64>,
     rejected: u64,
     invalid: Vec<String>,
@@ -801,6 +803,17 @@ impl PushMetricExporter for RequestExport {
                             .map(|a| (a.key.as_str(), a.value.to_string()))
                             .collect();
                         let cause = attrs.get("error.type").cloned().unwrap_or_default();
+                        snapshot.responses.insert(
+                            (
+                                attrs.get("http.route").cloned().unwrap_or_default(),
+                                attrs
+                                    .get("http.response.status_code")
+                                    .cloned()
+                                    .unwrap_or_default(),
+                                cause.clone(),
+                            ),
+                            p.count(),
+                        );
                         if attrs.len() != 4
                             || p.attributes().count() != 4
                             || attrs.get("http.request.method").map(String::as_str) != Some("GET")
@@ -1200,5 +1213,259 @@ fn mongo_pool_ignores_abandoned_checkouts_and_reports_observed_failures() {
     assert_eq!(v["lean4human.mongodb.pool.ambiguous/mongo-0"], 1.);
     assert_eq!(v["db.client.connection.max/mongo-0"], 0.);
     assert_eq!(v["db.client.connection.count/idle/mongo-0"], 0.);
+    provider.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn pressure_observations_are_bounded_and_recover_after_collection() {
+    use axum::http::StatusCode;
+    let exporter = Captured::default();
+    let provider = SdkMeterProvider::builder()
+        .with_periodic_exporter(exporter.clone())
+        .build();
+    let meter = provider.meter(SCOPE);
+    let metrics: &'static Instruments = Box::leak(Box::new(Instruments::new(&meter)));
+    let slots = Arc::new(tokio::sync::Semaphore::new(8));
+    let admission = Admission::new(&meter, slots.clone(), 8);
+    {
+        let _held = slots.try_acquire_many(7).unwrap();
+        let _handlers: Vec<_> = (0..7).map(|_| admission.admitted()).collect();
+    }
+    for outcome in ["hit", "miss", "bypass", "error"] {
+        metrics.cache_lookup("pinned_file", outcome);
+    }
+    metrics.redis(
+        redis_command(&redis::cmd("get")),
+        "session",
+        false,
+        Duration::from_millis(2),
+    );
+    metrics.redis(
+        redis_command(&redis::cmd(SECRET)),
+        "cache",
+        true,
+        Duration::from_millis(4),
+    );
+    for (path, status, code) in [
+        ("/api/v1/problems", StatusCode::TOO_MANY_REQUESTS, SECRET),
+        (
+            "/api/v1/problems",
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unavailable",
+        ),
+        (
+            "/api/v1/papers",
+            StatusCode::GATEWAY_TIMEOUT,
+            "origin_timeout",
+        ),
+        ("/api/v1/paper-works", StatusCode::GATEWAY_TIMEOUT, SECRET),
+        ("/api/v1/papers", StatusCode::SERVICE_UNAVAILABLE, SECRET),
+    ] {
+        let app = Router::new()
+            .route(
+                path,
+                get(move || async move { crate::ApiError(status, code) }),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                Http {
+                    traces: false,
+                    instruments: metrics,
+                },
+                http,
+            ));
+        let response = app.oneshot(sensitive_request(path)).await.unwrap();
+        assert_eq!(response.status(), status);
+    }
+    for result in [Some(true), Some(false), None] {
+        let mut task = Job::start(metrics, "ledger", "periodic");
+        if let Some(ok) = result {
+            task.finish(ok);
+        }
+    }
+    drop(Phase {
+        metrics,
+        start: Instant::now(),
+        operation: "problems",
+        label: "read",
+    });
+    provider.force_flush().unwrap();
+    provider.force_flush().unwrap();
+    let held = slots.try_acquire_many(8).unwrap();
+    let handlers: Vec<_> = (0..8).map(|_| admission.admitted()).collect();
+    provider.force_flush().unwrap();
+    drop(handlers);
+    drop(held);
+    provider.force_flush().unwrap();
+    provider.force_flush().unwrap();
+    let batches = exporter.0.lock().unwrap().clone();
+    for (i, n) in [7, 0, 8, 8, 0].into_iter().enumerate() {
+        let batch = &batches[i];
+        let peak = batch
+            .split("lean4human.http.handlers.peak")
+            .nth(1)
+            .unwrap()
+            .split("Metric {")
+            .next()
+            .unwrap();
+        assert!(
+            peak.contains(&format!("value: {n},")) || peak.contains(&format!("value: {n} }}")),
+            "{peak}"
+        );
+        assert!(!batch.contains(SECRET));
+        for name in [
+            "lean4human.api.phase.duration",
+            "lean4human.job.duration",
+            "lean4human.job.active",
+            "cancelled",
+            "periodic",
+            "database_unavailable",
+            "origin_timeout",
+            "other_504",
+            "429",
+            "lean4human.cache.lookups",
+            "pinned_file",
+            "bypass",
+            "lean4human.redis.purpose",
+            "session",
+            "_OTHER",
+            "other_503",
+        ] {
+            assert!(batch.contains(name), "missing {name}");
+        }
+    }
+    provider.shutdown().unwrap();
+}
+
+#[test]
+fn peak_collection_keeps_cross_thread_admissions_until_release() {
+    use std::sync::Barrier;
+    let exporter = Captured::default();
+    let provider = SdkMeterProvider::builder()
+        .with_periodic_exporter(exporter.clone())
+        .build();
+    let admission = Admission::new(
+        &provider.meter(SCOPE),
+        Arc::new(tokio::sync::Semaphore::new(32)),
+        32,
+    );
+    let gate = Barrier::new(2);
+    let flushed = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let held = admission.admitted();
+            gate.wait();
+            gate.wait();
+            drop(held);
+        });
+        gate.wait();
+        let flushed = provider.force_flush();
+        gate.wait();
+        flushed
+    });
+    flushed.unwrap();
+    provider.force_flush().unwrap();
+    provider.force_flush().unwrap();
+    let batches = exporter.0.lock().unwrap().clone();
+    for (batch, high) in batches.iter().zip([1, 1, 0]) {
+        let point = batch
+            .split("lean4human.http.handlers.peak")
+            .nth(1)
+            .unwrap()
+            .split("Metric {")
+            .next()
+            .unwrap();
+        assert!(
+            point.contains(&format!("value: {high},"))
+                || point.contains(&format!("value: {high} }}")),
+            "{point}"
+        );
+    }
+    assert_eq!(batches.len(), 3);
+    provider.shutdown().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn ingress_throttle_and_deadline_are_exported() {
+    use axum::http::StatusCode;
+    let exporter = RequestExport::default();
+    let provider = SdkMeterProvider::builder()
+        .with_periodic_exporter(exporter.clone())
+        .build();
+    let meter = provider.meter(SCOPE);
+    let (limits, slots) = crate::ingress::Limits::with_test_meter(&meter);
+    let router = Router::new()
+        .route("/api/auth/nyxid/session", get(|| async {}))
+        .route(
+            "/api/v1/papers",
+            get(|| async {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }),
+        )
+        .layer(axum::middleware::from_fn_with_state(
+            limits,
+            crate::ingress::admit,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            Http {
+                traces: false,
+                instruments: Box::leak(Box::new(Instruments::new(&meter))),
+            },
+            http,
+        ));
+    for n in 0..65 {
+        let response = router
+            .clone()
+            .oneshot(sensitive_request("/api/auth/nyxid/session"))
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            if n < 64 {
+                StatusCode::OK
+            } else {
+                StatusCode::TOO_MANY_REQUESTS
+            }
+        );
+    }
+    let response = router
+        .oneshot(sensitive_request("/api/v1/papers"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(slots.available_permits(), 32);
+    provider.force_flush().unwrap();
+    let snapshot = exporter.0.lock().unwrap().clone();
+    assert_eq!(
+        snapshot.responses,
+        HashMap::from([
+            (
+                (
+                    "/api/auth/nyxid/session".into(),
+                    "200".into(),
+                    String::new()
+                ),
+                64
+            ),
+            (
+                (
+                    "/api/auth/nyxid/session".into(),
+                    "429".into(),
+                    String::new()
+                ),
+                1
+            ),
+            (
+                (
+                    "/api/v1/papers".into(),
+                    "504".into(),
+                    "origin_timeout".into()
+                ),
+                1
+            ),
+        ])
+    );
+    assert!(!snapshot
+        .invalid
+        .iter()
+        .any(|reason| reason == "private marker"));
     provider.shutdown().unwrap();
 }

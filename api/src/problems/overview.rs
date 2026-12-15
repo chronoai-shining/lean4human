@@ -204,26 +204,40 @@ impl LedgerView {
         publication.observe(&self.feed, publication.published_window)
     }
 
-    // verus-boundary 6078315b2bed70cb584416e8e666a1e9468e3ab603bf3b7ba83d300ee6a6098e Acquire the MongoDB lease, run the catalog read with a timeout and publish the resulting snapshot.
+    // verus-boundary 49d413141ba130810355d3837f544a89fed23392816308b9071c743e19635474 Acquire the MongoDB lease, run the catalog read with a timeout and publish the resulting snapshot.
     pub(crate) async fn refresh(&self, at: DateTime) -> Result<Duration> {
+        self.refresh_triggered(at, "unknown").await
+    }
+
+    // verus-boundary 7eaa5812d87dcd4a995cc10ef5137bc727291b07595ae2f544abb922ed9fc3d1 Times only the elected ledger writer and propagates the original refresh result.
+    async fn refresh_triggered(&self, at: DateTime, trigger: &'static str) -> Result<Duration> {
         let start = Instant::now();
         let window = at.timestamp_millis().div_euclid(WINDOW_MS);
         let owner = match self.claim(at, window, false).await? {
             Claim::Acquired(owner) => owner,
             Claim::Wait(delay) => return Ok(delay.saturating_sub(start.elapsed())),
         };
-        let Some(publication) = self.compute(owner, window, at).await? else {
+        let mut job = crate::telemetry::job("ledger", trigger);
+        let result = self
+            .compute(owner, window, at)
+            .await
+            .and_then(|publication| {
+                publication
+                    .map(|value| value.observe(&self.feed, window))
+                    .transpose()
+            });
+        job.finish(matches!(result, Ok(Some(_))));
+        if result?.is_none() {
             return Ok(Duration::ZERO);
-        };
-        publication.observe(&self.feed, window)?;
+        }
         Ok(until_boundary(at).saturating_sub(start.elapsed()))
     }
 
-    // verus-boundary 8332d9de1f5c4ccead9fc639509f82c4edd5f3814c05f531269d4c96b4d3541f Schedule refreshes using the wall clock and propagate failures to the live feed.
+    // verus-boundary 55b24c6eefe14fb005d744bf1ee54f07f8d2c935c491f9ab28ca24be4877c66e Schedule refreshes using the wall clock and propagate failures to the live feed.
     pub(crate) async fn run(&self) {
         loop {
             let at = DateTime::now();
-            let delay = match self.refresh(at).await {
+            let delay = match self.refresh_triggered(at, "periodic").await {
                 Ok(delay) => delay,
                 Err(ApiError(_, code)) => {
                     self.feed.failed();

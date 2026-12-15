@@ -232,6 +232,11 @@ The API exports OpenTelemetry metrics and traces over OTLP. It reads only the st
 | Histogram, s | `http.server.request.duration` | `http.route` (the Axum route template, or `unmatched`), `http.request.method`, `http.response.status_code` |
 | Up-down counter | `http.server.active_requests` | `http.request.method` |
 | Gauge | `lean4human.http.handlers.used` | Occupied handler slots per replica, with `lean4human.capacity` as the limit |
+| Gauge | `lean4human.http.handlers.peak` | Highest observed occupancy per replica since the previous collection, including a sample at admission |
+| Histogram, s | `lean4human.api.phase.duration` | List `operation` (problems, papers or paper_works) and `phase` (read, prepare, or enrich for problem summaries) |
+| Histogram, s | `lean4human.job.duration` | Statistics `job`, `trigger` (event, periodic or unknown) and `outcome` (ok, error or cancelled) |
+| Up-down counter | `lean4human.job.active` | Active work by job and trigger |
+| Counter | `lean4human.cache.lookups` | Pinned file and ancestry caches by `cache` and `outcome` (hit, miss, error or bypass) |
 | Counter | `lean4human.http.handlers.rejected` | Requests rejected with `origin_busy` when no handler was available |
 | Histogram, s | `db.client.operation.duration` | `db.system.name` (`mongodb` or `redis`), `db.operation.name`, `db.collection.name` for MongoDB, `error.type` |
 | Gauge | `db.client.connection.count` | Ready MongoDB connections by `db.client.connection.state` (used or idle) |
@@ -243,9 +248,13 @@ A late connection event can arrive after a pool closes. If a server address is r
 
 For each API process and `db.client.connection.pool.name`, divide the used count by the nonzero maximum to measure utilization. Pool slots (mongo-0 through mongo-31) are process-local, reserved for the client lifetime and exclude server addresses. Additional pools are ignored. Compare checkout P95/P99 with command latency.
 
-MongoDB 3.10.2 can omit the completion event for a cancelled checkout and reports checkout errors as connection errors. The API therefore omits the pending-request gauge and checkout-timeout counter. HTTP deadlines are separate from driver failures.
+MongoDB 3.11.0 can omit the completion event for a cancelled checkout and reports checkout errors as connection errors. The API therefore omits the pending-request gauge and checkout-timeout counter. HTTP deadlines are separate from driver failures.
 
-For a 503 on `/api/v1/paper-works`, the request duration histogram also includes `error.type`. The only values are `origin_busy`, `database_unavailable`, `invalid_paper_record`, `catalog_data_unavailable` and `other_503`. A gateway error before the API receives a request will have no corresponding API sample.
+On the public problems, papers and paper-works lists, HTTP 503 samples include a bounded `error.type` of `origin_busy`, `database_unavailable`, `invalid_paper_record`, `catalog_data_unavailable` or `other_503`. HTTP 504 uses `origin_timeout` or `other_504`. Count HTTP 429 from the same histogram by status. A gateway refusal before the API receives a request has no API sample.
+
+Phase durations cover elapsed work up to scope exit, including incomplete phases. Preparation ends before response serialization. Compare their timing with the hot, honors, taxonomy and ledger jobs. Coalesced events use an unknown trigger when the source cannot be established. A sampled gauge can miss short bursts. Handler peaks carry current occupancy into the next interval and reset on SDK collection, even if the exporter fails. The three list operations use seven phase pairs. The two caches use at most eight outcome series per process. Local boards time elected loads once, including startup. Shared boards time the source build separately from publication. Job metrics cover hot, honors, contributors, taxonomy, ledger and organizations. Triggers are periodic, event or unknown. The duration outcome is ok, error or cancelled.
+
+Redis operations carry `lean4human.redis.purpose`. Treat session, presence and coordination operations separately from caching. Calculate each cache hit ratio as hits divided by hits plus misses over the same interval. Leave the ratio undefined when there were no completed lookups. Measure provider-wide hit rates separately.
 
 Every duration histogram uses the same fixed buckets from 5 ms to 10 s. With traces enabled, each request gets one server span named `METHOD route`, and instrumented Redis commands get child spans. The span's `trace_id` field also appears on that request's stdout log lines. Outbound requests carry no `traceparent`, because they go to third parties.
 

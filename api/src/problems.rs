@@ -899,9 +899,10 @@ fn summary_projection(locale: &str) -> Document {
     ),
     responses((status = 200, description = "Page of published problems matching the requested filters", body = ProblemPage), (status = 400, description = "Invalid catalog query"), (status = 503, description = "Catalog unavailable"))
 )]
-// verus-boundary 0577c6d3f4b86b29248da451d3d638eaae783b7d476a6eff1fffb0a884bbe137 Read an indexed MongoDB page of published summaries and produce the verified pagination cursors.
+// verus-boundary fa0f904b08e4544f2e91e7559c800923cc0219de21a3b3c282aa9dd6829e1a12 Read an indexed MongoDB page of published summaries and produce the verified pagination cursors.
 async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> CatalogResult<Json<ProblemPage>> {
     let browse = Browse::parse(raw.as_deref()).map_err(|e| CatalogFailure::data("query", e))?;
+    let read = crate::telemetry::phase("problems", "read");
     let collection = app.public_problems.evidence_collection(&app.store).await?;
     let sort = if matches!(browse.direction, policy::Direction::Newer) {
         1
@@ -921,15 +922,19 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> CatalogResult<
         .try_collect()
         .await
         .map_err(|e| CatalogFailure::mongo("read_cursor", e))?;
+    drop(read);
     let more = crate::pagination::retain_page(&mut rows, browse.limit).is_some();
     if matches!(browse.direction, policy::Direction::Newer) {
         rows.reverse();
     }
-    let problems = rows
-        .into_iter()
-        .map(|row| ProblemSummary::from_row(row, browse.locale))
-        .collect::<Result<Vec<_>>>()
-        .map_err(|e| CatalogFailure::data("summary", e))?;
+    let problems = {
+        let _enrich = crate::telemetry::phase("problems", "enrich");
+        rows.into_iter()
+            .map(|row| ProblemSummary::from_row(row, browse.locale))
+            .collect::<Result<Vec<_>>>()
+            .map_err(|e| CatalogFailure::data("summary", e))?
+    };
+    let _prepare = crate::telemetry::phase("problems", "prepare");
     let cursors = policy::page_cursors(&browse.direction, !problems.is_empty(), more);
     let next_before = problems
         .last()

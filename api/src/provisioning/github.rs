@@ -1794,7 +1794,7 @@ impl<'a> ReadSession<'a> {
         result
     }
 
-    // verus-boundary ba1a7c923c47db5581d22b4c2ba577514a2f87cadac91f6948ee4d8cb6ca710a Authenticates the scoped repository read, checks fixed revisions and projects the verified compare response through ancestor_result.
+    // verus-boundary eac0d04d2588d481f8ce9aa6e9a6affe340639c65c7693e61d8cf43ece911278 Authenticates the scoped repository read, checks fixed revisions and projects the verified compare response through ancestor_result.
     pub(super) async fn ancestor(
         &self,
         repo: &Repository,
@@ -1821,16 +1821,23 @@ impl<'a> ReadSession<'a> {
                     match entry.load().await {
                         Ok(Some(bytes)) => {
                             if let Ok(value) = serde_json::from_slice::<bool>(&bytes) {
+                                crate::telemetry::cache_lookup("ancestry", "hit");
                                 tracing::info!(
                                     event = "github_ancestry_redis_hit",
                                     repository_id = repo.id
                                 );
                                 return Ok::<bool, Failure>(value);
                             }
+                            crate::telemetry::cache_lookup("ancestry", "error");
                         }
-                        Ok(None) => {}
-                        Err(_) => cached = None,
+                        Ok(None) => crate::telemetry::cache_lookup("ancestry", "miss"),
+                        Err(_) => {
+                            crate::telemetry::cache_lookup("ancestry", "error");
+                            cached = None;
+                        }
                     }
+                } else {
+                    crate::telemetry::cache_lookup("ancestry", "bypass");
                 }
                 fetched = true;
                 let path = format!("repositories/{}/compare/{from}...{to}?per_page=1", repo.id);

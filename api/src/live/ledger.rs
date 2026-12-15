@@ -29,12 +29,12 @@ pub(crate) struct Route {
     pub generation: String,
 }
 
-// verus-boundary 4102ffcd1db8610fc12c0ccfad17b9ee1f2d1da381f716b6dd72998e6b5acda9 Check the generation and remaining Redis lease atomically before a versioned MongoDB bind.
+// verus-boundary 5a9202ca2540f4bc38ec7cc46f049ba7fae16a428247166e20ec47f9936c6e16 Check the generation and remaining Redis lease atomically before a versioned MongoDB bind.
 pub(super) async fn bind(app: &App, route: &Route) -> Result<()> {
     let redis = app.public_stats.redis().ok_or(DATA)?;
     register(app, route, || async {
         redis
-            .execute::<i64>(
+            .execute_as::<i64>("session",
                 redis::cmd("EVAL")
                     .arg("if redis.call('GET',KEYS[1]) == ARGV[1] then return redis.call('PTTL',KEYS[1]) end return 0")
                     .arg(1)

@@ -872,8 +872,8 @@ fn summary_page(mut rows: Vec<Document>) -> Result<Value> {
     )
 }
 
-// verus-boundary b0f6903fcea09dc940288ed08cb0dba6dae0e21cccbefd56a0a2c9dbe5500f7e Reads a range of MongoDB paper summaries in descending round ID order.
-async fn page(c: &Collection<Document>, filter: Document) -> Result<Value> {
+// verus-boundary 6317de35eed6a0340d7fb1fb9359124918aef9e3a0908c01b2b45b5e7c25f258 Reads a range of MongoDB paper summaries in descending round ID order.
+async fn page_rows(c: &Collection<Document>, filter: Document) -> Result<Vec<Document>> {
     let rows = c
         .aggregate([
             doc! {"$match":filter},
@@ -885,7 +885,7 @@ async fn page(c: &Collection<Document>, filter: Document) -> Result<Value> {
         .await?
         .try_collect()
         .await?;
-    summary_page(rows)
+    Ok(rows)
 }
 
 // verus-boundary 45bba03a0d9f73d722dff989b8ce4ebe784f3feca53f96101b9629dbee167367 Encodes the optional MongoDB range bound for the last returned round.
@@ -909,12 +909,12 @@ struct StatusCount {
     count: i64,
 }
 
-// verus-boundary 20d690e298004ab1577d452e12e7f150ef58bc95bd44c270a7686453950453d8 Runs the public visibility query once and serializes its global counts and filtered page from the same MongoDB facet.
+// verus-boundary 5c86a06a98e77e98a9a2da23ad655ebb559cf8de7954fb23dac2b782db9a57ea Reads global counts and the filtered page from the same MongoDB facet.
 async fn counted_page(
     c: &Collection<Document>,
     visible: Document,
     selected: Document,
-) -> Result<Value> {
+) -> Result<RoundFacet> {
     let facet = c
         .aggregate([
             doc! {"$match":visible},
@@ -927,19 +927,8 @@ async fn counted_page(
         .with_type::<RoundFacet>()
         .await?
         .try_next()
-        .await?
-        .ok_or(DATA)?;
-    let mut counts: BTreeMap<&str, i64> = PUBLIC_STATES
-        .into_iter()
-        .chain(["changes-requested"])
-        .map(|status| (status, 0))
-        .collect();
-    for entry in &facet.counts {
-        *counts.get_mut(entry.status.as_str()).ok_or(DATA)? = entry.count;
-    }
-    let mut result = summary_page(facet.papers)?;
-    result["statusCounts"] = json!(counts);
-    Ok(result)
+        .await?;
+    facet.ok_or(DATA)
 }
 
 #[utoipa::path(get,path="/api/v1/papers",operation_id="listAcceptedPapers",params(
@@ -947,7 +936,7 @@ async fn counted_page(
     ("status"=Option<String>, Query, description="Select pending, adjudicating, changes-requested, verified, materializing, completed or blocked."),
     ("includeCounts"=Option<bool>, Query, description="Include statusCounts for all current public rounds, before status and cursor filtering. Each of the seven status keys has an integer count, including zero.")
 ),responses((status=200,description="Public paper inventories in descending round ID order. Public execution receipts include edgeCounts for create, local, external and derived edges. Only versioned changes-requested rounds are visible. Superseded rounds are available through version history."),(status=400,description="Invalid query or unsupported status")))]
-// verus-boundary 122d7d92a0924f5954b2270263760d244ac1933043e88df55ab0c132960c58b9 Decodes the verified public phase filter and runs the requested MongoDB query over current visible rounds.
+// verus-boundary e9a8d33be97f9cc269b072e51f4cf95fc48213b23ded0ddd88332da3517ee87c Decodes the verified public phase filter and runs the requested MongoDB query over current visible rounds.
 async fn list(State(a): State<App>, Query(q): Query<PublicPaperQuery>) -> Result<Json<Value>> {
     let mut selected = before_filter(q.before.as_deref())?;
     if let Some(status) = q.status {
@@ -957,12 +946,32 @@ async fn list(State(a): State<App>, Query(q): Query<PublicPaperQuery>) -> Result
         selected.insert("status", status);
     }
     let mut visible = corrections::public_filter(&["changes-requested"]);
-    let c = collection(&a).await?;
-    if q.include_counts {
-        return counted_page(c, visible, selected).await.map(Json);
+    let (rows, status_counts) = {
+        let _read = crate::telemetry::phase("papers", "read");
+        let c = collection(&a).await?;
+        if q.include_counts {
+            let facet = counted_page(c, visible, selected).await?;
+            (facet.papers, Some(facet.counts))
+        } else {
+            visible.extend(selected);
+            (page_rows(c, visible).await?, None)
+        }
+    };
+    let _prepare = crate::telemetry::phase("papers", "prepare");
+    let Some(status_counts) = status_counts else {
+        return summary_page(rows).map(Json);
+    };
+    let mut counts: BTreeMap<&str, i64> = PUBLIC_STATES
+        .into_iter()
+        .chain(["changes-requested"])
+        .map(|status| (status, 0))
+        .collect();
+    for entry in &status_counts {
+        *counts.get_mut(entry.status.as_str()).ok_or(DATA)? = entry.count;
     }
-    visible.extend(selected);
-    page(c, visible).await.map(Json)
+    let mut result = summary_page(rows)?;
+    result["statusCounts"] = json!(counts);
+    Ok(Json(result))
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -1109,7 +1118,7 @@ async fn read(
     Ok(Json(data))
 }
 #[utoipa::path(get,path="/api/v1/account/papers",operation_id="readMyPaperContributions",params(("before"=Option<String>, Query)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Own submissions, earned paper credits and pending slot limit")))]
-// verus-boundary 356a41a0ea094bf3464d8e30b9ee58c2931262e8a604a727ed9161470be3dfbf Reads the caller's submitted rounds and governance receipts and returns the account page.
+// verus-boundary 9e595b523ebc2ab2daed262538eb16e347cd76375d611338da489631c1f8f12c Reads the caller's submitted rounds and governance receipts and returns the account page.
 async fn mine(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Result<Json<Value>> {
     let (issuer, sub, _) = auth::paper_principal(&a, &h, &Method::GET, false).await?;
     let key = account_key(&issuer, &sub);
@@ -1117,7 +1126,7 @@ async fn mine(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Resu
     let points = community::credits(c, &key).await?;
     let mut filter = before_filter(q.before.as_deref())?;
     filter.insert("owner", &key);
-    let mut data = page(c, filter).await?;
+    let mut data = summary_page(page_rows(c, filter).await?)?;
     data["credits"] = json!(points);
     data["pendingLimit"] = json!(community::submission_limit(&a, &key, points).await?);
     data["governance"] = community::account_status(&a, &key).await?;

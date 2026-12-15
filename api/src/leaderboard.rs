@@ -211,10 +211,13 @@ pub(crate) struct HonorsChanged;
 impl Message<HonorsChanged> for ContributorBoard {
     type Reply = ();
 
-    // verus-boundary 12e261099c708ba2d1416a83f12b7d5b1a074e38f29854e2959d25418b4da1af Refresh the Kameo snapshot after an honors notification and report source errors.
+    // verus-boundary 8e849fc970d8f527b8161328e2a0a04fd7f4e2c6448a5fb1df711f71eb70b5d0 Refresh the Kameo snapshot after an honors notification and report source errors.
     async fn handle(&mut self, _: HonorsChanged, _: &mut Context<Self, ()>) {
         let at = DateTime::now();
-        match self.source.load(at).await {
+        let mut job = crate::telemetry::job("contributors", "event");
+        let result = self.source.load(at).await;
+        job.finish(result.is_ok());
+        match result {
             Ok(snapshot) => self.replace(snapshot),
             Err(error) => tracing::warn!(event = "honors_snapshot_refresh_failed", code = error.1),
         }
