@@ -5,8 +5,7 @@ use mongodb::bson::{doc, DateTime, Document};
 
 const IDENTITY: &str = "/api/auth/github/identity";
 const STOP: &str = "/api/auth/github/delegation";
-const RENEW: &str = "/api/auth/github/start?lang=zh&delegate=true&renew=true";
-const START: &str = "/api/auth/github/start?lang=zh";
+const START: &str = "/api/auth/github/start?lang=zh&delegate=true&renew=true";
 const CALLBACK: &str = "/api/auth/github/callback";
 const CONTRIBUTIONS: &str = "/api/v1/account/contributions";
 const LEADERBOARD: &str = "/api/v1/leaderboard";
@@ -123,6 +122,15 @@ async fn github_browser_authorization_boundaries() {
         assert!(discovery["paths"].get(path).is_none());
     }
     assert!(spec["components"]["schemas"]["GitHubIdentity"]["properties"]["githubId"].is_object());
+    let start = &spec["paths"]["/api/auth/github/start"]["post"];
+    assert!(start["responses"]["400"].is_object());
+    for name in ["delegate", "renew"] {
+        assert!(start["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == name && p["required"] == true));
+    }
 
     let b = app.browser.as_ref().unwrap();
     let old_cookie = b.seal(
@@ -208,6 +216,9 @@ async fn github_app() -> (App, MockServer, Arc<ProviderCalls>) {
                         return (StatusCode::FORBIDDEN, [("x-github-request-id", "ABCD:1100")], Json(json!({"message":"Bad credentials"}))).into_response();
                     }
                     let mut token = json!({"token_type":"bearer", "access_token":format!("fixture-{code}"), "expires_in":28800});
+                    if code == "zero" {
+                        token["expires_in"] = json!(0);
+                    }
                     if code != "no-refresh" {
                         token["refresh_token"] = json!(format!("refresh-{code}"));
                         if code != "no-refresh-ttl" {
@@ -301,17 +312,7 @@ async fn github_app() -> (App, MockServer, Arc<ProviderCalls>) {
 }
 
 async fn github_start(app: &App, session: &HeaderMap, calls: &ProviderCalls, code: &str) -> String {
-    github_start_at(app, session, calls, code, START).await
-}
-
-async fn github_start_at(
-    app: &App,
-    session: &HeaderMap,
-    calls: &ProviderCalls,
-    code: &str,
-    start: &str,
-) -> String {
-    let result = expect(app, M::POST, start, session, Value::Null, 200).await;
+    let result = expect(app, M::POST, START, session, Value::Null, 200).await;
     let url = Url::parse(result["authorizeUrl"].as_str().unwrap()).unwrap();
     assert_eq!(url.origin().ascii_serialization(), "https://github.com");
     assert_eq!(url.path(), "/login/oauth/authorize");
@@ -319,10 +320,7 @@ async fn github_start_at(
     assert_eq!(query["client_id"], "github-app-client");
     assert_eq!(query["redirect_uri"], format!("{ORIGIN}{CALLBACK}"));
     assert_eq!(query["code_challenge_method"], "S256");
-    assert_eq!(
-        query.get("scope").map(String::as_str),
-        (start == RENEW).then_some("offline_access")
-    );
+    assert_eq!(query["scope"], "offline_access");
     calls
         .challenges
         .lock()
@@ -333,17 +331,21 @@ async fn github_start_at(
 
 #[test]
 fn github_delegation_requires_consent_and_expires_within_eight_hours() {
-    use crate::github_binding::{grant_lifetime, refresh_lifetime};
-    assert_eq!(grant_lifetime(false, Some(1800)), 0);
-    assert_eq!(grant_lifetime(true, Some(0)), 0);
-    assert_eq!(grant_lifetime(true, Some(1800)), 1800);
-    assert_eq!(grant_lifetime(true, Some(u64::MAX)), 28_800);
-    assert_eq!(grant_lifetime(true, None), 28_800);
-    assert_eq!(refresh_lifetime(false, true, 28_800, Some(15_897_600)), 0);
-    assert_eq!(refresh_lifetime(true, false, 28_800, Some(15_897_600)), 0);
-    assert_eq!(refresh_lifetime(true, true, 28_800, Some(28_800)), 0);
-    assert_eq!(refresh_lifetime(true, true, 28_800, Some(28_801)), 28_801);
-    assert_eq!(refresh_lifetime(true, true, 28_800, Some(u64::MAX)), 0);
+    use crate::github_binding::{grant_lifetime, refresh_lifetime, renewal_consent};
+    for delegate in [false, true] {
+        for renew in [false, true] {
+            assert_eq!(renewal_consent(delegate, renew), delegate && renew);
+        }
+    }
+    assert_eq!(grant_lifetime(Some(0)), 0);
+    assert_eq!(grant_lifetime(Some(1800)), 1800);
+    assert_eq!(grant_lifetime(Some(u64::MAX)), 28_800);
+    assert_eq!(grant_lifetime(None), 28_800);
+    assert_eq!(refresh_lifetime(false, 28_800, Some(15_897_600)), 0);
+    assert_eq!(refresh_lifetime(true, 0, Some(15_897_600)), 0);
+    assert_eq!(refresh_lifetime(true, 28_800, Some(28_800)), 0);
+    assert_eq!(refresh_lifetime(true, 28_800, Some(28_801)), 28_801);
+    assert_eq!(refresh_lifetime(true, 28_800, Some(u64::MAX)), 0);
 }
 
 #[tokio::test]
@@ -356,14 +358,7 @@ async fn github_read_grants_are_private_bound_rotatable_and_revocable() {
     let authorize = |code: &'static str| {
         let (app, calls, session) = (&app, &calls, &signed_in);
         async move {
-            let state = github_start_at(
-                app,
-                session,
-                calls,
-                code,
-                "/api/auth/github/start?lang=zh&delegate=true",
-            )
-            .await;
+            let state = github_start(app, session, calls, code).await;
             assert_eq!(
                 github_callback(app, session, &state, &format!("code={code}")).await,
                 "/zh/account?github=linked"
@@ -371,15 +366,25 @@ async fn github_read_grants_are_private_bound_rotatable_and_revocable() {
             app.github.grant(issuer, "one").await.unwrap()
         }
     };
-    let state = github_start(&app, &signed_in, &calls, "link").await;
-    github_callback(&app, &signed_in, &state, "code=link").await;
+    app.store
+        .db
+        .collection::<Document>("githubIdentities")
+        .insert_one(doc! {
+            "issuer":issuer, "subject":"one", "githubId":"9007199254740993", "login":"legacy"
+        })
+        .await
+        .unwrap();
+    let legacy = expect(&app, M::GET, IDENTITY, &signed_in, Value::Null, 200).await;
+    assert_eq!(legacy["identity"]["login"], "legacy");
+    assert_eq!(legacy["delegation"], "none");
+    assert_eq!(legacy["renewRequested"], false);
     assert_eq!(
         app.github.grant(issuer, "one").await.err(),
         Some(GrantFailure::Missing)
     );
-    let first = authorize("first").await;
+    let first = authorize("no-refresh").await;
     assert_eq!(first.github_id, "9007199254740993");
-    assert_eq!(first.token, "fixture-first");
+    assert_eq!(first.token, "fixture-no-refresh");
     assert!(first.expires_at > now() && first.expires_at <= now() + 28_800);
     assert!(app.github.grant("wrong", "one").await.is_err());
     assert!(app.github.grant(issuer, "two").await.is_err());
@@ -394,7 +399,7 @@ async fn github_read_grants_are_private_bound_rotatable_and_revocable() {
     assert_eq!(
         identity,
         json!({"enabled": true, "identity": {"githubId":"9007199254740993","login":"original"},
-            "delegation":"temporary", "renewRequested":false, "accessExpiresAt":first.expires_at, "refreshExpiresAt":null})
+            "delegation":"temporary", "renewRequested":true, "accessExpiresAt":first.expires_at, "refreshExpiresAt":null})
     );
     let replacement = authorize("rename").await;
     assert_ne!(first.fingerprint, replacement.fingerprint);
@@ -473,14 +478,8 @@ async fn github_read_grants_are_private_bound_rotatable_and_revocable() {
     app.store.db.drop().await.unwrap();
 }
 
-async fn bind_grant(
-    app: &App,
-    session: &HeaderMap,
-    calls: &ProviderCalls,
-    code: &str,
-    start: &str,
-) -> Value {
-    let state = github_start_at(app, session, calls, code, start).await;
+async fn bind_grant(app: &App, session: &HeaderMap, calls: &ProviderCalls, code: &str) -> Value {
+    let state = github_start(app, session, calls, code).await;
     assert_eq!(
         github_callback(app, session, &state, &format!("code={code}")).await,
         "/zh/account?github=linked"
@@ -497,28 +496,67 @@ async fn github_renewal_needs_consent_and_never_replays_a_failed_exchange() {
     let (app, _provider, calls) = github_app().await;
     let session = browser(&app, "one", None);
     let issuer = "https://issuer.test";
-    let status = bind_grant(
-        &app,
-        &session,
-        &calls,
-        "identity-only",
-        "/api/auth/github/start?lang=zh&renew=true",
-    )
-    .await;
-    assert_eq!(status["delegation"], "none");
-    assert_eq!(status["renewRequested"], false);
-    for (code, start, requested) in [
-        (
-            "legacy",
-            "/api/auth/github/start?lang=zh&delegate=true",
-            false,
-        ),
-        ("no-refresh", RENEW, true),
-        ("no-refresh-ttl", RENEW, true),
+    let states = app.store.db.collection::<Document>("githubOAuthStates");
+    for query in [
+        "",
+        "?delegate=true",
+        "?renew=true",
+        "?delegate=false&renew=false",
+        "?delegate=false&renew=true",
+        "?delegate=true&renew=false",
     ] {
-        let status = bind_grant(&app, &session, &calls, code, start).await;
+        let path = format!("/api/auth/github/start{query}");
+        expect(&app, M::POST, &path, &session, Value::Null, 400).await;
+    }
+    assert_eq!(states.count_documents(doc! {}).await.unwrap(), 0);
+    let zero = github_start(&app, &session, &calls, "zero").await;
+    assert_eq!(
+        github_callback(&app, &session, &zero, "code=zero").await,
+        "/zh/account?github=failed"
+    );
+    assert_eq!(states.count_documents(doc! {}).await.unwrap(), 0);
+    assert!(expect(&app, M::GET, IDENTITY, &session, Value::Null, 200).await["identity"].is_null());
+
+    bind_grant(&app, &session, &calls, "consented").await;
+    let previous = app.github.grant(issuer, "one").await.unwrap().fingerprint;
+    let before = calls.exchanged.load(std::sync::atomic::Ordering::SeqCst);
+    for update in [
+        doc! {"$unset":{"renew":""}},
+        doc! {"$unset":{"delegate":""}},
+        doc! {"$set":{"renew":false}},
+        doc! {"$set":{"delegate":false}},
+    ] {
+        let state = github_start(&app, &session, &calls, "legacy").await;
+        let id = doc! {"_id":sha256(&state)};
+        let flow = states
+            .find_one_and_update(id.clone(), update)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(flow.get_bool("delegate").unwrap() && flow.get_bool("renew").unwrap());
+        assert_eq!(
+            github_callback(&app, &session, &state, "code=legacy").await,
+            "/en/account?github=failed"
+        );
+        assert!(states.find_one(id).await.unwrap().is_some());
+    }
+    assert_eq!(
+        calls.exchanged.load(std::sync::atomic::Ordering::SeqCst),
+        before
+    );
+    let zero = github_start(&app, &session, &calls, "zero").await;
+    assert_eq!(
+        github_callback(&app, &session, &zero, "code=zero").await,
+        "/zh/account?github=failed"
+    );
+    assert_eq!(
+        app.github.grant(issuer, "one").await.unwrap().fingerprint,
+        previous
+    );
+    for code in ["no-refresh", "no-refresh-ttl"] {
+        let status = bind_grant(&app, &session, &calls, code).await;
         assert_eq!(status["delegation"], "temporary");
-        assert_eq!(status["renewRequested"], requested);
+        assert_eq!(status["renewRequested"], true);
         assert!(status["refreshExpiresAt"].is_null());
         app.github
             .set_grant_time(status["accessExpiresAt"].as_u64().unwrap());
@@ -527,7 +565,7 @@ async fn github_renewal_needs_consent_and_never_replays_a_failed_exchange() {
             Some(GrantFailure::Expired)
         );
     }
-    let status = bind_grant(&app, &session, &calls, "expired-refresh", RENEW).await;
+    let status = bind_grant(&app, &session, &calls, "expired-refresh").await;
     assert_eq!(status["delegation"], "renewable");
     assert_eq!(status["renewRequested"], true);
     app.github
@@ -545,7 +583,7 @@ async fn github_renewal_needs_consent_and_never_replays_a_failed_exchange() {
         .into_iter()
         .enumerate()
     {
-        let status = bind_grant(&app, &session, &calls, code, RENEW).await;
+        let status = bind_grant(&app, &session, &calls, code).await;
         app.github
             .set_grant_time(status["accessExpiresAt"].as_u64().unwrap() + 1);
         assert_eq!(
@@ -584,7 +622,7 @@ async fn github_refresh_is_single_use_and_cannot_restore_a_superseded_binding() 
         "race", "stop", "revoke", "reject", "rebind", "unlink", "transfer",
     ] {
         let code = format!("block-{action}");
-        let status = bind_grant(&app, &session, &calls, &code, RENEW).await;
+        let status = bind_grant(&app, &session, &calls, &code).await;
         let first = app.github.grant(issuer, "one").await.unwrap();
         assert_eq!(status["accessExpiresAt"], first.expires_at);
         let sealed = app
@@ -614,7 +652,7 @@ async fn github_refresh_is_single_use_and_cannot_restore_a_superseded_binding() 
                 "unlink" | "transfer" => {
                     expect(&app, M::DELETE, IDENTITY, &session, Value::Null, 204).await;
                     if action == "transfer" {
-                        bind_grant(&app, &session, &calls, "other-account", START).await;
+                        bind_grant(&app, &session, &calls, "other-account").await;
                     }
                 }
                 "revoke" => {
@@ -628,7 +666,7 @@ async fn github_refresh_is_single_use_and_cannot_restore_a_superseded_binding() 
                 }
                 "reject" => replica.invalidate(&first).await,
                 "rebind" => {
-                    bind_grant(&app, &session, &calls, "new-consent", RENEW).await;
+                    bind_grant(&app, &session, &calls, "new-consent").await;
                 }
                 "race" => {}
                 _ => unreachable!(),
@@ -664,14 +702,18 @@ async fn github_refresh_is_single_use_and_cannot_restore_a_superseded_binding() 
         let status = expect(&app, M::GET, IDENTITY, &session, Value::Null, 200).await;
         if action == "rebind" {
             assert_eq!(current.unwrap().token, "fixture-new-consent");
+        } else if action == "transfer" {
+            let grant = current.unwrap();
+            assert_eq!(grant.github_id, "777");
+            assert_eq!(grant.token, "fixture-other-account");
+            assert_eq!(status["identity"]["githubId"], "777");
         } else {
             assert!(current.is_err());
             assert_eq!(status["identity"].is_null(), action == "unlink");
             if action == "stop" {
                 assert_eq!(status["delegation"], "none");
-            }
-            if action == "transfer" {
-                assert_eq!(status["identity"]["githubId"], "777");
+                assert_eq!(status["renewRequested"], false);
+                assert_eq!(status["identity"]["githubId"], "9007199254740993");
             }
         }
     }
@@ -684,7 +726,7 @@ async fn personal_read_exhaustion_is_shared_without_leaking_a_grant() {
     use crate::provisioning::github::{delegate, FailureCode};
     let (app, _provider, calls) = github_app().await;
     let session = browser(&app, "one", None);
-    let state = github_start_at(&app, &session, &calls, "first", RENEW).await;
+    let state = github_start(&app, &session, &calls, "first").await;
     github_callback(&app, &session, &state, "code=first").await;
     app.github.set_grant_time(now() + 28_801);
     let origin = MockServer::start(Router::new().route(
@@ -901,7 +943,15 @@ async fn github_binding_preserves_both_unique_owners_and_updates_the_same_id() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(row.len(), 5);
+    assert!(row.get_bool("renewRequested").unwrap());
+    assert_eq!(
+        row.get_str("readGrant").unwrap(),
+        app.github
+            .grant("https://issuer.test", subject)
+            .await
+            .unwrap()
+            .fingerprint
+    );
     assert_eq!(row.get_str("issuer").unwrap(), "https://issuer.test");
     assert_eq!(row.get_str("subject").unwrap(), subject);
     assert_eq!(row.get_str("githubId").unwrap(), "9007199254740993");
