@@ -32,7 +32,7 @@ fn plan(profile: &str, base: u64, seconds: u64) -> Result<Vec<u64>> {
     })
 }
 
-// verus-boundary 95ad30059cd4637fd533a493aace770fec23975f05ac90cc4e03d8803d78e3c8 Schedule monotonic deadlines, refresh credentials, apply capacity and classify Tokio and reqwest transport errors.
+// verus-boundary a6ee88b9cb816491d5ebed343d99085b351b5084daf8892c3adef87219f0329a Schedule monotonic deadlines, refresh credentials, apply capacity and classify Tokio and reqwest transport errors.
 async fn stage(
     lab: &mut Arc<Lab>,
     voting: bool,
@@ -47,60 +47,50 @@ async fn stage(
     let start = Instant::now();
     let mut scheduled = 0;
     let total = rate * seconds;
-    while scheduled < total || !pending.is_empty() {
+    while scheduled < total {
         let next = start + Duration::from_nanos(scheduled * 1_000_000_000 / rate);
-        // The entry thread owns arrivals. Runtime workers continue to service
-        // requests without relying on timer-wheel wakeups for the soak clock.
-        let dedicated = renew.is_some() && scheduled < total;
-        if dedicated {
-            std::thread::sleep(next.saturating_duration_since(Instant::now()));
-            while let Some(result) = pending.try_join_next() {
-                let (route, time, response) = result?;
-                stats.record(route, time, response);
-                window.record(route, time, response);
+        // This entry thread schedules arrivals while Tokio workers handle requests.
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        while let Some(result) = pending.try_join_next() {
+            let (route, time, response) = result?;
+            stats.record(route, time, response);
+            window.record(route, time, response);
+        }
+        if scheduled > 0 && scheduled.is_multiple_of(rate * 10) {
+            println!(
+                "{}",
+                json!({"event":"window","elapsed_seconds":scheduled/rate,
+                "completed_window":window.summary(last_window.elapsed())})
+            );
+            window = Report::default();
+            last_window = Instant::now();
+        }
+        if let Some(path) = renew.filter(|_| scheduled > 0 && scheduled.is_multiple_of(rate * 60)) {
+            if let Err(error) = Arc::make_mut(lab).renew(path) {
+                eprintln!("stopping arrivals: {error}");
+                break;
             }
         }
-        tokio::select! {
-            Some(result) = pending.join_next(), if !pending.is_empty() => {
-                let (route, time, response) = result?;
-                stats.record(route, time, response);
-                window.record(route, time, response);
-            }
-            _ = async { if !dedicated { sleep_until(next).await; } }, if scheduled < total => {
-                if scheduled > 0 && scheduled.is_multiple_of(rate*10) {
-                    println!("{}",json!({"event":"window","elapsed_seconds":scheduled/rate,
-                        "completed_window":window.summary(last_window.elapsed())}));
-                    window=Report::default();
-                    last_window=Instant::now();
-                }
-                if let Some(path)=renew.filter(|_|scheduled > 0 && scheduled.is_multiple_of(rate*60)) {
-                    if let Err(error)=Arc::make_mut(lab).renew(path) {
-                        eprintln!("stopping arrivals: {error}");
-                        break;
-                    }
-                }
-                let route = Route::sample(scheduled, voting);
-                scheduled += 1;
-                if !policy::capacity(next.elapsed().as_nanos(), pending.len()) {
-                    Report::missed(&mut stats, &mut window, pending.len());
-                    continue;
-                }
-                let client = lab.clone();
-                pending.spawn(async move {
-                    let begin = Instant::now();
-                    let response = match timeout(TIMEOUT, client.send(route)).await {
-                        Ok(Ok(receipt)) => Ok(receipt),
-                        Err(_) => Err(Failure::Timeout),
-                        Ok(Err(err)) => match err.downcast_ref::<reqwest::Error>() {
-                            Some(e) if e.is_timeout() => Err(Failure::Timeout),
-                            Some(e) if e.is_connect() => Err(Failure::Connect),
-                            _ => Err(Failure::Transport),
-                        }
-                    };
-                    (route, begin.elapsed(), response)
-                });
-            }
+        let route = Route::sample(scheduled, voting);
+        scheduled += 1;
+        if !policy::capacity(next.elapsed().as_nanos(), pending.len()) {
+            Report::missed(&mut stats, &mut window, pending.len());
+            continue;
         }
+        let client = lab.clone();
+        pending.spawn(async move {
+            let begin = Instant::now();
+            let response = match timeout(TIMEOUT, client.send(route)).await {
+                Ok(Ok(receipt)) => Ok(receipt),
+                Err(_) => Err(Failure::Timeout),
+                Ok(Err(err)) => match err.downcast_ref::<reqwest::Error>() {
+                    Some(e) if e.is_timeout() => Err(Failure::Timeout),
+                    Some(e) if e.is_connect() => Err(Failure::Connect),
+                    _ => Err(Failure::Transport),
+                },
+            };
+            (route, begin.elapsed(), response)
+        });
     }
     while let Some(result) = pending.join_next().await {
         let (route, time, response) = result?;
