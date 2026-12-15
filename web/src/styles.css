@@ -222,6 +222,10 @@ button, a { touch-action: manipulation; }
 .account-body { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 9px; min-width: 0; overflow-wrap: anywhere; }
 .account-body p { max-width: 66ch; color: var(--muted); }
 .account-body p[role='alert'] { color: var(--danger); }
+.github-grant { border: 0; margin: 0; padding: 0; min-width: 0; }
+.github-grant legend { font-weight: 600; padding: 0 0 4px; }
+.github-grant label { display: flex; align-items: center; gap: 8px; padding: 6px 0; cursor: pointer; }
+.github-grant input { flex: none; accent-color: var(--accent); margin: 0; }
 .account-body > :is(.primary-button, .secondary-button), .account-links > *, .account-links button {
   max-width: 100%;
   white-space: normal;

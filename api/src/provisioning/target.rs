@@ -2141,7 +2141,7 @@ impl<'a> FileBatch<'a> {
 
 // A batch only runs inside the existing per-file cache miss. Other readers of the
 // same pinned path keep using the same cache entry, regardless of read protocol.
-// verus-boundary 4f67ac8cae70a5c58eeb8c5eaab64e6ee80dc58a71935015ab4b7e8d73a87a21 Obtains authorized pinned bytes through the session and shared file caches, fetching REST Contents or lazily resolving one workspace query.
+// verus-boundary 7c25a5acfc9ee7ac6b8177d21312926575aafd90d5df9b7c7ab89c2b2e31e82d Obtains authorized pinned bytes through the session and shared file caches, fetching REST Contents or lazily resolving one workspace query.
 async fn file_with_batch(
     session: &ReadSession<'_>,
     repo: &Repository,
@@ -2203,15 +2203,16 @@ async fn file_with_batch(
             .map_err(|_| metadata)
             .inspect_err(|error| log_failure("contents_validation", error))
     };
-    read_pinned(session, repo, revision, path, fetch).await
+    read_pinned(session, repo, revision, path, batch.is_none(), fetch).await
 }
 
-// verus-boundary 3afe36d0fdba4a642a21a9b8d834e3870b3956f4c861a023d36fdff2e18b1f6d Shares successful bytes for a scoped repository, immutable revision and path across read sessions.
+// verus-boundary b281e9c57417e6bd217aed6b812c85278b0a72a3113e4498ee3aee6b7d1eb574 Shares successful bytes for a scoped repository, immutable revision and path across read sessions.
 async fn read_pinned(
     session: &ReadSession<'_>,
     repo: &Repository,
     revision: &str,
     path: &str,
+    named: bool,
     fetch: impl std::future::Future<Output = Result<Vec<u8>, Failure>>,
 ) -> Result<Vec<u8>, Failure> {
     match session.pinned_file(repo.id, revision, path) {
@@ -2219,12 +2220,7 @@ async fn read_pinned(
             // Keep network discovery and the remote mailbox future off the caller's
             // stack. A source correction nests this read inside several audit steps.
             .get_or_try_init(|| {
-                Box::pin(async {
-                    match session.shared_file(repo.id, revision, path)? {
-                        Some((routes, key)) => Box::pin(routes.read(key, fetch)).await,
-                        None => fetch.await,
-                    }
-                })
+                Box::pin(session.read_target_file(repo, revision, path, named, fetch))
             })
             .await
             .cloned(),
@@ -2355,6 +2351,118 @@ mod cluster_tests;
 mod tests {
     use super::{publication_row, ready_target, register_publication, ADMISSION, PUBLICATION_LEAN};
     use serde_json::{json, Value};
+
+    #[tokio::test]
+    async fn elaboration_published_during_a_pending_404_is_visible_to_the_next_reader() {
+        use super::{read_elaboration, sha256, ReadSession, Repository, StatusCode};
+        use crate::provisioning::{
+            file_reads::ReadScope,
+            tests::{github_at, Gate},
+        };
+        use axum::{response::IntoResponse, routing::get, Json, Router};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let repo: Repository = serde_json::from_value(json!({
+            "id":1,"owner":{"id":5,"login":"owner"},"full_name":"owner/example",
+            "default_branch":"main","private":false
+        }))
+        .unwrap();
+        let head = "a".repeat(40);
+        let hash = "b".repeat(64);
+        let tag = format!("paper-elaboration-{head}");
+        let registry = json!({"harness_revision":super::CURRENT_TEMPLATE_CHECKER,"environment":{}});
+        let url = "https://github.com/owner/example/actions/runs/501";
+        let bot = json!({"id":41898282,"login":"github-actions[bot]","type":"Bot"});
+        let detail = json!({
+            "schema":"mathesis.target-elaboration.v1","environment":{},
+            "targets":{"proposition":hash},"closed_prop_guard":true
+        })
+        .to_string();
+        let admission = json!({
+            "schema":"mathesis.paper-elaboration-evidence.v1","repository":repo.full_name,
+            "revision":head,"harness_revision":registry["harness_revision"],
+            "elaboration_sha256":sha256(detail.as_bytes()),
+            "execution":{"run_id":501,"run_attempt":2,"workflow_id":17,"run_url":url}
+        })
+        .to_string();
+        let asset = |id: u64, name: &str, body: &str| {
+            json!({"id":id,"name":name,"uploader":bot,"size":body.len(),
+                "digest":format!("sha256:{}",sha256(body.as_bytes()))})
+        };
+        let release = json!({
+            "tag_name":tag,"target_commitish":head,"author":bot,"draft":false,
+            "assets":[asset(1,"admission.json",&admission),asset(2,"elaboration.json",&detail)]
+        });
+        let run = json!({
+            "id":501,"run_attempt":2,"workflow_id":17,"html_url":url,
+            "repository":{"id":1},"head_repository":{"id":1},"head_sha":head,
+            "head_branch":"main","path":super::PROOF_WORKFLOW,"event":"push",
+            "status":"completed","conclusion":"success"
+        });
+        let calls = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(Gate::default());
+        let tags = {
+            let calls = calls.clone();
+            let gate = gate.clone();
+            move || async move {
+                match calls.fetch_add(1, Ordering::SeqCst) {
+                    0 | 2 => {
+                        gate.submitted.notify_one();
+                        gate.release.notified().await;
+                        StatusCode::NOT_FOUND.into_response()
+                    }
+                    3 => StatusCode::BAD_GATEWAY.into_response(),
+                    _ => Json(release).into_response(),
+                }
+            }
+        };
+        let mock = Router::new().nest(
+            "/repos/owner/example",
+            Router::new()
+                .route(&format!("/releases/tags/{tag}"), get(tags))
+                .route("/releases/assets/1", get(move || async move { admission }))
+                .route("/releases/assets/2", get(move || async move { detail }))
+                .route(
+                    "/actions/runs/501/attempts/2",
+                    get(move || async move { Json(run) }),
+                ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}/", listener.local_addr().unwrap());
+        let github = github_at(origin.parse().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, mock).await });
+        let read = || async {
+            let session = ReadSession::new(&github, "fixture".into(), ReadScope::Evidence(repo.id));
+            read_elaboration(&session, &repo, &head, "proposition", &hash, &registry).await
+        };
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            // The completed workflow must not inherit the earlier recovery's missing tag.
+            let (old, ()) = tokio::join!(read(), async {
+                gate.submitted.notified().await;
+                assert_eq!(read().await.unwrap(), Some((501, 2)));
+                gate.release.notify_one();
+            });
+            assert_eq!(old.unwrap(), None);
+            // Drop the next read only after the provider has received it.
+            tokio::select! {
+                _ = gate.submitted.notified() => {}
+                result = read() => panic!("expected an in-flight tag read, got {result:?}"),
+            }
+            gate.release.notify_one();
+            let error = read().await.unwrap_err();
+            assert_eq!(error.code, super::READ);
+            assert_eq!(error.http_status(), Some(StatusCode::BAD_GATEWAY));
+            assert_eq!(read().await.unwrap(), Some((501, 2)));
+            assert_eq!(calls.load(Ordering::SeqCst), 5);
+        })
+        .await;
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+        result.unwrap();
+    }
 
     #[test]
     fn publisher_receipt_distinguishes_a_skipped_save_from_missing_or_failed_evidence() {

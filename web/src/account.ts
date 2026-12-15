@@ -97,6 +97,10 @@ export async function requestSession(
 export type GitHubAccountStatus = {
   enabled: boolean
   identity: { githubId: string; login: string } | null
+  delegation: 'none' | 'temporary' | 'renewable' | 'expired' | 'unavailable'
+  renewRequested: boolean
+  accessExpiresAt: number | null
+  refreshExpiresAt: number | null
 }
 
 export function githubNotice(marker: string | null): string {
@@ -109,15 +113,22 @@ export function githubNotice(marker: string | null): string {
   }
 }
 
-type GitHubAccountOptions = { signal?: AbortSignal; locale?: string; request?: typeof fetch }
+export type GitHubGrantChoice = 'none' | 'temporary' | 'renewable'
+type GitHubAccountOptions = { signal?: AbortSignal; locale?: string; delegation?: GitHubGrantChoice; request?: typeof fetch }
 
 export function requestGitHubAccount(action: 'status', subject: string, options?: GitHubAccountOptions): Promise<GitHubAccountStatus>
 export function requestGitHubAccount(action: 'start', subject: string, options?: GitHubAccountOptions): Promise<string>
-export function requestGitHubAccount(action: 'unlink', subject: string, options?: GitHubAccountOptions): Promise<void>
+export function requestGitHubAccount(action: 'unlink' | 'stop', subject: string, options?: GitHubAccountOptions): Promise<void>
 export async function requestGitHubAccount(
-  action: 'status' | 'start' | 'unlink', subject: string, { signal, locale, request = fetch }: GitHubAccountOptions = {},
+  action: 'status' | 'start' | 'unlink' | 'stop', subject: string, { signal, locale, delegation, request = fetch }: GitHubAccountOptions = {},
 ): Promise<GitHubAccountStatus | string | void> {
-  const endpoint = action === 'start' ? 'start?' + new URLSearchParams({ lang: locale ?? '', delegate: 'true' }) : 'identity'
+  let endpoint = action === 'stop' ? 'delegation' : 'identity'
+  if (action === 'start') {
+    const params = new URLSearchParams({ lang: locale ?? '' })
+    if (delegation === 'temporary' || delegation === 'renewable') params.set('delegate', 'true')
+    if (delegation === 'renewable') params.set('renew', 'true')
+    endpoint = 'start?' + params
+  }
   const response = await request('/api/auth/github/' + endpoint, {
     method: action === 'status' ? 'GET' : action === 'start' ? 'POST' : 'DELETE',
     credentials: 'same-origin',
@@ -131,8 +142,8 @@ export async function requestGitHubAccount(
     }
     throw new Error('The GitHub account API returned HTTP ' + response.status + '.')
   }
-  if (action === 'unlink') {
-    if (response.status !== 204) throw new Error('GitHub unlinking was not confirmed.')
+  if (action === 'unlink' || action === 'stop') {
+    if (response.status !== 204) throw new Error('GitHub account change was not confirmed.')
     return
   }
   const data = await response.json()
@@ -144,13 +155,19 @@ export async function requestGitHubAccount(
     }
     return url.href
   }
-  if (typeof data?.enabled !== 'boolean') throw new Error('Unexpected GitHub account response.')
-  if (data.identity === null) return { enabled: data.enabled, identity: null }
+  if (typeof data?.enabled !== 'boolean' || typeof data.renewRequested !== 'boolean'
+    || !['none', 'temporary', 'renewable', 'expired', 'unavailable'].includes(data.delegation)
+    || ![data.accessExpiresAt, data.refreshExpiresAt].every(t => t === null || (Number.isSafeInteger(t) && t > 0 && t <= 8640000000000))) {
+    throw new Error('Unexpected GitHub account response.')
+  }
+  const { enabled, renewRequested, accessExpiresAt, refreshExpiresAt } = data
+  const status = { enabled, delegation: data.delegation, renewRequested, accessExpiresAt, refreshExpiresAt }
+  if (data.identity === null) return { ...status, identity: null }
   const { githubId, login } = data.identity ?? {}
   if (typeof githubId !== 'string' || !/^[1-9][0-9]*$/.test(githubId) || typeof login !== 'string' || !login) {
     throw new Error('Unexpected GitHub identity.')
   }
-  return { enabled: data.enabled, identity: { githubId, login } }
+  return { ...status, identity: { githubId, login } }
 }
 
 export type ProofContribution = {

@@ -150,10 +150,20 @@ impl<'a> RedisFile<'a> {
 }
 
 impl FileRoutes {
-    // verus-boundary cb51aa1d8cc1beed2a97c45fefd4d040431f3c986fec72b3b18fa68dbb5c6890 Reuse a scoped Redis hit before obtaining the MongoDB placement lease and fill only after this caller actually fetched successful GitHub bytes.
+    // verus-boundary ec84e2077696dfe9af1cd2245dc7ae970f85f91abb2da7b22e5c177db78c8bb8 Routes the installation-only pinned reader without any named target capability.
     pub(super) async fn read<F: Future<Output = Contents>>(
         &self,
         key: FileKey,
+        fetch: F,
+    ) -> Contents {
+        self.read_target(key, None, fetch).await
+    }
+
+    // verus-boundary 5e8009b402f1fbc2f1f36f3f0306de9bdc9afbf1e603fe6ac3087f132a3bb23a Reads scoped Redis once, then directs a delegated miss to its caller without sharing a mailbox or cache fill.
+    pub(super) async fn read_target<F: Future<Output = Contents>>(
+        &self,
+        key: FileKey,
+        target: Option<super::github::delegate::PublicFile>,
         fetch: F,
     ) -> Contents {
         let mut cache = self.cache.as_ref().map(|redis| RedisFile::new(redis, &key));
@@ -178,6 +188,23 @@ impl FileRoutes {
         } else {
             crate::telemetry::cache_lookup("pinned_file", "bypass");
         }
+        if let Some(target) = target {
+            let (isolated, fetch) = target.route(fetch).await;
+            if isolated {
+                return fetch.await;
+            }
+            return Box::pin(self.installation_miss(key, cache, fetch)).await;
+        }
+        Box::pin(self.installation_miss(key, cache, fetch)).await
+    }
+
+    // verus-boundary b0c4031bff248132ecae4ab29c0c0a2102961810685067ef7f74fdf8e7d1e3f9 Exchanges installation-only bytes through the placement mailbox and fills Redis only for a successful origin fetch.
+    async fn installation_miss(
+        &self,
+        key: FileKey,
+        cache: Option<RedisFile<'_>>,
+        fetch: impl Future<Output = Contents>,
+    ) -> Contents {
         let mut fetched = false;
         let result = {
             let origin = async {

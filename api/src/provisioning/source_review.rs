@@ -280,7 +280,7 @@ pub(in crate::provisioning) enum ReviewDelivery {
 }
 
 /// A wait is created only after the source PR contains the bound registry at the checked head.
-// verus-boundary 0db681a5d55ab2f17200cbe833ddcbb9a9bacd798fa660b2c9a186ff41049c47 Uses the authenticated commit result for freshly written review files. For recovered reviews reads the pinned comparison and files before the guarded merge.
+// verus-boundary 79856a6bafdb45703f7aadb62e1604b3672292acf6fcf609a230e53ce78af286 Uses the authenticated commit result for freshly written review files. For recovered reviews reads the pinned comparison and files before the guarded merge.
 pub(in crate::provisioning) async fn deliver_source_review(
     session: &Session<'_>,
     reader: &ReadSession<'_>,
@@ -485,7 +485,7 @@ pub(in crate::provisioning) async fn deliver_source_review(
             }
             file_bytes(&decode(response, StatusCode::OK, READ).await?, FILEMAP)
         };
-        let expected = match read_pinned(reader, repo, base, FILEMAP, read_base_map).await {
+        let expected = match read_pinned(reader, repo, base, FILEMAP, true, read_base_map).await {
             Ok(original) => review_filemap(&original)?,
             Err(error) if error.http_status() == Some(StatusCode::NOT_FOUND) => None,
             Err(error) => return Err(error),

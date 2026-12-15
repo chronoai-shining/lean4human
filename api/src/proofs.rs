@@ -935,7 +935,7 @@ async fn store_attempt(
     Ok(())
 }
 
-// verus-boundary 1d74c4661372a3d99ff9e773216814eb3a855cf67d0e9f3e77e81582cc2636ae Starts accepted-solution recovery, GitHub pull-date recovery and the receipt inbox with Tokio.
+// verus-boundary 974060fa22134ac7411934913c3196af82d5ad2fe5dd8e85c2905bec54cd7fd0 Starts accepted-solution recovery, GitHub pull-date recovery and the receipt inbox with Tokio.
 pub(crate) async fn run_pending(app: &App) {
     if !app.problem_provisioner.configured() {
         std::future::pending::<()>().await;
@@ -955,11 +955,12 @@ pub(crate) async fn run_pending(app: &App) {
             tokio::time::sleep(Duration::from_millis(AUTHOR_RETRY_MS as u64)).await;
         }
     };
+    use provisioning::github::delegate::background;
     tokio::join!(
-        backfill,
-        pr_dates,
-        run_receipt_inbox(app),
-        pull_work::run(app)
+        background("proof.recover", backfill),
+        background("proof.attribution", pr_dates),
+        background("proof.receipt", run_receipt_inbox(app)),
+        background("proof.pull", pull_work::run(app))
     );
 }
 

@@ -102,28 +102,72 @@ pub(crate) fn delegated_caller(
     authorized && person && supported && !service
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
-    ok == (scoped && get && public_resource && now < expires && !paused),
+#[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+pub(crate) enum ReadRoute {
+    Unscoped,
+    NotGet,
+    Unsupported,
+    Eligible,
+}
+
+/// Resolve the request before touching a personal grant, including renewal.
+#[cfg_attr(verus_keep_ghost, verus_spec(route => ensures
+    (route is Unscoped) == !scoped,
+    (route is NotGet) == (scoped && !get),
+    (route is Unsupported) == (scoped && get && !public_resource),
+    (route is Eligible) == (scoped && get && public_resource),
 ))]
-pub(crate) fn delegate_read(
+pub(crate) fn delegate_read(scoped: bool, get: bool, public_resource: bool) -> ReadRoute {
+    if !scoped {
+        ReadRoute::Unscoped
+    } else if !get {
+        ReadRoute::NotGet
+    } else if !public_resource {
+        ReadRoute::Unsupported
+    } else {
+        ReadRoute::Eligible
+    }
+}
+
+/// Only the named, immutable target-file reader has public visibility evidence.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (named && scoped && owner && !private && public_visibility && pinned && safe_path),
+))]
+pub(crate) fn public_contents(
+    named: bool,
     scoped: bool,
-    get: bool,
-    public_resource: bool,
-    now: u64,
-    expires: u64,
-    paused: bool,
+    owner: bool,
+    private: bool,
+    public_visibility: bool,
+    pinned: bool,
+    safe_path: bool,
 ) -> bool {
-    scoped && get && public_resource && now < expires && !paused
+    named && scoped && owner && !private && public_visibility && pinned && safe_path
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (now < expires && !paused),
+))]
+pub(crate) fn live_grant(now: u64, expires: u64, paused: bool) -> bool {
+    now < expires && !paused
 }
 
 /// A secondary throttle or an unrelated upstream failure is never retried as the installation.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (!retry_after && (status == 401 || status == 404 ||
-        ((status == 403 || status == 429) && exhausted))),
+        ((status == 403 || status == 429) && exhausted && primary))),
 ))]
-pub(crate) fn installation_fallback(status: u16, exhausted: bool, retry_after: bool) -> bool {
+pub(crate) fn installation_fallback(
+    status: u16,
+    exhausted: bool,
+    retry_after: bool,
+    primary: bool,
+) -> bool {
     !retry_after
-        && (status == 401 || status == 404 || ((status == 403 || status == 429) && exhausted))
+        && (status == 401
+            || status == 404
+            || ((status == 403 || status == 429) && exhausted && primary))
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
@@ -131,6 +175,16 @@ pub(crate) fn installation_fallback(status: u16, exhausted: bool, retry_after: b
 ))]
 pub(crate) fn personal_pause(remaining_zero: bool, now: u64, reset: u64) -> bool {
     remaining_zero && reset > now && reset - now <= 7200
+}
+
+/// Do not convert an ambiguous denial or a secondary limit into an identity switch on the next read.
+#[cfg_attr(verus_keep_ghost, verus_spec(pause => ensures
+    pause == (exhausted && ((200 <= status && status < 300) || status == 304
+        || ((status == 403 || status == 429) && primary))),
+))]
+pub(crate) fn remember_personal_pause(status: u16, exhausted: bool, primary: bool) -> bool {
+    exhausted
+        && (status / 100 == 2 || status == 304 || ((status == 403 || status == 429) && primary))
 }
 
 #[derive(Clone, Copy)]
