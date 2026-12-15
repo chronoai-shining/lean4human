@@ -302,10 +302,15 @@
 .work-evidence { display: flex; flex-direction: column; align-items: stretch; gap: .25rem; }
 .work-evidence a {
   display: flex; align-items: center; justify-content: space-between; gap: .65rem;
-  min-height: 44px; padding-inline: .75rem; border-inline-start: 2px solid var(--gold-border);
+  min-height: 44px; padding-inline: .75rem; border-inline-start: 2px solid currentColor;
+  color: var(--text-accent); overflow-wrap: anywhere;
   background: var(--panel); font-size: .875rem; line-height: 1.35;
 }
-.work-evidence a:is(:hover, :focus-visible) { background: var(--gold-soft); }
+.work-evidence a[data-proof="proved"] { color: var(--positive); }
+.work-evidence a[data-proof="disproved"] { color: var(--danger); }
+.work-evidence a[data-proof="unknown"] { color: var(--muted); }
+.work-evidence a:is(:hover, :focus-visible) { background: color-mix(in srgb, currentColor 10%, var(--panel)); }
+.work-evidence a:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
 .work-evidence strong { margin-inline-end: .3rem; font-variant-numeric: tabular-nums; }
 .work-evidence svg { flex: none; }
 @media (max-width: 44rem) {

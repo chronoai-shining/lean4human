@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { paperHref, paperReturnHref, parsePaperRoute, treePath, type PaperDirectoryRoute } from './paperRoutes.ts'
+import { paperHref, paperReturnHref, parsePaperRoute, treePath, workStatusHref, type PaperDirectoryRoute } from './paperRoutes.ts'
 import { watchPaperRefresh } from './usePaperRefresh.ts'
 import { archiveReading, catalogUrl } from './paperLocations.ts'
 import { discoveryUrl, changeFilter, discoveredWorks, referenceText, updateUrl, followFilter, panelRoute, discoveryError } from './paperDiscoveryModel.ts'
@@ -25,6 +25,16 @@ test('daily feeds contain only selected public terms and never carry reader stat
   assert.deepEqual(panelRoute(route,''),{view:'works',discovery:'category=math.NT&group=source',q:undefined})
   assert.equal(followFilter({...route,view:'work',workId:'abc'}),'workId=abc')
   assert.equal(updateUrl({...route,discovery:'panel=following'},'zh'),'/api/v1/account/paper-follows/updates?locale=zh&cursor=page')
+})
+
+test('whole-work counts link to the selected status independently of discovery matches', () => {
+  const work = { view: 'work', workId: 'article', q: 'Lie', cursor: 'next' } as const
+  const filtered = { ...work, discovery: 'problemStatus=proved&category=math.NT' }
+  for (const status of ['unproved', 'proved', 'disproved', 'unknown'] as const) {
+    assert.equal(workStatusHref('zh', filtered, status), `/zh/papers/works/article?status=${status}#work-problems`)
+  }
+  assert.equal(workStatusHref('en', work, 'proved'), '/en/papers/works/article?q=Lie&cursor=next&status=proved#work-problems')
+  assert.match(paperHref('zh', { directory: filtered }), /discover=1&problemStatus=proved&category=math.NT/)
 })
 
 test('a new filter resets both page cursors while detail never forwards list pagination', () => {

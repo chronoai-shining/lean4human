@@ -86,6 +86,12 @@ export function paperPath({ directory, mine, id, commentId, disposition, from, d
 export const paperHref = (locale: Locale, route: PaperRoute) => '/' + locale + paperPath(route)
 export const contributionTermsHref = (locale: Locale) => paperHref(locale, {}) + '#contribution-terms'
 
+export function workStatusHref(locale: Locale, work: Extract<PaperDirectoryRoute, { view: 'work' }>, status: typeof workProblemStatuses[number]) {
+  // The counts cover the entire work, even when discovery matched a subset.
+  const directory = work.discovery === undefined ? work : { view: 'work', workId: work.workId } as const
+  return paperHref(locale, { directory: { ...directory, status } }) + '#work-problems'
+}
+
 export function paperReturnHref(locale: Locale, route: PaperRoute) {
   if (route.id && route.from && !route.mine) return paperHref(locale, { directory: route.from }) + '#paper-title-' + route.id
   return paperHref(locale, { mine: route.mine })

@@ -56,7 +56,11 @@
 .discovery-reference button { margin: .5rem .75rem .5rem 0; }
 .discovery-bib { min-width: 0; line-height: 1.6; overflow-wrap: anywhere; }
 .discovery-bib details { max-width: 78ch; }
-.work-list .work-evidence a { overflow-wrap: anywhere; }
+.discovery-problems { display: grid; justify-items: start; margin-top: .5rem; }
+.discovery-problems a {
+  padding-block: .35rem; overflow-wrap: anywhere; font: .8125rem/1.5 var(--mono); color: var(--muted);
+}
+.discovery-problems a:is(:hover, :focus-visible) { color: var(--fg); text-decoration: underline; }
 @media(max-width: 640px) {
   .discovery-links a, .discovery-facet nav a { padding: .55rem; }
   .discovery-grid { grid-template-columns: minmax(0,1fr); }
