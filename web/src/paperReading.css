@@ -1,0 +1,86 @@
+.papers-page:has(.paper-reader[data-annotated]) { max-width: 76rem; padding-top: 1.4rem; }
+.paper-reader[data-annotated] header { display: flex; flex-wrap: wrap; gap: .5rem 1.4rem; align-items: baseline; }
+.paper-reader[data-annotated] .reader-body { display: block; border: none; }
+.paper-reader[data-annotated] header > p { margin-block: .3rem .8rem; font-size: .9rem; color: var(--muted); }
+.paper-reader[data-annotated] header > h1 { width: 100%; margin-block: .6rem 0; }
+.reading-tools + .reading-alternative .reading-note::before { display: none; }
+.paper-reader[data-annotated] header .reader-summary:not([open]) { margin-block: 0; }
+.paper-reader details.reader-summary, .paper-reader details.reading-outline { margin-block: .6rem; font-size: .875rem; color: var(--muted); }
+.reading-desk { container-type: inline-size; margin: .3rem 0 3rem; }
+.reading-tools, .reading-controls, .reading-pages, .reading-status { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
+.reading-tools { border-block-end: 1px solid var(--line); margin-bottom: 1rem; font-size: .95rem; }
+.reading-tools strong { margin-inline-start: auto; width: 31%; }
+.reading-tools button, .reading-pages button, .reading-controls button { background: none; color: var(--muted); font: inherit; padding: .5rem;
+  display: inline-flex; align-items: center; gap: .4rem; border: 0; border-bottom: 2px solid transparent; }
+.reading-tools button[aria-pressed=true], .reading-pages button[aria-pressed=true] { border-color: var(--text-accent); color: var(--text-accent); }
+.reading-tools button:hover, .reading-controls button:hover { color: var(--fg); }
+.reading-spread { display: grid; grid-template-columns: minmax(0, 1fr) 31%; gap: 5%; align-items: start; }
+.reading-spread > * { min-width: 0; }
+.reading-spread > aside { display: flex; flex-direction: column; }
+.reading-source { font: 1.125rem/1.8 Georgia, 'Songti SC', 'Noto Serif CJK SC', serif; white-space: pre-wrap; }
+.reading-equation { display: flex; flex-wrap: wrap; align-items: center; }
+.reading-equation > [data-cited] { flex: 1; min-width: 0; }
+.reading-equation > .reading-inline { flex-basis: 100%; }
+.reading-source .katex { font-size: 1.08em; }
+.reading-source .katex-display { margin-block: .5rem; }
+.reading-source [data-cited] { text-decoration: underline; text-decoration-color: var(--gold-border); text-underline-offset: .2em; }
+.reading-equation [data-cited] { text-decoration: none; }
+.reading-source [data-active] { background-color: color-mix(in srgb, var(--text-accent) 19%, transparent); }
+.reading-inline { display: none; }
+.reading-desk .reading-marker, .reading-file .reading-marker {
+  display: inline-grid; place-items: center; font: 650 .8rem/1 var(--heading-font); user-select: none; color: var(--text-accent);
+  background: var(--panel); border: 1px solid var(--gold-border); min-width: 1.55rem; height: 1.55rem; border-radius: 1.5rem;
+  padding-inline: .25rem; scroll-margin-block: 10rem;
+}
+.reading-source .reading-marker { margin-inline: .25rem; vertical-align: .28em; }
+.reading-marker:hover, .reading-marker[aria-pressed=true], [data-active] > .reading-marker { background: var(--text-accent); color: var(--bg); }
+.reading-note {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .65rem; font: .85rem/1.45 var(--heading-font);
+  overflow-wrap: anywhere; position: relative; padding: .1rem .35rem .8rem; scroll-margin-top: 7rem;
+}
+.reading-note::before { content: ''; position: absolute; width: 8%; right: 100%; top: .9rem; border-top: 1px solid var(--gold-border); }
+.reading-note[data-active] .reading-title { color: var(--text-accent); }
+.reading-note a { text-decoration: none; }
+.reading-note a:hover { text-decoration: underline; }
+.reading-note .reading-title { color: var(--fg); font-size: 1rem; line-height: 1.45; font-weight: 600; }
+.reading-note .reading-title svg { vertical-align: -.15em; color: var(--text-accent); }
+.reading-note .reading-reference { display: inline-flex; align-items: baseline; gap: .35rem; color: var(--muted); }
+.reading-reference svg { flex-shrink: 0; }
+.reading-status { margin: .32rem 0; font-size: .81rem; font-weight: 550; gap: .4rem .75rem; }
+.reading-status [data-proof=proved] { color: #7bd5bc; }
+.reading-status [data-proof=disproved] { color: var(--danger); }
+.reading-status [data-proof=unknown] { color: var(--muted); }
+.reading-alternative { padding-inline: 1rem; }
+.reading-controls { gap: .25rem; font-size: .9rem; margin-block-end: .65rem; }
+.reading-controls input { width: 4rem; padding: .3rem; color: var(--fg); background: var(--panel); border: 1px solid var(--line); }
+.reading-controls button:disabled { opacity: .4; cursor: default; }
+.reading-scroll { overflow: auto; }
+.reading-sheet { position: relative; }
+.reading-sheet canvas { width: 100%; display: block; }
+.reading-sheet canvas[data-draw] { touch-action: none; cursor: crosshair; }
+.reading-sheet .reading-marker { position: absolute; right: .25rem; color: #30230e; background: #f5d687; border-color: #9b7734; }
+.reading-box { position: absolute; pointer-events: none; background: rgb(237 188 78 / .2); border-bottom: 1px solid #a07d34; }
+.reading-sheet [data-active] .reading-box { background: rgb(237 188 78 / .45); outline: 1px solid #8d6310; }
+.reading-location-editor { min-width: 0; padding-inline: .5rem; }
+.reading-location-editor ol { padding-inline-start: 1.3rem; }
+.reading-location-editor li { margin-block: .5rem; }
+.reading-location-editor li > button { margin-inline: .25rem; }
+.reading-location-editor .reading-controls input { width: 4rem; }
+.reading-location-editor .reading-file { margin-block: .75rem; }
+@media (max-width: 520px) {
+  .paper-reader[data-annotated] header > h1 { font-size: 1.35rem; }
+  .paper-reader[data-annotated] header { gap: .35rem .9rem; }
+  .papers-page:has(.paper-reader[data-annotated]) { padding-top: .75rem; }
+}
+@container (max-width: 729px) {
+  .reading-spread { display: block; }
+  .reading-source { font-size: 1.05rem; }
+  .reading-inline { display: block; border-inline-start: 2px solid var(--gold-border); margin-block: .75rem; padding-inline-start: .4rem;
+    white-space: normal; user-select: none; }
+  .reading-note { margin-top: 0 !important; padding-block: .35rem; }
+  .reading-note::before { display: none; }
+  .reading-tools strong { width: auto; }
+  .reading-tools { margin-bottom: 1rem; }
+  .reading-pdf > aside:not(:empty) { margin-block-start: .6rem; max-height: 38vh; overflow: auto; }
+  .reading-pdf > aside .reading-note { flex-shrink: 0; }
+}

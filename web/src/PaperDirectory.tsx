@@ -7,6 +7,7 @@ import { messages } from './messages'
 import { contributionTermsHref, dispositions, paperHref, roundStatuses, treePath, workProblemStatuses, type PaperDirectoryRoute, type PaperTreeRoute } from './paperRoutes'
 import { countedPaperList, paperRequest, paperWorkDetail, paperWorks, reviewActivity, treePage, type EdgeCounts, type PaperWorkDetail, type TreePage } from './papers'
 import { MathText } from './MathText'
+import { PaperReading } from './PaperReading'
 import { PublicAlias } from './PaperHistory'
 import { PaperStatus } from './PaperProgress'
 import { problemHref } from './problems'
@@ -275,13 +276,18 @@ function LiveRoundRows({ rounds, locale, copy, route }: Props & { rounds: Round[
 
 
 export function TreeReader({ route, locale, copy }: Props & { route: PaperTreeRoute }) {
-  const path = treePath(route, true)
+  const endpoint = treePath(route, true)
+  const path = endpoint + (endpoint.includes('?') ? '&' : '?') + 'locale=' + locale
+  const [attempt, retry] = useState(0)
   const work = route.from ?? { view: 'work', workId: route.workId }
   return <>
     <a className="back-link" href={directoryHref(locale, work) + '#work-trees'}>← {copy.treeVersions}</a>
-    <PublicPage key={path} path={path} schema={treePage} copy={copy}>{data =>
+    <PublicPage key={path + ':' + attempt} path={path} schema={treePage} copy={copy}>{data =>
       data.treeId === route.treeId && data.revision === route.revision && (!route.node || route.node === data.node)
-        ? <TreeSection data={data} route={route} locale={locale} copy={copy} />
+        ? <>
+          {data.readingUnavailable && <p role="alert">{copy.readingUnavailable} <button onClick={() => retry(attempt+1)}>{copy.retry}</button></p>}
+          <TreeSection data={data} route={route} locale={locale} copy={copy} />
+        </>
         : <p role="alert">{copy.workUnavailable}</p>}
     </PublicPage>
   </>
@@ -318,10 +324,11 @@ function TreeSection({ data, route, locale, copy }: Props & { data: TreePage; ro
   const { coverage, points, problems } = data.metrics
   const checked = ['verified', 'materializing', 'completed'].includes(current.status)
   const source = data.source
+  const annotated = Boolean(data.reading?.locations.length || data.reading?.pdf)
   useLayoutEffect(() => {
     if (route.point) document.getElementById('tree-point-' + route.point)?.focus()
   }, [route.point])
-  return <article className="paper-reader">
+  return <article className="paper-reader" data-annotated={annotated || undefined}>
     <header>
       <h1>{root.title}</h1>
       <p>{copy.draftPinned} {route.revision} · <PaperStatus status={data.rootStatus} copy={copy} /></p>
@@ -330,8 +337,9 @@ function TreeSection({ data, route, locale, copy }: Props & { data: TreePage; ro
           <summary>{copy.revisionFindings}</summary>
           <ul>{data.revisionLocations?.map((location, i) => <li key={i}>{location}</li>)}</ul>
         </details>}
+      <details className="reader-summary" open={annotated ? undefined : true}>
+      <summary>{copy.treeTotals}</summary>
       <p>{copy.sourceUnconfirmed}</p>
-      <h2>{copy.treeTotals}</h2>
       <dl className="reader-totals">
         <div><dt>{copy.treeCoverage}</dt><dd>{coverage.total
           ? coverage.checked + ' / ' + coverage.total : copy.treeUnknown}</dd></div>
@@ -339,21 +347,27 @@ function TreeSection({ data, route, locale, copy }: Props & { data: TreePage; ro
         <div><dt>{copy.treeProofs}</dt><dd>{workProblemStatuses.map(status =>
           <span key={status}>{copy['proof-' + status]} {problems[status]} </span>)}</dd></div>
       </dl>
+      </details>
       {coverage.missing.length > 0 && <p className="reader-gaps">
         <a href={link({ node: 'root' }) + '#work-tree-coverage'}>{copy.treeGaps}</a>{' '}
         {coverage.missing.map(range => range.join('–')).join(', ')}
       </p>}
     </header>
     <div className="reader-body">
-      <nav aria-label={copy.draftOutline}><h2>{copy.draftOutline}</h2><ol>{entry('root')}</ol></nav>
+      {annotated ? data.nodes.length > 1 && <details className="reading-outline">
+        <summary>{copy.draftOutline}</summary><nav aria-label={copy.draftOutline}><ol>{entry('root')}</ol></nav>
+      </details> : <nav aria-label={copy.draftOutline}><h2>{copy.draftOutline}</h2><ol>{entry('root')}</ol></nav>}
       <div className="reader-section" id="work-tree-coverage">
-        <h2>{current.title}</h2>
-        <p>{copy.draftVersion} {current.revision} · <PaperStatus status={current.status} copy={copy} />
-          {current.pages && ' · ' + copy.treePages + ' ' + current.pages.join('–')}</p>
-        {source && <p>{source.sourceUrl
+        {(!annotated || current !== root) && <><h2>{current.title}</h2>
+          <p>{copy.draftVersion} {current.revision} · <PaperStatus status={current.status} copy={copy} />
+            {current.pages && ' · ' + copy.treePages + ' ' + current.pages.join('–')}</p></>}
+        {source && <details className="reader-summary" open={annotated ? undefined : true}>
+          <summary>{copy.originalDigest}</summary><p>{source.sourceUrl
           ? <a href={source.sourceUrl} target="_blank" rel="noreferrer">{copy.original} {source.edition} ↗</a>
-          : copy.treeSourceUnavailable}{' '}<code>{source.sourceSha256}</code></p>}
-        {data.text ? <MathText text={data.text} /> : <small>{copy.treeNoText}</small>}
+          : copy.treeSourceUnavailable}{' '}<code>{source.sourceSha256}</code></p></details>}
+        {annotated && data.reading ? <PaperReading text={data.text} data={data.reading} copy={copy} locale={locale}
+          chapterLink={link({ disposition: undefined, pending: undefined })} />
+          : data.text ? <MathText text={data.text} /> : <small>{copy.treeNoText}</small>}
         {current.children.length > 0 ? <>
           <h3>{copy.draftChildren}</h3>
           <ol>{current.children.map(key => {

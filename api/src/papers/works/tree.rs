@@ -279,7 +279,7 @@ params(("id"=String,Path),("treeId"=String,Path),("revision"=i64,Path),("locale"
     ("node"=Option<String>,Query),("point"=Option<String>,Query),("after"=Option<usize>,Query),
     ("disposition"=Option<String>,Query),("pending"=Option<bool>,Query)),
 responses((status=200,description="A consenting fixed edition. Returns the outline, one node's text and 20 points per page, plus whole-edition coverage, verified point counts and distinct ready proof results. Set point to locate its page or nextCursor as after."),(status=404,description="No readable edition or location.")))]
-// verus-boundary c6de733f4efefb23e607b2413721ad61cdfb55aaea919960c482009b4c9800a3 Authorizes the exact public work and version in MongoDB, then selects a node from the immutable review snapshot.
+// verus-boundary 1de6d26d449327d39bc81ead0aa3642571b7091ef167b98890031f146669a54e Resolves the public work and revision, checks pins, and joins authorized chapter locations before serializing the response.
 pub(in crate::papers) async fn read(
     State(app): State<App>,
     Path((work, tree, revision)): Path<(String, String, i64)>,
@@ -323,7 +323,16 @@ pub(in crate::papers) async fn read(
             view = manuscript::review_material(&app, owner, &tree, revision, &node).await?;
         }
     }
-    Ok(Json(render(&plain_row(&row)?, &view, &node, &query)?))
+    let root = plain_row(&row)?;
+    let mut page = render(&root, &view, &node, &query)?;
+    match manuscript::locations::reading(&app, owner, &view, &root, &node, locale).await {
+        Ok(reading) => page["reading"] = reading,
+        Err(err) => {
+            tracing::warn!(error = err.1, "paper_locations_unavailable");
+            page["readingUnavailable"] = json!(true);
+        }
+    }
+    Ok(Json(page))
 }
 
 #[cfg(test)]

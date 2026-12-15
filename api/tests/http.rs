@@ -72,7 +72,7 @@ pub(crate) async fn expect(
     status: u16,
 ) -> Value {
     let (s, _, value) = call(app, m, path, h.clone(), body).await;
-    assert_eq!(s.as_u16(), status, "{path} {value}");
+    assert_eq!(s.as_u16(), status);
     value
 }
 

@@ -47,6 +47,7 @@ pub struct Store {
     pub(crate) honors_projection: honors_projection::HonorsProjection,
     pub(crate) papers: OnceCell<Collection<Document>>,
     pub(crate) paper_trees: OnceCell<Collection<Document>>,
+    pub(crate) paper_locations: OnceCell<Collection<Document>>,
     pub(crate) work_sources_prepared: OnceCell<mongodb::options::ReadConcern>,
     pub(crate) paper_draft_index: OnceCell<()>,
     threads: OnceCell<Collection<Document>>,
@@ -81,7 +82,7 @@ pub(crate) async fn client_options(
 }
 
 impl Store {
-    // verus-boundary 2d17a44774a0dcefdb4a6e38858e2c966f6e34c22888374ad6b6605bb446cb1a Parses MongoDB settings and applies configured_database to resolve the explicit or URI database before constructing the portal collections.
+    // verus-boundary 3b98751ff4687eeb3f0c5ef5a45a50c6fa85acf33527eea5e7d566a840c3448d Constructs MongoDB collections, driver pools, and lazy storage indexes for application state.
     pub async fn new(env: &Settings) -> std::result::Result<Self, Box<dyn Error>> {
         let client = Client::with_options(client_options(env).await?)?;
         let configured = env
@@ -94,6 +95,7 @@ impl Store {
             honors_projection: Default::default(),
             papers: OnceCell::new(),
             paper_trees: OnceCell::new(),
+            paper_locations: OnceCell::new(),
             work_sources_prepared: OnceCell::new(),
             paper_draft_index: OnceCell::new(),
             threads: OnceCell::new(),

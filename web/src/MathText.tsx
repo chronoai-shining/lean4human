@@ -2,8 +2,8 @@ import { useEffect, useRef } from 'react'
 import { mathRenderSource } from './mathSource'
 import './mathText.css'
 
-export function MathText({ text, wrap = false, bare = false, confidential = false }: {
-  text: string; wrap?: boolean; bare?: boolean; confidential?: boolean
+export function MathText({ text, wrap = false, bare = false, confidential = false, inline = false }: {
+  text: string; wrap?: boolean; bare?: boolean; confidential?: boolean; inline?: boolean
 }) {
   const paragraph = useRef<HTMLParagraphElement>(null)
   useEffect(() => {
@@ -44,5 +44,6 @@ export function MathText({ text, wrap = false, bare = false, confidential = fals
 
   // KaTeX updates this paragraph's descendants. Replace the node if its input changes.
   const className = wrap ? 'problem-math problem-math--wrap' : 'problem-math'
+  if (inline) return <span key={text} className={className} ref={paragraph}>{text}</span>
   return <p key={String(wrap) + String(bare) + text} className={className} ref={paragraph}>{text}</p>
 }

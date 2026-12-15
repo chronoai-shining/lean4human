@@ -10,6 +10,32 @@ pub(crate) fn tree_access(paused: bool, requested: bool) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (0 < size && size <= 12582912 && revision > 0 && authorized && valid_digest),
+))]
+pub(crate) fn pdf_upload(size: u64, revision: i64, authorized: bool, valid_digest: bool) -> bool {
+    size > 0 && size <= 12_582_912 && revision > 0 && authorized && valid_digest
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (public && same_owner && (matches_source || !has_source)),
+))]
+pub(crate) fn pdf_edition(
+    public: bool,
+    same_owner: bool,
+    has_source: bool,
+    matches_source: bool,
+) -> bool {
+    public && same_owner && (!has_source || matches_source)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (declared == actual && is_pdf && same_digest),
+))]
+pub(crate) fn pdf_object(declared: u64, actual: u64, is_pdf: bool, same_digest: bool) -> bool {
+    declared == actual && is_pdf && same_digest
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (count <= 32768 && bytes <= 33554432),
 ))]
 pub(crate) fn graph_fits(count: i64, bytes: i64) -> bool {
@@ -42,6 +68,47 @@ pub(crate) fn leaf_fits(count: usize, bytes: usize) -> bool {
 ))]
 pub(crate) fn in_range(first: u32, last: u32, parent_first: u32, parent_last: u32) -> bool {
     first > 0 && first <= last && parent_first <= first && last <= parent_last
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (start < end && end <= length && character_boundaries && whole_formula),
+))]
+pub(crate) fn location_span(
+    start: usize,
+    end: usize,
+    length: usize,
+    character_boundaries: bool,
+    whole_formula: bool,
+) -> bool {
+    start < end && end <= length && character_boundaries && whole_formula
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (page > 0 && page <= pages && all_rectangles_valid),
+))]
+pub(crate) fn page_location(page: u64, pages: u64, all_rectangles_valid: bool) -> bool {
+    page > 0 && page <= pages && all_rectangles_valid
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (rfc || (arxiv && version > 0)),
+))]
+pub(crate) fn fixed_edition(rfc: bool, arxiv: bool, version: u32) -> bool {
+    rfc || (arxiv && version > 0)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (unique && ready && (receipt || source) && (text || pdf)),
+))]
+pub(crate) fn show_location(
+    unique: bool,
+    ready: bool,
+    receipt: bool,
+    source: bool,
+    text: bool,
+    pdf: bool,
+) -> bool {
+    unique && ready && (receipt || source) && (text || pdf)
 }
 
 /// Traverse from the designated root only. Accept each node once, then require

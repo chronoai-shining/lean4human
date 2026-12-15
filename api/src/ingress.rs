@@ -16,6 +16,7 @@ use tokio::{sync::Semaphore, time::Instant};
 pub(super) struct Limits {
     public_problems: Arc<crate::problems::PublicProblems>,
     in_flight: Semaphore,
+    research_waiters: Semaphore,
     epoch: Instant,
     catalog: Mutex<(u64, u32)>,
     votes: Mutex<(u64, u32)>,
@@ -23,11 +24,13 @@ pub(super) struct Limits {
 }
 
 impl Limits {
-    // verus-boundary a1096c6f902b8dfbd39d4595f026a98ab7c90a20f935219775829dd15349d038 Allocates the process-local semaphore, clock and route counters when the Axum router is created.
+    // verus-boundary 3fe811b80215e5fd469e9866d6fa52d3f77e23b736f0420a24bf644610f5d640 Allocates the process-local handler and waiter semaphores, clock and route counters when the Axum router is created.
     pub(super) fn new(public_problems: Arc<crate::problems::PublicProblems>) -> Self {
         Self {
             public_problems,
             in_flight: Semaphore::new(32),
+            // A simultaneous start of 50 watchers can fill 32 handlers.
+            research_waiters: Semaphore::new(18),
             epoch: Instant::now(),
             catalog: Default::default(),
             votes: Default::default(),
@@ -50,7 +53,7 @@ impl Limits {
     }
 }
 
-// verus-boundary bde94a76b27d46343aa9af38d31ad0b9e5155cba8dfd147cce55f4edb78b1507 Applies origin admission to Axum routes, acquires a Tokio semaphore permit, and runs the handler under the selected read deadline.
+// verus-boundary 0bb8fe56237fdd6884ac4b22fdbba6aaa72565f72fc071b4ed0cf8999e1b1c6e Acquires Tokio permits using research_wait_seconds and runs the Axum handler within the original origin_deadline_seconds budget.
 pub(super) async fn admit(State(limits): State<Arc<Limits>>, req: Request, next: Next) -> Response {
     let route = req
         .extensions()
@@ -85,8 +88,32 @@ pub(super) async fn admit(State(limits): State<Arc<Limits>>, req: Request, next:
             .insert(RETRY_AFTER, "1".parse().unwrap());
         return response;
     }
-    let Ok(_slot) = limits.in_flight.try_acquire() else {
-        return ApiError(StatusCode::SERVICE_UNAVAILABLE, "origin_busy").into_response();
+    let started = Instant::now();
+    let busy = ApiError(StatusCode::SERVICE_UNAVAILABLE, "origin_busy");
+    let _slot = match limits.in_flight.try_acquire() {
+        Ok(slot) => slot,
+        Err(_) => {
+            let wait = runtime_policy::research_wait_seconds(
+                req.method() == Method::GET,
+                route == "/api/v1/research/access",
+                route == "/api/v1/research/dispatch",
+            );
+            if wait == 0 {
+                return busy.into_response();
+            }
+            let Ok(_waiting) = limits.research_waiters.try_acquire() else {
+                return busy.into_response();
+            };
+            let Ok(Ok(slot)) = tokio::time::timeout_at(
+                started + Duration::from_secs(wait),
+                limits.in_flight.acquire(),
+            )
+            .await
+            else {
+                return busy.into_response();
+            };
+            slot
+        }
     };
     let deadline = runtime_policy::origin_deadline_seconds(
         matches!(*req.method(), Method::GET | Method::HEAD),
@@ -99,7 +126,7 @@ pub(super) async fn admit(State(limits): State<Arc<Limits>>, req: Request, next:
     );
     // A WebSocket upgrade returns its handshake response here. The upgraded
     // socket has its own semaphore and heartbeat for the rest of its lifetime.
-    tokio::time::timeout(Duration::from_secs(deadline), next.run(req))
+    tokio::time::timeout_at(started + Duration::from_secs(deadline), next.run(req))
         .await
         .unwrap_or_else(|_| ApiError(StatusCode::GATEWAY_TIMEOUT, "origin_timeout").into_response())
 }
@@ -165,6 +192,52 @@ mod tests {
             call(&router, "/api/v1/problems/example").await.status(),
             StatusCode::OK
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn research_start_waits_only_for_a_bounded_burst() {
+        const ACCESS: &str = "/api/v1/research/access";
+        const SOCKET: &str = "/api/v1/research/dispatch";
+        let limits = Arc::new(Limits::new(Default::default()));
+        let router = Router::new()
+            .route(ACCESS, get(|| async {}))
+            .route(SOCKET, get(|| async {}))
+            .route("/api/v1/research/presence", get(|| async {}))
+            .layer(axum::middleware::from_fn_with_state(limits.clone(), admit));
+        let all = limits.in_flight.acquire_many(32).await.unwrap();
+        let mut burst = Vec::new();
+        for path in [ACCESS, SOCKET].into_iter().cycle().take(18) {
+            let mut pending = Box::pin(call(&router, path));
+            assert!(futures_util::poll!(&mut pending).is_pending());
+            burst.push(pending);
+        }
+        let started = Instant::now();
+        for path in [ACCESS, SOCKET, "/api/v1/research/presence"] {
+            assert_eq!(
+                call(&router, path).await.status(),
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+        }
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        drop(burst.pop());
+        let mut replacement = Box::pin(call(&router, SOCKET));
+        assert!(futures_util::poll!(&mut replacement).is_pending());
+        tokio::time::advance(Duration::from_millis(1999)).await;
+        assert!(futures_util::poll!(&mut replacement).is_pending());
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert_eq!(replacement.await.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(started.elapsed(), Duration::from_secs(2));
+        for request in burst {
+            assert_eq!(request.await.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+        let mut access = Box::pin(call(&router, ACCESS));
+        let mut socket = Box::pin(call(&router, SOCKET));
+        assert!(futures_util::poll!(&mut access).is_pending());
+        assert!(futures_util::poll!(&mut socket).is_pending());
+        drop(all);
+        assert_eq!(access.await.status(), StatusCode::OK);
+        assert_eq!(socket.await.status(), StatusCode::OK);
+        assert_eq!(limits.in_flight.available_permits(), 32);
     }
 
     #[tokio::test(start_paused = true)]

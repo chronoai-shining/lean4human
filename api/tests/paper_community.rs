@@ -13,6 +13,75 @@ const MINE: &str = "/api/v1/account/papers";
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn paper_locations_replay_and_remain_owner_scoped() {
+    let env = mongo_settings();
+    let (app, _server) = fixture_on(env.clone()).await;
+    let (peer, _second) = fixture_on(env).await;
+    let base = "/api/v1/account/paper-trees";
+    let author = || agent("location-author");
+    let uuid = || uuid::Uuid::new_v4().to_string();
+    let sample: Value =
+        serde_json::from_str(include_str!("../../spec/paper-tree-cases.json")).unwrap();
+    let mut point = sample["point"].clone();
+    point["key"] = json!("q");
+    let draft = json!({"requestId":uuid(),"expectedRevision":0,"nodes":[{"key":"root","title":"First"}],
+        "edit":{"node":"root","text":"设 $n$ 为自然数。"}});
+    let saved = expect(&app, M::POST, base, &author(), draft, 200).await;
+    let tree = format!("{base}/{}", saved["treeId"].as_str().unwrap());
+    let batch = json!({"requestId":uuid(),"node":"root","expectedRevision":1,
+        "points":[point],"contentLicense":"CC-BY-4.0"});
+    let leaf = expect(
+        &app,
+        M::POST,
+        &format!("{tree}/points"),
+        &author(),
+        batch,
+        200,
+    )
+    .await;
+    assert_eq!(leaf["results"][0]["status"], "saved");
+    let path = format!("{tree}/locations");
+    let request = uuid();
+    let mut input = json!({"requestId":request,"revision":2,"node":"root","expectedLocationRevision":0,
+        "locations":[{"id":"selection","target":{"pointKey":"q"},"text":{"start":4,"end":7}}]});
+    let receipt = expect(&app, M::POST, &path, &author(), input.clone(), 200).await;
+    assert_eq!(receipt["locationRevision"], 1);
+    assert_eq!(
+        expect(&peer, M::POST, &path, &author(), input.clone(), 200).await,
+        receipt
+    );
+    let lookup = format!("{path}/requests/{request}");
+    assert_eq!(
+        expect(&peer, M::GET, &lookup, &author(), Value::Null, 200).await,
+        receipt
+    );
+    let query = format!("{path}?node=root&revision=2");
+    let other = browser(&app, "other", None);
+    expect(&app, M::GET, &lookup, &other, Value::Null, 404).await;
+    expect(&app, M::GET, &query, &other, Value::Null, 404).await;
+    let current = expect(&app, M::GET, &query, &author(), Value::Null, 200).await;
+    assert_eq!(current["locations"], input["locations"]);
+    input["expectedLocationRevision"] = json!(1);
+    expect(&app, M::POST, &path, &author(), input.clone(), 409).await;
+    input["requestId"] = json!(uuid());
+    let mut right = input.clone();
+    right["requestId"] = json!(uuid());
+    right["locations"] = json!([]);
+    let (a, b) = tokio::join!(
+        call(&app, M::POST, &path, author(), input),
+        call(&peer, M::POST, &path, author(), right)
+    );
+    let mut codes = [a.0.as_u16(), b.0.as_u16()];
+    codes.sort();
+    assert_eq!(codes, [200, 409]);
+    assert_eq!(
+        expect(&app, M::GET, &query, &author(), Value::Null, 200).await["locationRevision"],
+        2
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn private_tree_writes_replay_and_compete_across_replicas() {
     let env = mongo_settings();
     let (app, _server) = fixture_on(env.clone()).await;
@@ -1494,6 +1563,99 @@ async fn fixture_on(mut env: Settings) -> (App, MockServer) {
         .test_key_url(server.url.join("keys").unwrap());
     (app, server)
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
+async fn fifty_watchers_start_without_retry() {
+    use crate::live::tests::frame;
+    use futures_util::{future::join_all, SinkExt};
+    use std::time::Instant;
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{client::IntoClientRequest, Message},
+    };
+
+    let mut env = mongo_settings();
+    crate::test_http::public_stats::enable_redis(&mut env);
+    let (app, _keys) = fixture_on(env).await;
+    prepare_research_fixture(&app).await;
+    // A new router per request would give each watcher its own admission limit.
+    let server = MockServer::start(router(app.clone()).await.unwrap()).await;
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .build()
+        .unwrap();
+    let requests: Vec<_> = (0..50)
+        .map(|i| {
+            let subject = format!("watcher-{i}");
+            let session = uuid::Uuid::new_v4().to_string();
+            let url = server.url.join("/api/v1/research/access").unwrap();
+            let request = http
+                .get(url)
+                .query(&[("session", &session)])
+                .headers(agent(&subject));
+            (request, subject, session)
+        })
+        .collect();
+    let mut url = server.url.join("/api/v1/research/dispatch").unwrap();
+    url.set_scheme("ws").unwrap();
+    let start = Instant::now();
+    let upgrades = join_all(requests.into_iter().map(|(request, subject, session)| {
+        let mut upgrade = url.as_str().into_client_request().unwrap();
+        async move {
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "access for {subject}");
+            let access: Value = response.json().await.unwrap();
+            assert_eq!(access["subject"], subject);
+            assert_eq!(access["session"], session);
+            let ticket = access["ticket"].as_str().unwrap();
+            upgrade
+                .headers_mut()
+                .insert("authorization", format!("Bearer {ticket}").parse().unwrap());
+            (upgrade, session)
+        }
+    }))
+    .await;
+    let access = start.elapsed();
+    let start = Instant::now();
+    let sockets = join_all(upgrades.into_iter().map(|(upgrade, session)| async move {
+        (connect_async(upgrade).await.unwrap().0, session)
+    }))
+    .await;
+    let handshake = start.elapsed();
+    let start = Instant::now();
+    let deliveries = join_all(sockets.into_iter().map(|(mut socket, session)| async move {
+        let subscribe = json!({"type":"subscribe","version":2,"requestId":"s1",
+            "session":session,"family":"undisclosed","tasks":["discovery"]});
+        socket
+            .send(Message::text(subscribe.to_string()))
+            .await
+            .unwrap();
+        let ready = frame(&mut socket).await;
+        assert_eq!(ready["type"], "ready");
+        assert_eq!(ready["session"], session);
+        let offer = frame(&mut socket).await;
+        assert_eq!(offer["type"], "offer");
+        assert_eq!(offer["delivery"]["candidate"]["task"], "discovery");
+        let id = offer["delivery"]["deliveryId"].as_str().unwrap().to_owned();
+        (socket, id)
+    }))
+    .await;
+    println!(
+        "50 watchers: access={access:?}, handshake={handshake:?}, first offers={:?}",
+        start.elapsed()
+    );
+    let mut ids = std::collections::HashSet::new();
+    for (mut socket, id) in deliveries {
+        assert!(ids.insert(id));
+        socket.close(None).await.unwrap();
+    }
+    assert_eq!(ids.len(), 50);
+    app.store.db.drop().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
 async fn browser_and_agent_observations_share_accounts_across_replicas() {
