@@ -62,7 +62,7 @@ impl Limits {
     }
 }
 
-// verus-boundary 095ada7f1a958af508598f2a77c38ba3e3018341d579d436ac5215607bcecffe Acquires Tokio permits using research_wait_seconds and runs the Axum handler within the original origin_deadline_seconds budget.
+// verus-boundary a3f22f5118c90791ce87dc24a0ca58291f8c1ea0be5c2da550732d5f5dcaab1a Acquires Tokio permits using research_wait_seconds and runs the Axum handler within the original origin_deadline_seconds budget.
 pub(super) async fn admit(State(limits): State<Arc<Limits>>, req: Request, next: Next) -> Response {
     let route = req
         .extensions()
@@ -127,6 +127,7 @@ pub(super) async fn admit(State(limits): State<Arc<Limits>>, req: Request, next:
             slot
         }
     };
+    let _handler = limits.admission.admitted();
     let deadline = runtime_policy::origin_deadline_seconds(
         matches!(*req.method(), Method::GET | Method::HEAD),
         route == "/api/v1/admin/backups/catalog",

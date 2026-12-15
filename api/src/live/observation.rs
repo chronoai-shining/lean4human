@@ -107,7 +107,7 @@ impl Tracker {
         }
     }
 
-    // verus-boundary 3179e1346f9af0b16bcd170d04dad2ef34c8d11e616fb7b9943e56394d3199e9 Serialize a bounded observation and submit it to the session owner-conditional Lua operation with a timeout.
+    // verus-boundary 1ef3f1149a8ef451627e3a1373893cb10a05001de1964d9efb1370633914dd9e Serialize a bounded observation and submit it to the session owner-conditional Lua operation with a timeout.
     pub(super) async fn write(
         &self,
         identity: &Binding,
@@ -155,7 +155,7 @@ impl Tracker {
             .arg(mode);
         let _ = tokio::time::timeout(
             Duration::from_millis(250),
-            redis.execute::<bool>(&mut command),
+            redis.execute_as::<bool>("session", &mut command),
         )
         .await;
     }
@@ -193,10 +193,11 @@ fn decode(now: i64, data: Stored, allow: bool) -> Result<(Row, Option<String>)> 
     Ok((row, None))
 }
 
-// verus-boundary d9909e8db93fc895e8825fc11a99d265b51562b669fe4af0241c3467ed79cdcb Read a bounded snapshot atomically without modifying the Redis lease or the ledger.
+// verus-boundary 0f4adfbf0c2b5fb5450befa074efc9c0d07309e7fcba6602eb633d5df045c02f Read a bounded snapshot atomically without modifying the Redis lease or the ledger.
 pub(super) async fn read(redis: &SiteRedis, mode: &str) -> Result<Vec<(Row, Option<String>)>> {
     let (now, data): (i64, Vec<String>) = redis
-        .execute(
+        .execute_as(
+            "session",
             redis::cmd("EVAL_RO")
                 .arg(READ)
                 .arg(3)

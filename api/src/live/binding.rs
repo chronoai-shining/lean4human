@@ -58,13 +58,14 @@ if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) 
 return 0
 "#;
 
-// verus-boundary 4d776749e9d2daf6c7680e8de73cc38d281f0f926926e7baf5c3a9b8f91c0bbe Store the UUID ticket digest and its authenticated account and session association in Redis with the short TTL.
+// verus-boundary c76d809f67a19cfb7c9cebad5199938bb49b0fdadf4feabab3954b3f321de01c Store the UUID ticket digest and its authenticated account and session association in Redis with the short TTL.
 async fn issue(redis: &SiteRedis, account: &str, session: Uuid) -> Result<String> {
     let ticket = Uuid::new_v4().to_string();
     let digest = auth::sha256(&ticket);
     let target = format!("{account}:{session}");
     redis
-        .execute::<()>(
+        .execute_as::<()>(
+            "session",
             redis::cmd("EVAL")
                 .arg(ISSUE)
                 .arg(2)
@@ -139,14 +140,14 @@ fn bearer(headers: &HeaderMap) -> Result<&str> {
     Ok(token)
 }
 
-// verus-boundary e88e9b64c53401a0eee2950304df7becc866c6bc390b84d3da28731a5b287945 Derive the scoped presence key and redeem the session ticket using Redis generation-fenced Lua.
+// verus-boundary 9439077c3707b564623ce81956ee8c48a5448fbfd2c34bc6a828130263e7700a Derive the scoped presence key and redeem the session ticket using Redis generation-fenced Lua.
 async fn redeem(redis: &SiteRedis, ticket: &str) -> Result<Binding> {
     let digest = auth::sha256(ticket);
     let key = redis.dispatch_key("ticket", &digest);
     // The first read discovers the other keys. The script rechecks everything
     // on the same Redis shard before publishing the new connection generation.
     let target = redis
-        .execute::<Option<String>>(redis::cmd("GET").arg(&key))
+        .execute_as::<Option<String>>("session", redis::cmd("GET").arg(&key))
         .await
         .map_err(|_| UNAVAILABLE)?
         .ok_or(BAD_TICKET)?;
@@ -161,7 +162,8 @@ async fn redeem(redis: &SiteRedis, ticket: &str) -> Result<Binding> {
     let presence_id = uuid::Builder::from_random_bytes(bytes).into_uuid();
     let generation = Uuid::new_v4().to_string();
     let won = redis
-        .execute::<bool>(
+        .execute_as::<bool>(
+            "session",
             redis::cmd("EVAL")
                 .arg(REDEEM)
                 .arg(6)
@@ -207,22 +209,23 @@ pub(crate) async fn upgrade(
 }
 
 impl Binding {
-    // verus-boundary 7188982759c00325476b29c88fb5d008bc8981ba464a75fdee15d137e13ec462 Read the active Redis generation, distinguishing missing evidence from a verified takeover.
+    // verus-boundary c89455bc7368d692caba05f52508078c4658cead0eb7948a7f666a367bb4ba46 Read the active Redis generation, distinguishing missing evidence from a verified takeover.
     pub(crate) async fn valid(&self) -> Option<bool> {
         let key = self.redis.dispatch_key("active", &self.route);
         self.redis
-            .execute::<Option<String>>(redis::cmd("GET").arg(key))
+            .execute_as::<Option<String>>("session", redis::cmd("GET").arg(key))
             .await
             .ok()
             .flatten()
             .map(|current| current == self.generation)
     }
 
-    // verus-boundary 85b1f99211f3e59f19d29afdd28d26bfb48bbc6bd4e405ab2292f8ca47432257 Execute the owner-conditional Redis deletion at socket shutdown.
+    // verus-boundary f212a56650544cc27e597d9c34041ceefac208fb390b64e34236e627950e7a32 Execute the owner-conditional Redis deletion at socket shutdown.
     pub(crate) async fn release(&self) {
         let _ = self
             .redis
-            .execute::<()>(
+            .execute_as::<()>(
+                "session",
                 redis::cmd("EVAL")
                     .arg(RELEASE)
                     .arg(1)

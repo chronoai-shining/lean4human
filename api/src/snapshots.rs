@@ -26,6 +26,28 @@ pub(super) trait SnapshotSource: Send + Sync + 'static {
     fn load(&self, at: DateTime) -> impl Future<Output = Result<Self::Snapshot>> + Send;
 }
 
+// verus-boundary 9126f06253d196dc48a0cbc02c0289e7adb79cb69616217c08d493dd40a835b9 Times only local snapshot work after the window claim, preserving operation logs.
+async fn load_snapshot<S: SnapshotSource>(
+    source: &S,
+    work: impl Future<Output = Result<S::Snapshot>>,
+) -> Result<S::Snapshot> {
+    let mut job = (!source.shared()).then(|| {
+        let name = match S::TIMING_OPERATION {
+            "snapshot_hot_problems" => "hot",
+            "snapshot_contributors" => "contributors",
+            "snapshot_taxonomy" => "taxonomy",
+            "research_organization_board" => "organizations",
+            _ => "other",
+        };
+        crate::telemetry::job(name, "periodic")
+    });
+    let result = crate::logging::timed_result(S::TIMING_OPERATION, work).await;
+    if let Some(job) = job.as_mut() {
+        job.finish(result.is_ok());
+    }
+    result
+}
+
 pub(super) struct PeriodicSnapshot<S: SnapshotSource> {
     pub(super) source: Arc<S>,
     pub(super) during_refresh: Option<S::Changes>,
@@ -143,13 +165,12 @@ impl<S: SnapshotSource> PeriodicSnapshot<S> {
         self.snapshots.latest.as_mut()
     }
 
-    // verus-boundary a224989f7e69e493e27ef3bf18200e0cb31521247a44459a204fbcb4c54fc9df Time the async source read and forward it to the snapshot cache.
+    // verus-boundary 2571eeac8c75ce25e7c8091123ee346af7a5d78aa9de267b38e41132a50b7ee8 Time the async source read and forward it to the snapshot cache.
     async fn refresh(&mut self, at: DateTime) -> Result<()> {
         let source = &self.source;
         self.snapshots
             .update(at, async {
-                let mut snapshot =
-                    crate::logging::timed_result(S::TIMING_OPERATION, source.load(at)).await?;
+                let mut snapshot = load_snapshot(source.as_ref(), source.load(at)).await?;
                 source.installed(&mut snapshot, S::Changes::default());
                 Ok(snapshot)
             })
@@ -177,7 +198,7 @@ impl<S: SnapshotSource> PeriodicSnapshot<S> {
 impl<S: SnapshotSource> Message<RefreshAt> for PeriodicSnapshot<S> {
     type Reply = DelegatedReply<Result<()>>;
 
-    // verus-boundary ce241024250ae95d487edfa6fb1ab3160de7a84c444f242757077434dc91ba18 Delegate the timed source read to an owned task and return its completion through the actor.
+    // verus-boundary f920ccbddb927808ba4cfebb3805f5055b63dd0a94284d7bea7fb0e441542ef4 Delegate the timed source read to an owned task and return its completion through the actor.
     async fn handle(
         &mut self,
         RefreshAt(at): RefreshAt,
@@ -217,7 +238,7 @@ impl<S: SnapshotSource> Message<RefreshAt> for PeriodicSnapshot<S> {
                 }
                 result
             };
-            let result = crate::logging::timed_result(S::TIMING_OPERATION, load).await;
+            let result = load_snapshot(source.as_ref(), load).await;
             if let Some(actor) = actor.upgrade() {
                 let _ = actor.tell(Loaded(result)).await;
             }

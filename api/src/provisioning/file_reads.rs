@@ -103,11 +103,12 @@ impl<'a> RedisFile<'a> {
         hash.finish()
     }
 
-    // verus-boundary 5998991c07315adc143ec16cf13ec5a0146d55c3e940a66f092b8fe36becf762 Read at most one byte past the envelope bound without modifying its Redis expiry and verify the key-bound digest.
+    // verus-boundary c729ab7a67bd150da889b75605ff2e05405a721bdc148c0cc522726258e5930a Read at most one byte past the envelope bound without modifying its Redis expiry and verify the key-bound digest.
     pub(super) async fn load(&self) -> redis::RedisResult<Option<Vec<u8>>> {
         let bytes: Vec<u8> = self
             .redis
-            .execute(
+            .execute_as(
+                "cache",
                 redis::cmd("GETRANGE")
                     .arg(&self.key)
                     .arg(0)
@@ -130,7 +131,7 @@ impl<'a> RedisFile<'a> {
         self.store(body, false).await;
     }
 
-    // verus-boundary 2ff32f79401ad0f3e79907a035552f78e50aaae81dd8115a58024f73f414c15b Write checked bytes with an expiry, replacing only mutable branch validators.
+    // verus-boundary c8f056d95df6e3f8e5dfa227b7ef86ec3860a34a958734373e5fee1cfc64fa2b Write checked bytes with an expiry, replacing only mutable branch validators.
     pub(super) async fn store(&self, body: &[u8], replace: bool) {
         if body_fits(0, body.len(), MAX_COMPLETED_FILE) {
             let checksum = self.checksum(body);
@@ -142,7 +143,7 @@ impl<'a> RedisFile<'a> {
             }
             let _: redis::RedisResult<Option<String>> = self
                 .redis
-                .execute(command.arg("EX").arg(REDIS_LIFETIME_SECONDS))
+                .execute_as("cache", command.arg("EX").arg(REDIS_LIFETIME_SECONDS))
                 .await;
         }
     }
@@ -158,7 +159,7 @@ impl FileRoutes {
         self.read_target(key, None, fetch).await
     }
 
-    // verus-boundary e0680c4923d9ba3f581f4ecd1d4ac4dfb2f6b302dea62cf0ac2f1b2a514e9aad Reads scoped Redis once, then directs a delegated miss to its caller without sharing a mailbox or cache fill.
+    // verus-boundary 5e8009b402f1fbc2f1f36f3f0306de9bdc9afbf1e603fe6ac3087f132a3bb23a Reads scoped Redis once, then directs a delegated miss to its caller without sharing a mailbox or cache fill.
     pub(super) async fn read_target<F: Future<Output = Contents>>(
         &self,
         key: FileKey,
@@ -167,7 +168,16 @@ impl FileRoutes {
     ) -> Contents {
         let mut cache = self.cache.as_ref().map(|redis| RedisFile::new(redis, &key));
         if let Some(entry) = &cache {
-            match entry.load().await {
+            let lookup = entry.load().await;
+            crate::telemetry::cache_lookup(
+                "pinned_file",
+                match &lookup {
+                    Ok(Some(_)) => "hit",
+                    Ok(None) => "miss",
+                    Err(_) => "error",
+                },
+            );
+            match lookup {
                 Ok(Some(bytes)) => {
                     summer::tracing::info!(event="github_pinned_file_read", source="redis", scope=?key.scope, repository_id=key.repository);
                     return Ok(bytes);
@@ -175,6 +185,8 @@ impl FileRoutes {
                 Err(_) => cache = None,
                 Ok(None) => {}
             }
+        } else {
+            crate::telemetry::cache_lookup("pinned_file", "bypass");
         }
         if let Some(target) = target {
             let (isolated, fetch) = target.route(fetch).await;

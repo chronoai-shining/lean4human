@@ -254,10 +254,14 @@ pub(crate) struct Instruments {
     http_duration: Histogram<f64>,
     http_active: UpDownCounter<i64>,
     db_duration: Histogram<f64>,
+    phase_duration: Histogram<f64>,
+    job_duration: Histogram<f64>,
+    jobs_active: UpDownCounter<i64>,
+    cache_reads: Counter<u64>,
 }
 
 impl Instruments {
-    // verus-boundary 81ee1e8d87c478557b2b07432194707b6bf2cfe3b72b2c33df6d9871dbd0bdf7 Creates the OpenTelemetry instruments on the supplied meter.
+    // verus-boundary 62299778aac2833b128207a7cbc404eed94b973590a3f3a07cecc409190e6940 Creates the OpenTelemetry instruments on the supplied meter.
     pub(crate) fn new(meter: &Meter) -> Self {
         let histogram = |name: &'static str, description: &'static str| {
             meter
@@ -268,6 +272,22 @@ impl Instruments {
                 .build()
         };
         Self {
+            phase_duration: histogram(
+                "lean4human.api.phase.duration",
+                "Wall time in an API list phase, including database waits.",
+            ),
+            job_duration: histogram(
+                "lean4human.job.duration",
+                "Elapsed time per scheduled work attempt.",
+            ),
+            jobs_active: meter
+                .i64_up_down_counter("lean4human.job.active")
+                .with_unit("{job}")
+                .build(),
+            cache_reads: meter
+                .u64_counter("lean4human.cache.lookups")
+                .with_unit("{lookup}")
+                .build(),
             http_duration: histogram(
                 "http.server.request.duration",
                 "Duration of HTTP server requests.",
@@ -290,14 +310,130 @@ fn instruments() -> &'static Instruments {
     INSTRUMENTS.get_or_init(|| Instruments::new(&opentelemetry::global::meter(SCOPE)))
 }
 
+/// A dropped request still accounts for the elapsed time in its current phase.
+pub(crate) struct Phase {
+    metrics: &'static Instruments,
+    start: Instant,
+    operation: &'static str,
+    label: &'static str,
+}
+
+// verus-boundary f908f9e99393bfdf9a6c840e901744fa66fbd735721020e38640f84a670249b4 Starts a monotonic timer with fixed list and phase labels.
+pub(crate) fn phase(operation: &'static str, label: &'static str) -> Phase {
+    Phase {
+        metrics: instruments(),
+        start: Instant::now(),
+        operation,
+        label,
+    }
+}
+
+impl Drop for Phase {
+    // verus-boundary 4d3d8622bb5fcc25007e85b7335b92ec58e55398b80e731d76066decf41c9fa8 Records the duration once as the phase leaves scope.
+    fn drop(&mut self) {
+        self.metrics.phase_duration.record(
+            self.start.elapsed().as_secs_f64(),
+            &[
+                KeyValue::new("operation", self.operation),
+                KeyValue::new("phase", self.label),
+            ],
+        );
+    }
+}
+
+pub(crate) struct Job {
+    metrics: &'static Instruments,
+    start: Instant,
+    labels: [KeyValue; 2],
+    outcome: &'static str,
+}
+
+// verus-boundary b75a39c438c8a43f587ac1953c498c174c02a408fd758c3bc8c2cf722514582c Starts a scoped observation of background work.
+pub(crate) fn job(name: &'static str, trigger: &'static str) -> Job {
+    Job::start(instruments(), name, trigger)
+}
+
+impl Job {
+    // verus-boundary 1f2462b9f5ebc1d472249729d5c970161773587afe162f161dce82b7f6888ab3 Counts an active worker and starts a monotonic timer.
+    fn start(metrics: &'static Instruments, name: &'static str, trigger: &'static str) -> Self {
+        let labels = [
+            KeyValue::new("job", name),
+            KeyValue::new("trigger", trigger),
+        ];
+        metrics.jobs_active.add(1, &labels);
+        Self {
+            metrics,
+            start: Instant::now(),
+            labels,
+            outcome: "cancelled",
+        }
+    }
+
+    // verus-boundary a8a1037deeaa8a0dcd00bf156a65ccb14496a769d1c2041c1d5331fd26a1ae69 Maps the task result to a fixed measurement label.
+    pub(crate) fn finish(&mut self, ok: bool) {
+        self.outcome = if ok { "ok" } else { "error" };
+    }
+}
+
+impl Drop for Job {
+    // verus-boundary eaa05573faa51684095ee16d454a5ffa3723d39fb141e7c88d3aacd2cfea6374 Balances the active job counter and exports one elapsed time even if cancelled.
+    fn drop(&mut self) {
+        self.metrics.jobs_active.add(-1, &self.labels);
+        self.metrics.job_duration.record(
+            self.start.elapsed().as_secs_f64(),
+            &[
+                self.labels[0].clone(),
+                self.labels[1].clone(),
+                KeyValue::new("outcome", self.outcome),
+            ],
+        );
+    }
+}
+
+// verus-boundary 8d61110a977cfe5d4524385f77bdd683f452f795131bace505b3f1ebe7df5a85 Counts only explicit application cache outcomes with fixed labels.
+pub(crate) fn cache_lookup(cache: &'static str, outcome: &'static str) {
+    instruments().cache_lookup(cache, outcome);
+}
+
+impl Instruments {
+    // verus-boundary a49ec4d1c5650c654f71ba4c7ab9a2d7e852890d6ba2179340faa5dbb8e54462 Records a fixed set of operation labels on the supplied meter.
+    fn cache_lookup(&self, cache: &'static str, outcome: &'static str) {
+        self.cache_reads.add(
+            1,
+            &[
+                KeyValue::new("cache", cache),
+                KeyValue::new("outcome", outcome),
+            ],
+        );
+    }
+}
+
 /// Handler slots exclude health checks and requests waiting for admission.
 pub(crate) struct Admission {
     _used: ObservableGauge<i64>,
+    _peak: ObservableGauge<i64>,
+    peak: Arc<Mutex<Occupancy>>,
     pub(crate) rejected: Counter<u64>,
 }
 
+#[derive(Default)]
+struct Occupancy {
+    active: usize,
+    high: usize,
+}
+
+pub(crate) struct Handler<'a>(&'a Mutex<Occupancy>);
+
+impl Drop for Handler<'_> {
+    // verus-boundary 4f7923b9334deeb04de39ab444bbf48e85ce4ec1256428c4aac3c77105a586b0 Ends the admission observation on all paths including cancellation.
+    fn drop(&mut self) {
+        let mut counts = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        counts.active -= 1;
+    }
+}
+
 impl Admission {
-    // verus-boundary 5c367dadd1263161d320d9a5836e6705d54ac8a0c6a457289baeef0cf0338491 Observes the HTTP semaphore and records rejected admissions.
+    // verus-boundary d9f273605292b945b63639f5932822a093a439fdb0c9745de9abddaf3d4ebcf7 Observes the HTTP semaphore and records rejected admissions.
     pub(crate) fn new(meter: &Meter, slots: Arc<tokio::sync::Semaphore>, capacity: usize) -> Self {
         let _used = meter
             .i64_observable_gauge("lean4human.http.handlers.used")
@@ -313,7 +449,41 @@ impl Admission {
             .u64_counter("lean4human.http.handlers.rejected")
             .with_unit("{request}")
             .build();
-        Self { _used, rejected }
+        let peak = Arc::new(Mutex::new(Occupancy::default()));
+        let observed = peak.clone();
+        let _peak = meter
+            .i64_observable_gauge("lean4human.http.handlers.peak")
+            .with_description("Peak observed occupied handler slots since the last collection.")
+            .with_unit("{request}")
+            .with_callback(move |observer| {
+                // Serialize collection, admission and release. Never hold this lock
+                // while publishing observations or running application work.
+                let high = {
+                    let mut counts = observed.lock().unwrap_or_else(|e| e.into_inner());
+                    let high = counts.high;
+                    counts.high = counts.active;
+                    high
+                };
+                observer.observe(
+                    high as i64,
+                    &[KeyValue::new("lean4human.capacity", capacity as i64)],
+                );
+            })
+            .build();
+        Self {
+            _used,
+            _peak,
+            peak,
+            rejected,
+        }
+    }
+
+    // verus-boundary 3569fd6db837e6c8b8cc183660b10d961a81a6b35d29d60588936d93478e5492 Starts counting a handler after its semaphore permit has been acquired.
+    pub(crate) fn admitted(&self) -> Handler<'_> {
+        let mut counts = self.peak.lock().unwrap_or_else(|e| e.into_inner());
+        counts.active += 1;
+        counts.high = counts.high.max(counts.active);
+        Handler(&self.peak)
     }
 }
 
@@ -372,8 +542,8 @@ impl Drop for Active {
 }
 
 /// Records request duration and active requests, and opens one server span per request when
-/// traces are enabled. For a 503 only, classify the typed API error without reading the body.
-// verus-boundary a228f08632b938b15591ee14bbd8daa7b898476d797f747c153a537b5354d037 Converts Axum response metadata to bounded OTLP request metrics and wraps the handler in a server span.
+/// traces are enabled. For list 503/504 errors, classify the typed API error without reading the body.
+// verus-boundary 8d668d7cf86b1415896f9c7221297c88e8f3b4442b886cca9f351d42fe0ac70b Converts Axum response metadata to bounded OTLP request metrics and wraps the handler in a server span.
 pub(crate) async fn http(State(http): State<Http>, request: Request, next: Next) -> Response {
     let started = Instant::now();
     let method = method_label(request.method());
@@ -411,8 +581,16 @@ pub(crate) async fn http(State(http): State<Http>, request: Request, next: Next)
     span.record("http.response.status_code", status);
     let elapsed = started.elapsed().as_secs_f64();
     let attrs = http_attributes(method, route, status);
-    if status == 503 && route == "/api/v1/paper-works" {
-        let cause = match response.extensions().get::<crate::ApiError>().map(|e| e.1) {
+    if matches!(status, 503 | 504)
+        && matches!(
+            route,
+            "/api/v1/paper-works" | "/api/v1/papers" | "/api/v1/problems"
+        )
+    {
+        let code = response.extensions().get::<crate::ApiError>().map(|e| e.1);
+        let cause = match code {
+            Some("origin_timeout") if status == 504 => "origin_timeout",
+            _ if status == 504 => "other_504",
             Some("origin_busy") => "origin_busy",
             Some("database_unavailable") => "database_unavailable",
             Some("invalid_paper_record") => "invalid_paper_record",
@@ -447,12 +625,12 @@ pub(crate) fn redis_span(operation: &'static str) -> Span {
 }
 
 /// A Redis command name such as `GET` or `EVAL`. Keys and arguments are never read.
-// verus-boundary 489a030d663a11ab289c84f726c62950e5ae68f3a893f29dd4e0bedc809cd736 Reads the first Redis argument and keeps it only when it looks like a command name.
+// verus-boundary 2c2c1bfbf7ea125caa884ade362c330ced65d5fd13dcc677c8aeaf952bf5cb9b Reads the first Redis argument and keeps it only when it looks like a command name.
 pub(crate) fn redis_command(cmd: &redis::Cmd) -> &'static str {
-    const KNOWN: [&str; 24] = [
-        "DEL", "EVAL", "EVALSHA", "EXISTS", "EXPIRE", "GET", "HGET", "HGETALL", "HSET", "INCR",
-        "INCRBY", "MGET", "PEXPIRE", "PING", "PUBLISH", "SADD", "SET", "SMEMBERS", "SREM", "XADD",
-        "XRANGE", "ZADD", "ZRANGE", "ZREM",
+    const KNOWN: [&str; 27] = [
+        "DEL", "EVAL", "EVAL_RO", "EVALSHA", "EXISTS", "EXPIRE", "GET", "GETRANGE", "HMGET",
+        "HGET", "HGETALL", "HSET", "INCR", "INCRBY", "MGET", "PEXPIRE", "PING", "PUBLISH", "SADD",
+        "SET", "SMEMBERS", "SREM", "XADD", "XRANGE", "ZADD", "ZRANGE", "ZREM",
     ];
     let first = match cmd.args_iter().next() {
         Some(redis::Arg::Simple(bytes)) => bytes,
@@ -466,18 +644,35 @@ pub(crate) fn redis_command(cmd: &redis::Cmd) -> &'static str {
 }
 
 /// Records one Redis command made through the shared connection manager.
-// verus-boundary d0ab3c683b13baf43bb90ce91774d7c67530912250280bc7033c132fd2f620e8 Records the database client histogram for a Redis command and its error flag.
-pub(crate) fn redis(operation: &'static str, failed: bool, elapsed: Duration) {
-    let mut attributes = vec![
-        KeyValue::new("db.system.name", "redis"),
-        KeyValue::new("db.operation.name", operation),
-    ];
-    if failed {
-        attributes.push(KeyValue::new("error.type", "redis"));
+// verus-boundary 3ce9426d62abb5acca41e050bb6cf2933f8cac15315d1b588d059553ea485e16 Records the database client histogram for a Redis command and its error flag.
+pub(crate) fn redis(
+    operation: &'static str,
+    purpose: &'static str,
+    failed: bool,
+    elapsed: Duration,
+) {
+    instruments().redis(operation, purpose, failed, elapsed);
+}
+
+impl Instruments {
+    // verus-boundary 8eff5e4cd073d13b91cce1412df503b7c762a9d4f01f2340e16676d140270f7a Records a fixed set of operation labels on the supplied meter.
+    fn redis(
+        &self,
+        operation: &'static str,
+        purpose: &'static str,
+        failed: bool,
+        elapsed: Duration,
+    ) {
+        let mut attributes = vec![
+            KeyValue::new("db.system.name", "redis"),
+            KeyValue::new("lean4human.redis.purpose", purpose),
+            KeyValue::new("db.operation.name", operation),
+        ];
+        if failed {
+            attributes.push(KeyValue::new("error.type", "redis"));
+        }
+        self.db_duration.record(elapsed.as_secs_f64(), &attributes);
     }
-    instruments()
-        .db_duration
-        .record(elapsed.as_secs_f64(), &attributes);
 }
 
 /// Process-local slot labels keep server addresses out of telemetry. Keep ready
