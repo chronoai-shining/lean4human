@@ -122,9 +122,9 @@ async fn app_config(Component(a): Component<App>) -> Json<AppConfig> {
 }
 /// Read the caller's verified NyxID identity
 #[utoipa::path(get,path="/api/v1/me",operation_id="getMyIdentity",security(("NyxIDProxy"=[])),responses((status=200,description="Verified caller",body=Identity),(status=401,description="Invalid assertion"),(status=503,description="Identity service unavailable")))]
-// verus-boundary 99d7c3c52eced405108a0153fe14ac4d0e24f0067d0f57d6501ded6ade3a4f99 Obtains verified identity claims through the HTTP identity client and serializes the subject and service ID.
+// verus-boundary eb8cedbad28a55c95266b902618b966d679dc8fcb58b86d82abce112abb0ebba Obtains verified identity claims through the HTTP identity client and serializes the subject and service ID.
 async fn me(State(a): State<App>, h: HeaderMap) -> Result<Json<Identity>> {
-    let c = auth::account_assertion(&a, &h).await?;
+    let c = auth::identity_assertion(&a, &h).await?;
     Ok(Json(Identity {
         subject: c["sub"].as_str().unwrap().into(),
         service_id: c["nyx_service_id"].as_str().unwrap().into(),

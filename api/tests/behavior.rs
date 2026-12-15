@@ -954,6 +954,26 @@ async fn account_links_follow_the_hosted_deployment_identity() {
         config(a).await["agentService"],
         json!({"id":"canonical","catalogSlug":"studio"})
     );
+    let mut separate = env.clone();
+    separate.insert(
+        "NYXID_CATALOG_JWT_ISSUER".into(),
+        "https://staging.example".into(),
+    );
+    assert!(Application::new(defaults(), &separate).await.is_err());
+    separate.insert(
+        "NYXID_CATALOG_JWKS_URL".into(),
+        "https://staging.example/keys".into(),
+    );
+    assert!(Application::new(defaults(), &separate).await.is_err());
+    separate.insert("NYXID_CATALOG_JWT_AUDIENCE".into(), ORIGIN.into());
+    let a = Application::new(defaults(), &separate).await.unwrap();
+    assert_eq!(config(a).await["agentService"]["id"], "canonical");
+    separate.insert("NYXID_ADDITIONAL_SERVICE_IDS".into(), "canonical".into());
+    assert!(Application::new(defaults(), &separate).await.is_err());
+    separate.remove("NYXID_ADDITIONAL_SERVICE_IDS");
+    separate.remove("NYXID_CATALOG_SERVICE_ID");
+    separate.remove("NYXID_CATALOG_SLUG");
+    assert!(Application::new(defaults(), &separate).await.is_err());
     env.insert("NYXID_JWT_ISSUER".into(), "https://id.example".into());
     let a = Application::new(defaults(), &env).await.unwrap();
     assert!(config(a).await.get("agentService").is_none());
@@ -1621,6 +1641,7 @@ async fn proxy_contract(redis_url: Option<String>) {
         ("NYXID_ADDITIONAL_SERVICE_IDS", "admin-service"),
         ("NYXID_CATALOG_SERVICE_ID", "catalog-id"),
         ("NYXID_CATALOG_SLUG", "studio"),
+        ("NYXID_CATALOG_JWT_AUDIENCE", ORIGIN),
         ("NYXID_SERVICE_ID", "service"),
         ("NYXID_JWT_ISSUER", "https://id.example"),
         ("NYXID_JWKS_URL", "https://id.example/keys"),
@@ -1679,14 +1700,73 @@ async fn proxy_contract(redis_url: Option<String>) {
     let mut catalog = claims.clone();
     catalog["nyx_service_id"] = json!("catalog-id");
     catalog["jti"] = json!("catalog-first");
+    expect(&a, M::GET, "/api/v1/me", &make(&catalog), Value::Null, 401).await;
+    catalog["aud"] = json!(ORIGIN);
     let response = call(&a, M::GET, "/api/v1/me", make(&catalog), Value::Null).await;
     assert_eq!(
         response.2,
         json!({"subject":"alice","serviceId":"catalog-id"})
     );
     expect(&a, M::GET, "/api/v1/me", &make(&catalog), Value::Null, 401).await;
+    // A deployment with a separate catalog issuer may echo that identity,
+    // but must never authorize it as the primary issuer's account.
+    let mut other = e.clone();
+    other.insert(
+        "NYXID_CATALOG_JWT_ISSUER".into(),
+        "https://staging.example".into(),
+    );
+    other.insert(
+        "NYXID_CATALOG_JWKS_URL".into(),
+        "https://staging.example/keys".into(),
+    );
+    let mut staging = Application::new(defaults(), &other).await.unwrap();
+    let verifier = &mut Arc::get_mut(&mut staging).unwrap().identity;
+    verifier.test_key_url(keys.url.join("keys").unwrap());
+    verifier.test_catalog_url(keys.url.join("missing").unwrap());
+    let mut probe = catalog.clone();
+    probe["iss"] = json!("https://staging.example");
+    let me = "/api/v1/me";
+    expect(&staging, M::GET, me, &make(&probe), Value::Null, 503).await;
+    let mut existing = claims.clone();
+    existing["jti"] = json!("during-outage");
+    expect(&staging, M::GET, me, &make(&existing), Value::Null, 200).await;
+    drop(staging);
+    let mut staging = Application::new(defaults(), &other).await.unwrap();
+    let verifier = &mut Arc::get_mut(&mut staging).unwrap().identity;
+    verifier.test_key_url(keys.url.join("keys").unwrap());
+    verifier.test_catalog_url(keys.url.join("keys").unwrap());
+    expect(&staging, M::GET, me, &make(&catalog), Value::Null, 401).await;
+    assert!(matches!(
+        account_assertion(&staging, &make(&probe)).await,
+        Err(ApiError(StatusCode::UNAUTHORIZED, _))
+    ));
+    let result = expect(&staging, M::GET, me, &make(&probe), Value::Null, 200).await;
+    assert_eq!(result, json!({"subject":"alice","serviceId":"catalog-id"}));
+    expect(&staging, M::GET, me, &make(&probe), Value::Null, 401).await;
+    drop(staging);
+    let mut times = Vec::new();
+    for batch in 0..8 {
+        let requests = [0, 1, 2, 3].map(|i| {
+            let mut unique = catalog.clone();
+            unique["jti"] = json!(format!("catalog-{batch}-{i}"));
+            make(&unique)
+        });
+        let start = std::time::Instant::now();
+        futures_util::future::join_all(
+            requests
+                .iter()
+                .map(|h| expect(&a, M::GET, me, h, Value::Null, 200)),
+        )
+        .await;
+        times.push(start.elapsed());
+    }
+    times.sort_unstable();
+    eprintln!("32 catalog requests in 8 batches of 4, P95 {:?}", times[7]);
+    assert!(times[7] < Duration::from_millis(250));
     let mut admin = catalog.clone();
     admin["nyx_service_id"] = json!("admin-service");
+    expect(&a, M::GET, "/api/v1/me", &make(&admin), Value::Null, 401).await;
+    admin["aud"] = json!("portal");
     let response = expect(&a, M::GET, "/api/v1/me", &make(&admin), Value::Null, 200).await;
     assert_eq!(response["serviceId"], "admin-service");
     expect(&a, M::GET, "/api/v1/me", &make(&admin), Value::Null, 401).await;

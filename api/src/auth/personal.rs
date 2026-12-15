@@ -30,20 +30,26 @@ fn personal_connection(row: &Value, id: &str, slug: &str, origin: &str) -> bool 
     })
 }
 
-// verus-boundary 1fe1d04c1e709ce74ab3fa88bc17eedd30b6e7df32d6dbdbe55b31e073614179 Project the verified assertion without exposing the private personal profile.
+// verus-boundary d22aa60d712b346f2d388ff2e724ff55460d41eb332bc70ed78c2d264dd816dc Project the verified assertion without exposing the private personal profile.
 pub(crate) async fn account_assertion(a: &App, h: &HeaderMap) -> Result<Value> {
-    Ok(account_connection(a, h).await?.0)
+    Ok(account_connection(a, h, policy::Purpose::Account).await?.0)
 }
 
-// verus-boundary c3a3784eb78a5048bfea7f82db06646e235eca787cfee15b5283a2349107c00c Verify the assertion and return the checked profile only for a personal service bound to this portal.
+// verus-boundary 27a0e23c55a075ac67953fdfe211bb30e9d8169c7e9a5825b509e46c4693f33f Passes the identity-only purpose to the connection verifier for the subject and service echo.
+pub(crate) async fn identity_assertion(a: &App, h: &HeaderMap) -> Result<Value> {
+    Ok(account_connection(a, h, policy::Purpose::Identity).await?.0)
+}
+
+// verus-boundary 63b3de480067f69d62c73c713e46258d13686fbb5b553bcf292049b43e016f24 Verify the assertion and return the checked profile only for a personal service bound to this portal.
 pub(super) async fn account_connection(
     a: &App,
     h: &HeaderMap,
+    purpose: policy::Purpose,
 ) -> Result<(Value, Option<(Value, u64)>)> {
     let browser = a.browser.as_ref();
     let (assertion, personal) = a
         .identity
-        .verify_connection(&a.http, h, browser.map(|b| b.origin.as_str()))
+        .verify_connection(&a.http, h, browser.map(|b| b.origin.as_str()), purpose)
         .await?;
     if !personal {
         return Ok((assertion, None));
