@@ -142,7 +142,7 @@ test('assistant account calls bind the request to the verified subject', async (
 })
 
 test('GitHub linking and unlinking use the current subject and same-origin API', async () => {
-  const urls = { status: '/api/auth/github/identity', start: '/api/auth/github/start?lang=zh', unlink: '/api/auth/github/identity', stop: '/api/auth/github/delegation' }
+  const urls = { status: '/api/auth/github/identity', start: '/api/auth/github/start?lang=zh&delegate=true&renew=true', unlink: '/api/auth/github/identity', stop: '/api/auth/github/delegation' }
   const methods = { status: 'GET', start: 'POST', unlink: 'DELETE', stop: 'DELETE' }
   const status = { enabled: true, identity: { githubId: '9007199254740993', login: 'ada' },
     delegation: 'renewable', renewRequested: true, accessExpiresAt: 1800000000, refreshExpiresAt: 1810000000 }
@@ -163,14 +163,7 @@ test('GitHub linking and unlinking use the current subject and same-origin API',
   assert.equal(await requestGitHubAccount('stop', 'Ada/甲', { request: requestFor('stop') }), undefined)
 })
 
-test('only the requested GitHub grant is sent and stopping requires acknowledgement', async () => {
-  for (const delegation of ['temporary', 'renewable'] as const) {
-    await requestGitHubAccount('start', 'ada', { locale: 'en', delegation, request: async url => {
-      const extra = delegation === 'renewable' ? '&renew=true' : ''
-      assert.equal(url, '/api/auth/github/start?lang=en&delegate=true' + extra)
-      return Response.json({ authorizeUrl: 'https://github.com/login/oauth/authorize' })
-    } })
-  }
+test('GitHub access can be temporary despite requesting renewal and stopping requires acknowledgement', async () => {
   await assert.rejects(requestGitHubAccount('stop', 'ada', { request: async () => Response.json({}) }))
   const status = { enabled: true, identity: { githubId: '42', login: 'ada' },
     delegation: 'temporary', renewRequested: true, accessExpiresAt: 1800000000, refreshExpiresAt: null }

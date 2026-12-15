@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { CircleStop, Link2, RefreshCw, Unlink2 } from 'lucide-react'
-import { accountChannelName, requestGitHubAccount, type GitHubAccountStatus, type GitHubGrantChoice } from './account'
+import { accountChannelName, requestGitHubAccount, type GitHubAccountStatus } from './account'
 import { AccountContributions } from './AccountContributions'
 import type { Locale } from './locale'
 import { messages } from './messages'
@@ -17,7 +17,6 @@ export function GitHubAccount({ locale, subject, onIdentity }: {
   const [status, setStatus] = useState<GitHubAccountStatus | null>(null)
   const [error, setError] = useState('')
   const [working, setWorking] = useState<'start' | 'unlink' | 'stop' | null>(null)
-  const [choice, setChoice] = useState<GitHubGrantChoice>('none')
   const [attempt, setAttempt] = useState(0)
   const channel = useRef<BroadcastChannel | null>(null)
 
@@ -46,7 +45,6 @@ export function GitHubAccount({ locale, subject, onIdentity }: {
 
   const refresh = useCallback(() => {
     setStatus(null)
-    setChoice('none')
     setError('')
     setAttempt(previous => previous + 1)
   }, [])
@@ -72,7 +70,7 @@ export function GitHubAccount({ locale, subject, onIdentity }: {
     setError('')
     try {
       if (action === 'start') {
-        location.assign(await requestGitHubAccount('start', subject, { locale, delegation: choice }))
+        location.assign(await requestGitHubAccount('start', subject, { locale }))
         return
       }
       await requestGitHubAccount(action, subject)
@@ -117,16 +115,9 @@ export function GitHubAccount({ locale, subject, onIdentity }: {
           </div>
         </> : <p>{status.enabled ? copy.githubDescription : copy.githubUnavailable}</p>}
       {status?.enabled && <>
-        <fieldset className="github-grant" disabled={working !== null}>
-          <legend>{copy.githubChoose}</legend>
-          {(['none', 'temporary', 'renewable'] as const).map(option =>
-            <label key={option}>
-              <input type="radio" name="github-grant" checked={choice === option} onChange={() => setChoice(option)} />
-              {option === 'none' ? copy.githubLinkOnly : option === 'temporary' ? copy.githubOnce : copy.githubRenew}
-            </label>)}
-        </fieldset>
-        {choice !== 'none' && <p>{copy.githubDelegation} {choice === 'renewable' && copy.githubRenewTerms}</p>}
-        <button className="primary-button" disabled={working !== null} aria-busy={working === 'start'} onClick={() => void change('start')}>
+        <p id="github-delegation">{copy.githubDelegation}</p>
+        <p id="github-renewal">{copy.githubRenewTerms}</p>
+        <button className="primary-button" disabled={working !== null} aria-busy={working === 'start'} aria-describedby="github-delegation github-renewal" onClick={() => void change('start')}>
           {status.identity ? <RefreshCw size={15} /> : <Link2 size={15} />} {status.identity ? copy.githubRefreshLogin : copy.githubConnect}
         </button>
       </>}
