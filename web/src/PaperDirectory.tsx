@@ -1,6 +1,6 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Activity, ArrowRight, ArrowUpRight, BookOpenText, Bot, ChevronRight, RefreshCw, Search } from 'lucide-react'
-import type { ZodType } from 'zod'
+import type { ZodType, infer as Infer } from 'zod'
 import { EdgeBreakdown } from './EdgeBreakdown'
 import { countText, edgeTotal, shownEdges } from './knowledgeEdges'
 import { messages } from './messages'
@@ -8,6 +8,7 @@ import { contributionTermsHref, dispositions, paperHref, roundStatuses, treePath
 import { countedPaperList, paperRequest, paperWorkDetail, paperWorks, reviewActivity, treePage, type EdgeCounts, type PaperWorkDetail, type TreePage } from './papers'
 import { MathText } from './MathText'
 import { PaperReading } from './PaperReading'
+import { archiveReading, catalogUrl } from './paperLocations'
 import { PublicAlias } from './PaperHistory'
 import { PaperStatus } from './PaperProgress'
 import { problemHref } from './problems'
@@ -17,6 +18,9 @@ import { buildPaperWorkTrophySubject } from './trophyCard'
 import { WorkKnowledgeGraph } from './WorkKnowledgeGraph'
 import { workGraph } from './workKnowledgeGraphModel'
 import { usePaperRefresh } from './usePaperRefresh'
+import { PaperUpdates } from './PaperUpdates'
+import { BibliographicRecord, DiscoverySearch, DiscoverySources, FacetBrowser, ProblemSources } from './PaperDiscovery'
+import { discoveredDetail, discoveredWorks, discoveryError, discoveryUrl, type DiscoveryList, type DiscoveryDetail } from './paperDiscoveryModel'
 
 type Props = { locale: Locale; copy: Record<string, string> }
 type Round = { id: string; title: string; status: string; pointCount: number; edgeCounts?: EdgeCounts }
@@ -64,7 +68,7 @@ function PublicPage<T>({ path, schema, copy, children, intervalMs = 0, restore =
   if (!result) return <p role="status">{intervalMs ? copy.progressLoading : copy.loading}</p>
   if ('error' in result) return <p role="alert">
     <span id={errorId}>{result.error === 'not_found' ? copy.workUnavailable
-      : result.error === 'missing_data' ? copy.dataIncomplete : intervalMs ? copy.progressUnavailable : copy.unavailable}</span>{' '}
+      : result.error === 'missing_data' ? copy.dataIncomplete : intervalMs ? copy.progressUnavailable : discoveryError(result.error,copy)}</span>{' '}
     <button className="secondary-button" aria-describedby={errorId} onClick={retry}>
       <RefreshCw size={16} aria-hidden="true" />{copy.retry}
     </button>
@@ -187,11 +191,24 @@ function ProgressStrip({ locale, copy }: Props) {
   }}</PublicPage>
 }
 
-export function WorkCatalog({ route, locale, copy }: Props & { route: Route<'works'> }) {
+export function WorkCatalog({ route, locale, copy, subject }: Props & { route: Route<'works'>; subject:string|null }) {
   const params = new URLSearchParams({ locale })
   if (route.q) params.set('q', route.q)
   if (route.cursor) params.set('cursor', route.cursor)
+  const advanced = route.discovery !== undefined
+  const fields = new URLSearchParams(route.discovery)
+  const panel = fields.get('panel')
+  const author = fields.get('authorId')
+  const updates = advanced && <PaperUpdates route={route} locale={locale} copy={copy} subject={subject}/>
+  if(panel==='updates' || panel==='following') return updates
+  const path = advanced ? discoveryUrl(route,locale) : '/api/v1/paper-works?' + params
   return <>
+    {advanced ? <>
+      <DiscoverySearch route={route} locale={locale} copy={copy}/>
+      {author ? <h2>{copy.discoverById} · <a href={'https://orcid.org/'+encodeURIComponent(author)} rel="noreferrer" target="_blank">{author}</a></h2>
+        : fields.has('author') && <h2>{copy.discoverByName} · {fields.getAll('author').join(', ')}</h2>}
+      {updates}
+    </> : <>
     <form className="work-search" role="search" action={paperHref(locale, {})}>
       <label htmlFor="work-query">{copy.searchWorks}</label>
       <div className="work-search-field"><Search aria-hidden="true" size={19} />
@@ -199,21 +216,35 @@ export function WorkCatalog({ route, locale, copy }: Props & { route: Route<'wor
         <button type="submit" className="primary-button">{copy.searchButton}</button>
       </div>
     </form>
+    <a className="discovery-entry" href={directoryHref(locale,{view:'works',q:route.q,discovery:''})}>{copy.discoverTitle} <ArrowRight size={16}/></a>
     <ReviewActivity locale={locale} copy={copy} />
     <ProgressStrip locale={locale} copy={copy} />
-    <PublicPage key={params.toString()} path={'/api/v1/paper-works?' + params} schema={paperWorks} copy={copy}>{data => <>
+    </>}
+    <PublicPage<Infer<typeof paperWorks> | DiscoveryList> key={path} path={path} schema={advanced?discoveredWorks:paperWorks} copy={copy}>{data => <>
+      {'facets' in data && <FacetBrowser data={data} route={route} locale={locale} copy={copy}/>}
       <div className="work-results-heading">
         <p role="status">{copy.workTotal.replace('{count}', data.total.toLocaleString(locale))}</p>
-        {route.q && <a href={paperHref(locale, {})}>{copy.clearSearch}</a>}
+        {route.q && !advanced && <a href={paperHref(locale, {})}>{copy.clearSearch}</a>}
       </div>
-      {!data.works.length && <p className="work-empty">{route.q ? copy.noWorks : copy.empty}</p>}
+      {!data.works.length && <p className="work-empty">{author ? copy.discoverUnconfirmed : route.q ? copy.noWorks : copy.empty}</p>}
       <ul className="work-list">{data.works.map(work => {
-        const directory = { view: 'work', workId: work.id, q: route.q, cursor: route.cursor } as const
+        const directory = { view: 'work', workId: work.id, q: route.q, cursor: route.cursor, discovery:route.discovery } as const
         const count = Object.values(work.problemCounts).reduce((sum, n) => sum + n, 0)
         return <li key={work.id}>
           <div className="work-citation">
             <a className="work-title" id={'work-' + work.id} href={directoryHref(locale, directory)}
-              onClick={() => rememberRow('work-' + work.id)}>{work.title}</a>
+              onClick={() => rememberRow('work-' + work.id)}>{'metadata' in work && work.metadata.title || work.title}</a>
+            {'metadata' in work && <>
+              <BibliographicRecord work={work} metadata={work.metadata} locale={locale} copy={copy}/>
+              <div className="discovery-byline">
+                {work.matchKind==='primary' && copy.discoverExact}
+                {work.matchKind==='related' && copy.discoverRelated}
+                {work.matchKind==='citation' && copy.discoverMention}
+                {work.matchedProblemCount>0 && <a href={directoryHref(locale,directory)+'#work-problems'}>
+                  {copy.discoverMatch.replace('{count}',String(work.matchedProblemCount))}
+                </a>}
+              </div>
+            </>}
             <div className="paper-record-meta">
               <span>{copy.problemTotal.replace('{count}', String(count))}</span>
               <span>{work.roundCount ? copy.roundTotal.replace('{count}', String(work.roundCount)) : copy.noInventory}</span>
@@ -221,7 +252,7 @@ export function WorkCatalog({ route, locale, copy }: Props & { route: Route<'wor
             </div>
             {work.edgeCounts && <EdgeBreakdown counts={work.edgeCounts} locale={locale} variant="pills" />}
           </div>
-          {count > 0 && <div className="work-evidence">{workProblemStatuses.filter(status => work.problemCounts[status] > 0).map(status => {
+          {count > 0 && !advanced && <div className="work-evidence">{workProblemStatuses.filter(status => work.problemCounts[status] > 0).map(status => {
             const labelId = work.id + '-' + status
             return <a key={status} href={directoryHref(locale, { ...directory, status }) + '#work-problems'}
               onClick={() => rememberRow('work-' + work.id)}
@@ -230,6 +261,8 @@ export function WorkCatalog({ route, locale, copy }: Props & { route: Route<'wor
               <ChevronRight size={15} aria-hidden="true" />
             </a>
           })}</div>}
+          {'metadata' in work && <div className="work-evidence">{work.matchedProblemIds.map(id=>
+            <a key={id} href={problemHref(locale,id)} onClick={()=>rememberRow('work-'+work.id)}>{id}</a>)}</div>}
         </li>
       })}</ul>
       <PageLinks first={route.cursor && directoryHref(locale, { ...route, cursor: undefined })}
@@ -415,20 +448,58 @@ function TreeSection({ data, route, locale, copy }: Props & { data: TreePage; ro
     </div>
   </article>
 }
-export function WorkDetail({ route, locale, copy }: Props & { route: Route<'work'> }) {
+function WorkPdf({work, paperCdn = '', problems, locale, copy}: PaperWorkDetail & Props) {
+  const url = catalogUrl(paperCdn,work)
+  const [catalog,setCatalog] = useState<{url:string;entries:unknown}>()
+  const [selected,setSelected] = useState('')
+  useEffect(() => {
+    if (!url) return
+    const controller = new AbortController()
+    fetch(url,{signal:controller.signal,credentials:'omit',referrerPolicy:'no-referrer',redirect:'error'})
+      .then(r => r.ok ? r.json() : null)
+      .then(entries => { if (!controller.signal.aborted) setCatalog({url,entries}) })
+      .catch(() => { if (!controller.signal.aborted) setCatalog(undefined) })
+    return () => controller.abort()
+  },[url])
+  if (!catalog || catalog.url !== url) return null
+  const urls = new Set([work.sourceUrl,...problems.map(p => p.sourceUrl)].map(url => url?.split('#')[0]))
+  const files = [...urls].flatMap(sourceUrl => {
+    const file = archiveReading(paperCdn,{id:work.id,sourceUrl},problems,catalog.entries)
+    return file ? [file] : []
+  })
+  const source = files.find(f => f.sourceUrl === selected) ?? files[0]
+  if (!source) return null
+  return <>
+    {files.length > 1 && <label>PDF <select value={source.sourceUrl} onChange={event => setSelected(event.target.value)}>
+      {files.map(f => <option key={f.sourceUrl} value={f.sourceUrl}>{f.sourceUrl}</option>)}
+    </select></label>}
+    <p>{source.authors} · <a href={source.sourceUrl} target="_blank" rel="noreferrer">{copy.original} ↗</a> · <a href={source.license} target="_blank" rel="noreferrer">
+      {source.license.replace('https://creativecommons.org/','CC ').replace('licenses/','').replace('publicdomain/','').replace(/\/$/,'').replace('/',' ').toUpperCase()} ↗</a>
+    </p>
+    <PaperReading key={source.data.pdf.sha256} data={source.data} copy={copy} locale={locale}
+      chapterLink={location.pathname + location.search} />
+  </>
+}
+
+export function WorkDetail({ route, locale, copy, subject }: Props & { route: Route<'work'>; subject:string|null }) {
   const params = new URLSearchParams({ locale })
   if (route.treeCursor) params.set('treeCursor', route.treeCursor)
   if (route.status) params.set('status', route.status)
   if (route.problemCursor) params.set('problemCursor', route.problemCursor)
   if (route.roundCursor) params.set('roundCursor', route.roundCursor)
-  const path = '/api/v1/paper-works/' + encodeURIComponent(route.workId) + '?' + params
+  const advanced = route.discovery!==undefined
+  const path = advanced ? discoveryUrl(route,locale) : '/api/v1/paper-works/' + encodeURIComponent(route.workId) + '?' + params
   return <>
-    <a className="back-link" href={directoryHref(locale, { view: 'works', q: route.q, cursor: route.cursor }) + '#work-' + route.workId}>← {copy.worksTab}</a>
-    <PublicPage key={path} path={path} schema={paperWorkDetail} copy={copy}>{data => <>
+    <a className="back-link" href={directoryHref(locale, { view: 'works', q: route.q, cursor: route.cursor, discovery:route.discovery }) + '#work-' + route.workId}>← {copy.worksTab}</a>
+    <a className="discovery-entry" href={directoryHref(locale,{view:'work',workId:route.workId,discovery:advanced?undefined:''})}>{advanced?copy.discoverBasic:copy.discoverTitle} <ArrowRight size={16}/></a>
+    <PublicPage<PaperWorkDetail | DiscoveryDetail> key={path} path={path} schema={advanced?discoveredDetail:paperWorkDetail} copy={copy}>{data => <>
       <h1>{data.work.title}</h1>
+      {advanced && <PaperUpdates route={route} subject={subject} locale={locale} copy={copy}/>}
+      {'supplements' in data && <DiscoverySources data={data} locale={locale} copy={copy}/>}
       <p><a href={paperHref(locale, { draft: { treeId: 'new' } })}>{copy.draftNew}</a></p>
       {!data.work.identityConfirmed && <p>{copy.sourceUnconfirmed}</p>}
       {data.work.sourceUrl && <a href={data.work.sourceUrl} target="_blank" rel="noopener noreferrer">{copy.original} ↗</a>}
+      <WorkPdf {...data} locale={locale} copy={copy} />
       <p>{copy.workCredit}{' '}<a href={contributionTermsHref(locale)}>{copy.contributionTerms}</a></p>
       {Boolean(data.trees?.length || route.treeCursor) && <section className="paper-records" id="work-trees">
         <h2>{copy.treeVersions}</h2>
@@ -442,15 +513,16 @@ export function WorkDetail({ route, locale, copy }: Props & { route: Route<'work
       </section>}
       <WorkTopology data={data} locale={locale} copy={copy} route={route} />
       <section className="paper-records" id="work-problems"><h2>{copy.relatedProblems}</h2>
-        <nav className="directory-filters" aria-label={copy.relatedProblems}>
+        {'supplements' in data ? <p>{copy.discoverMatch.replace('{count}', String(data.work.matchedProblemCount))} · <a href={directoryHref(locale,{view:'work',workId:route.workId})+'#work-problems'}>{copy.allProblems}</a></p> : <nav className="directory-filters" aria-label={copy.relatedProblems}>
           <a aria-current={!route.status ? 'page' : undefined} href={directoryHref(locale, { ...route, status: undefined, problemCursor: undefined }) + '#work-problems'}>{copy.allProblems} <b>{Object.values(data.work.problemCounts).reduce((sum, n) => sum + n, 0)}</b></a>
           {workProblemStatuses.map(status => <a key={status} aria-current={route.status === status ? 'page' : undefined}
             href={directoryHref(locale, { ...route, status, problemCursor: undefined }) + '#work-problems'}>{copy['proof-' + status]} <b>{data.work.problemCounts[status]}</b></a>)}
-        </nav>
-        {data.problems.length ? <ul>{data.problems.map(problem => <li key={problem.problemId}>
+        </nav>}
+        {data.problems.length ? <ul>{data.problems.map((problem,index) => <li key={problem.problemId}>
           <a id={'work-problem-' + problem.problemId} href={problemHref(locale, problem.problemId)}
             onClick={() => rememberRow('work-problem-' + problem.problemId)}>{problem.title}</a> · {copy['proof-' + problem.status]}
           <div className="work-problem-id">{copy.problemIdentifier} <code>{problem.problemId}</code></div>
+          {'supplements' in data && <ProblemSources data={data} index={index} locale={locale} copy={copy}/>}
           <p>{problem.sourceUrl ? <a href={problem.sourceUrl} target="_blank" rel="noopener noreferrer">{problem.locator || copy.original} ↗</a> : problem.locator}</p>
         </li>)}</ul> : <p>{copy.noProblems}</p>}
         <PageLinks first={route.problemCursor && directoryHref(locale, { ...route, problemCursor: undefined }) + '#work-problems'}

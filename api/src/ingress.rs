@@ -15,7 +15,8 @@ use tokio::{sync::Semaphore, time::Instant};
 /// installed by Axum. Forwarded client headers never select a counter.
 pub(super) struct Limits {
     public_problems: Arc<crate::problems::PublicProblems>,
-    in_flight: Semaphore,
+    in_flight: Arc<Semaphore>,
+    admission: crate::telemetry::Admission,
     research_waiters: Semaphore,
     epoch: Instant,
     catalog: Mutex<(u64, u32)>,
@@ -24,11 +25,19 @@ pub(super) struct Limits {
 }
 
 impl Limits {
-    // verus-boundary 3fe811b80215e5fd469e9866d6fa52d3f77e23b736f0420a24bf644610f5d640 Allocates the process-local handler and waiter semaphores, clock and route counters when the Axum router is created.
+    // verus-boundary 16b8173925f95c413fa2de01a932a5a439430a463718ce8af24d9f0076affea3 Allocates the process-local handler and waiter semaphores, clock and route counters when the Axum router is created.
     pub(super) fn new(public_problems: Arc<crate::problems::PublicProblems>) -> Self {
+        const CAPACITY: usize = 32;
+        let in_flight = Arc::new(Semaphore::new(CAPACITY));
+        let admission = crate::telemetry::Admission::new(
+            &opentelemetry::global::meter("lean4human-api"),
+            in_flight.clone(),
+            CAPACITY,
+        );
         Self {
             public_problems,
-            in_flight: Semaphore::new(32),
+            in_flight,
+            admission,
             // A simultaneous start of 50 watchers can fill 32 handlers.
             research_waiters: Semaphore::new(18),
             epoch: Instant::now(),
@@ -53,7 +62,7 @@ impl Limits {
     }
 }
 
-// verus-boundary 0bb8fe56237fdd6884ac4b22fdbba6aaa72565f72fc071b4ed0cf8999e1b1c6e Acquires Tokio permits using research_wait_seconds and runs the Axum handler within the original origin_deadline_seconds budget.
+// verus-boundary 095ada7f1a958af508598f2a77c38ba3e3018341d579d436ac5215607bcecffe Acquires Tokio permits using research_wait_seconds and runs the Axum handler within the original origin_deadline_seconds budget.
 pub(super) async fn admit(State(limits): State<Arc<Limits>>, req: Request, next: Next) -> Response {
     let route = req
         .extensions()
@@ -89,7 +98,10 @@ pub(super) async fn admit(State(limits): State<Arc<Limits>>, req: Request, next:
         return response;
     }
     let started = Instant::now();
-    let busy = ApiError(StatusCode::SERVICE_UNAVAILABLE, "origin_busy");
+    let busy = || {
+        limits.admission.rejected.add(1, &[]);
+        ApiError(StatusCode::SERVICE_UNAVAILABLE, "origin_busy").into_response()
+    };
     let _slot = match limits.in_flight.try_acquire() {
         Ok(slot) => slot,
         Err(_) => {
@@ -99,10 +111,10 @@ pub(super) async fn admit(State(limits): State<Arc<Limits>>, req: Request, next:
                 route == "/api/v1/research/dispatch",
             );
             if wait == 0 {
-                return busy.into_response();
+                return busy();
             }
             let Ok(_waiting) = limits.research_waiters.try_acquire() else {
-                return busy.into_response();
+                return busy();
             };
             let Ok(Ok(slot)) = tokio::time::timeout_at(
                 started + Duration::from_secs(wait),
@@ -110,7 +122,7 @@ pub(super) async fn admit(State(limits): State<Arc<Limits>>, req: Request, next:
             )
             .await
             else {
-                return busy.into_response();
+                return busy();
             };
             slot
         }
@@ -129,6 +141,19 @@ pub(super) async fn admit(State(limits): State<Arc<Limits>>, req: Request, next:
     tokio::time::timeout_at(started + Duration::from_secs(deadline), next.run(req))
         .await
         .unwrap_or_else(|_| ApiError(StatusCode::GATEWAY_TIMEOUT, "origin_timeout").into_response())
+}
+
+#[cfg(test)]
+impl Limits {
+    pub(crate) fn with_test_meter(
+        meter: &opentelemetry::metrics::Meter,
+    ) -> (Arc<Self>, Arc<Semaphore>) {
+        let mut limits = Self::new(Default::default());
+        let slots = limits.in_flight.clone();
+        limits.admission =
+            crate::telemetry::Admission::new(meter, slots.clone(), slots.available_permits());
+        (Arc::new(limits), slots)
+    }
 }
 
 #[cfg(test)]

@@ -51,7 +51,9 @@ Initial setup uses Git, mise and system commands. It reads the GitHub repository
 
 The checkout adopts all upstream rules by default. Use `.chrono-harness/rules.json` to select rule IDs. The repository uses Simplified Chinese as its default working language. [Default working instructions](../CLAUDE.md) · [English edition](../CLAUDE.en.md) · [Application registry](FILEMAP.json)
 
-Run `mise exec -- chrono-pr pr-reminders` to view local reminders. Use `mise exec -- chrono-pr pr-status --pr NUMBER --head-sha SHA` to query GitHub for a specific candidate. The origin supplies the repository. The platform event or remote HEAD determines the target branch. Configure required checks and timeouts in `.chrono-harness/pr-policy.json`.
+Use `mise exec -- chrono-pr pr-status --pr NUMBER --head-sha SHA` to query GitHub for a specific candidate. When this repository has other local PR reminders, PR commands include a single line on stderr. No separate lookup is needed.
+
+The origin supplies the repository. The platform event or remote HEAD determines the target branch. Configure required checks and timeouts in `.chrono-harness/pr-policy.json`.
 
 Open a GitHub issue to use the included roadmap. Issue and milestone workflows follow the current repository default branch. A `version` entry in `.chrono-harness/release.json` groups issues by release.
 

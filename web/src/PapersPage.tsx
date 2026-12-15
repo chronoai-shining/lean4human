@@ -419,6 +419,7 @@ export default function PapersPage({ locale, account, route, hash }: {
   const subject = account.session?.user?.subject ?? null
   const href = paperHref(locale, {})
   const rounds = route?.directory?.view === 'rounds'
+  const reader = account.checkingSession || account.leaving || account.error ? null : subject
   useLayoutEffect(() => {
     if (!id && hash) document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'start' })
   }, [id, hash])
@@ -427,7 +428,7 @@ export default function PapersPage({ locale, account, route, hash }: {
     <TreeReader route={route.tree} locale={locale} copy={copy} />
   </main>
   if (route.directory?.view === 'work') return <main className="shell papers-page">
-    <WorkDetail route={route.directory} locale={locale} copy={copy} />
+    <WorkDetail route={route.directory} locale={locale} copy={copy} subject={reader} />
   </main>
   const checking = account.checkingSession && !!subject
   const privateView = (account.checkingSession && !subject) || account.leaving ? <p role="status">{copy.loading}</p>
@@ -458,7 +459,7 @@ export default function PapersPage({ locale, account, route, hash }: {
       <PaperAssignments key={subject} subject={subject} locale={locale} copy={copy} onAccessChange={account.refresh} />
       <PersonalList key={subject} subject={subject} locale={locale} copy={copy} />
     </>) : route.directory?.view === 'rounds' ? <RoundCatalog route={route.directory} locale={locale} copy={copy} />
-      : <WorkCatalog route={route.directory ?? { view: 'works' }} locale={locale} copy={copy} />}
+      : <WorkCatalog route={route.directory ?? { view: 'works' }} locale={locale} copy={copy} subject={reader} />}
     {!mine && <PaperRules locale={locale} copy={copy} />}
     {!mine && <section className="contribution-terms" aria-labelledby="contribution-terms">
       <h2 id="contribution-terms" tabIndex={-1}>{copy.contributionTerms}</h2>

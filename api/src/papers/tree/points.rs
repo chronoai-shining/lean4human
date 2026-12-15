@@ -187,7 +187,7 @@ fn apply_batch(node: &str, current: &mut Vec<Value>, batch: Vec<Value>, base: us
     results
 }
 
-// verus-boundary b26da3d866e35fc7729475376cf0b1b88212c9bd9d3ebf11d8186d9f4f16790d Inserts one point batch and all per-item receipts atomically, reusing the revision and request indexes across replicas.
+// verus-boundary c3458e15b2f703063026c2aa288f6fc86408a053c7169afb622eb7db74d25c37 Inserts one point batch and all per-item receipts atomically, reusing the revision and request indexes across replicas.
 #[utoipa::path(post,path="/api/v1/account/paper-trees/{id}/points",operation_id="savePaperPoints",
 params(("id"=String,Path)),request_body=Batch,
 security(("NyxIDProxy"=[]),("BrowserSession"=[])),
@@ -253,7 +253,7 @@ pub(in crate::papers) async fn save(
     }
     let mut write:TreeWrite=serde_json::from_value(json!({"requestId":batch.request_id,"treeId":tree,"expectedRevision":current,
         "author":v["author"],"origin":v["origin"],"paperIdentity":v["paperIdentity"],"source":v["source"],"nodes":v["nodes"],
-        "contentLicense":batch.content_license})).map_err(|_|DATA)?;
+        "pdfSha256":v["pdfSha256"],"contentLicense":batch.content_license})).map_err(|_|DATA)?;
     write.freeze = false;
     let mut previous = old.get_document("manifest").map_err(|_| DATA)?.clone();
     previous.insert(

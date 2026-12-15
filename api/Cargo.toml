@@ -14,6 +14,11 @@ lab-ca = ["reqwest/rustls-tls-native-roots"]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)"] }
 
 [dependencies]
+opentelemetry = { version = "=0.31.0", default-features = false, features = ["trace", "metrics"] }
+opentelemetry_sdk = { version = "=0.31.0", default-features = false, features = ["trace", "metrics"] }
+opentelemetry-otlp = { version = "=0.31.0", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace", "metrics"] }
+tracing-opentelemetry = { version = "=0.32.1", default-features = false }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 casbin = { version = "2.20.0", default-features = false, features = ["runtime-tokio"] }
 chrono-kameo-es = { git = "https://github.com/ChronoAIProject/chrono-kameo-es", tag = "v0.5.1" }
 axum = "0.8"
@@ -32,6 +37,7 @@ mongodb = { version = "3", default-features = false, features = ["bson-3", "comp
 redis = { version = "1", default-features = false, features = ["connection-manager", "tokio-rustls-comp", "tls-rustls-webpki-roots"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 rmp-serde = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
@@ -39,6 +45,7 @@ time = { version = "0.3", features = ["parsing"] }
 summer = "0.7.2"
 summer-web = { version = "0.7.3", default-features = false, features = ["ws"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
+unicode-normalization = "0.1"
 url = { version = "2", features = ["serde"] }
 utoipa = { package = "meteroid-utoipa", version = "6.0", features = ["axum_extras"] }
 validator = { version = "0.21", features = ["derive"] }

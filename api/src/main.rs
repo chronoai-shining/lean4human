@@ -41,6 +41,7 @@ mod stats_redis;
 mod store;
 mod tag_filter_budget;
 mod tags;
+mod telemetry;
 #[cfg(test)]
 #[path = "../tests/http.rs"]
 mod test_http;
@@ -121,9 +122,13 @@ impl From<ApiError> for JsonError {
     }
 }
 impl IntoResponse for ApiError {
-    // verus-boundary 685c69efd9d1c25d8988e8e145f3ef5d635066aba823efbf1703b73781d19a74 Hands the serialized JsonError to Axum's IntoResponse implementation.
+    // verus-boundary c6435aa38a8751ed4e5952e1e7bfa2949a3eb2995db5b6a751fd59c52045902e Serializes JsonError through Axum and attaches the typed 503 to response extensions for telemetry.
     fn into_response(self) -> Response {
-        JsonError::from(self).into_response()
+        let mut response = JsonError::from(self).into_response();
+        if self.0 == StatusCode::SERVICE_UNAVAILABLE {
+            response.extensions_mut().insert(self);
+        }
+        response
     }
 }
 impl From<mongodb::error::Error> for ApiError {
@@ -321,7 +326,7 @@ impl Application {
         }))
     }
 }
-// verus-boundary 080f176a7ff673ab1f0ed691aeb6b866b50c114b9d5306b5b68448be750280c9 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
+// verus-boundary 168b5e420330b067661e6f680f66d3b2bc4c74bf7c4018e6b4273179ee221e1a Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
 fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
     let routes = catalog::routes()
         .route("/api/auth/nyxid/login", get(auth::login))
@@ -368,6 +373,10 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
             ingress::admit,
         ))
         .layer(axum::middleware::from_fn(logging::request))
+        .layer(axum::middleware::from_fn_with_state(
+            telemetry::Http::current(),
+            telemetry::http,
+        ))
         .layer(axum::middleware::from_fn(response_headers))
         .with_state(app.clone());
     portal
@@ -467,8 +476,11 @@ async fn load_application(env: &Settings) -> std::result::Result<App, &'static s
 }
 
 #[tokio::main]
-// verus-boundary 9e3563a335fdc080ea3a77de881f8228a593d4e91a7f028bf3d5ee13474217d2 Dispatches CLI arguments to serving or repair, validates a single problem ID with the production parser, and reports the outcome.
+// verus-boundary 8283ddb51cd54de03d0ef7486c6c639d5f9b029edfb1fc2f6c08a24a07446e17 Sets the process TLS provider, dispatches CLI arguments to serving or repair, validates a single problem ID with the production parser, and reports the outcome.
 async fn main() -> std::process::ExitCode {
+    // MongoDB and the HTTP stack enable different rustls providers. Select one
+    // before either command constructs a client, preserving any existing default.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let arguments: Vec<String> = env::args().skip(1).collect();
     let result = match arguments.as_slice() {
         [] => serve().await,
@@ -518,7 +530,7 @@ async fn rebuild_evidence(id: Option<&str>) -> std::result::Result<(), &'static 
     Ok(())
 }
 
-// verus-boundary 658d84c80d860e417497d7d701b5f11ec5a745016c94f58745c9b43873051175 Start and stop the server, actors, and background MongoDB index initialization tasks.
+// verus-boundary 15fbb969cfaa002f2b3c1cf2ee46987c4fb05a173ec8a7d18ff833cc8400a56b Starts the existing server and background workers, including the independent Paper search index preparation, and handles shutdown.
 async fn serve() -> std::result::Result<(), &'static str> {
     let env = env::vars().collect::<Settings>();
     provisioning::github::configure_repository_owner(
@@ -527,28 +539,43 @@ async fn serve() -> std::result::Result<(), &'static str> {
     .map_err(|_| "invalid_github_repository_owner")?;
     let mut portal = summer::App::new();
     portal.use_config_str(include_str!("../config/app.toml"));
+    let telemetry = telemetry::Telemetry::start(&env, &mut portal);
     let app = match load_application(&env).await {
         Ok(app) => app,
         Err(stage) => {
             // Install the configured formatter even when the application cannot start.
-            portal.build().await.map_err(|_| "initialize_runtime")?;
+            let built = portal.build().await;
+            telemetry.shutdown().await;
+            built.map_err(|_| "initialize_runtime")?;
             return Err(stage);
         }
     };
     register_routes(&mut portal, app.clone());
-    let runtime = portal.build().await.map_err(|_| "initialize_runtime")?;
-    let api = summer_web::finalize_router(&runtime, "");
-    let port = env
-        .get("PORT")
-        .map_or(Ok(3001), |p| p.parse::<u16>())
-        .map_err(|_| "parse_port")?;
-    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
-        .await
-        .map_err(|_| "bind_listener")?;
-    let port = listener
-        .local_addr()
-        .map_err(|_| "read_listener_address")?
-        .port();
+    let started = async {
+        let runtime = portal.build().await.map_err(|_| "initialize_runtime")?;
+        let api = summer_web::finalize_router(&runtime, "");
+        let port = env
+            .get("PORT")
+            .map_or(Ok(3001), |p| p.parse::<u16>())
+            .map_err(|_| "parse_port")?;
+        let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
+            .await
+            .map_err(|_| "bind_listener")?;
+        let port = listener
+            .local_addr()
+            .map_err(|_| "read_listener_address")?
+            .port();
+        Ok::<_, &'static str>((runtime, api, listener, port))
+    }
+    .await;
+    // A failed start still exports what was recorded so far.
+    let (_runtime, api, listener, port) = match started {
+        Ok(started) => started,
+        Err(stage) => {
+            telemetry.shutdown().await;
+            return Err(stage);
+        }
+    };
     let background_app = app.clone();
     let indexes = tokio::spawn(async move {
         match background_app.store.initialize_catalog_indexes().await {
@@ -585,6 +612,13 @@ async fn serve() -> std::result::Result<(), &'static str> {
                 Ok(_) => tracing::info!(event = "catalog_work_sources_ready"),
                 Err(ApiError(_, code)) => {
                     tracing::warn!(event = "catalog_work_sources_prepare_failed", code)
+                }
+            }
+            // Only discovery text queries depend on these indexes.
+            match papers::discovery::prepare_search(&background_app).await {
+                Ok(()) => tracing::info!(event = "paper_search_indexes_ready"),
+                Err(ApiError(_, code)) => {
+                    tracing::warn!(event = "paper_search_indexes_unavailable", code)
                 }
             }
         },);
@@ -624,6 +658,8 @@ async fn serve() -> std::result::Result<(), &'static str> {
         app.hot_problems.wait_for_shutdown(),
         app.research_board.wait_for_shutdown(),
     );
+    // Export the last metric and span batches before the process exits.
+    telemetry.shutdown().await;
     provisioner.map_err(|_| "stop_github_actors")?;
     dispatch.map_err(|_| "stop_paper_dispatch")?;
     coordinator.map_err(|_| "stop_research_coordinator")?;

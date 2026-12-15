@@ -102,17 +102,21 @@ pub fn target_from_environment() -> Result<Target> {
     )
 }
 
-// verus-boundary efc48c3ffbcab6329157ef438e2a54b106f2dfe8eec5b9e73df934ead713c153 Serializes the managed service image and the API organization into chrono-cd JSON.
+// verus-boundary aab501ffdc3416fe85fce3cad82eac1b4efbbe5fc3014f9db51d8079c35b8de5 Serializes the managed service image and the API organization into chrono-cd JSON.
 pub fn service_update(target: &Target, kind: &str, image: &str) -> Value {
     let mut service =
         json!({"image":image, "replicas":target_policy::initial_replicas(kind == "web")});
     if kind == "api" && !target.org.is_empty() {
         service["env"] = json!({"NYXID_ORG_ID":target.org});
     }
+    if kind == "api" {
+        // The platform injects the standard OTEL_* exporter settings into this service.
+        service["otlp"] = json!({});
+    }
     service
 }
 
-// verus-boundary 9e220979fb94d54ebce71a46f58cdeae33db7c1fb407e1c128939a12e534e9ff Encodes the two chrono-cd manifests from service_update and the digests checked by sha256_hex.
+// verus-boundary 0f8673288b33c9d6be5d28399bd035e6a9effafdd9642909936a601d84565055 Encodes the two chrono-cd manifests from service_update and the digests checked by sha256_hex.
 pub fn image_specs(target: &Target, digests: &Value) -> Result<(Value, Value)> {
     let mut create = json!({"addons":{"mongodb":{}}, "services":{}});
     let mut update = json!({"services":{}});
@@ -133,6 +137,9 @@ pub fn image_specs(target: &Target, digests: &Value) -> Result<(Value, Value)> {
         let mut patch = json!({"image":image});
         if let Some(env) = service.get("env") {
             patch["env"] = env.clone();
+        }
+        if let Some(otlp) = service.get("otlp") {
+            patch["otlp"] = otlp.clone();
         }
         service["port"] = json!(8080);
         service["routes"] = json!([route]);

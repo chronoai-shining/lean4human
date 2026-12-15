@@ -2,6 +2,92 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { paperHref, paperReturnHref, parsePaperRoute, treePath, type PaperDirectoryRoute } from './paperRoutes.ts'
 import { watchPaperRefresh } from './usePaperRefresh.ts'
+import { archiveReading, catalogUrl } from './paperLocations.ts'
+import { discoveryUrl, changeFilter, discoveredWorks, referenceText, updateUrl, followFilter, panelRoute, discoveryError } from './paperDiscoveryModel.ts'
+
+test('an unavailable text index is distinct from an invalid query or an empty page', () => {
+  const copy = {discoverIndexUnavailable:'index', discoverInvalid:'invalid', unavailable:'retry'}
+  for (const error of ['paper_search_index_unavailable','paper_supplement_index_unavailable']) {
+    assert.equal(discoveryError(error, copy), 'index')
+  }
+  for (const error of ['invalid_paper_discovery_query','invalid_paper_update_query']) {
+    assert.equal(discoveryError(error, copy), 'invalid')
+  }
+  assert.equal(discoveryError('database_unavailable', copy), 'retry')
+})
+
+test('daily feeds contain only selected public terms and never carry reader state or a page cursor', () => {
+  const query='?discover=1&panel=updates&day=2026-12-15&kind=proved&category=math.NT&locale=zh&cursor=page&subject=private&group=source'
+  const route=parsePaperRoute('papers',query)!.directory!
+  assert.ok(route.view==='works')
+  assert.equal(updateUrl(route,'en','.atom'),'/api/v1/paper-discovery/updates.atom?category=math.NT&kind=proved&day=2026-12-15&locale=en')
+  assert.equal(followFilter(route),'category=math.NT')
+  assert.deepEqual(panelRoute(route,''),{view:'works',discovery:'category=math.NT&group=source',q:undefined})
+  assert.equal(followFilter({...route,view:'work',workId:'abc'}),'workId=abc')
+  assert.equal(updateUrl({...route,discovery:'panel=following'},'zh'),'/api/v1/account/paper-follows/updates?locale=zh&cursor=page')
+})
+
+test('a new filter resets both page cursors while detail never forwards list pagination', () => {
+  const route = { view:'works', q:'A & B', discovery:'group=category&category=math.NT&facetCursor=f&facetQ=ma', cursor:'c' } as const
+  const changed=changeFilter(route,'category','math.CA',true)
+  assert.equal(changed.cursor, undefined)
+  assert.equal(new URLSearchParams(changed.discovery).has('facetCursor'), false)
+  const detail = new URL(discoveryUrl({...route,view:'work',workId:'fixed',problemCursor:'p'},'zh'),'https://app.test')
+  assert.deepEqual([...detail.searchParams], [['category','math.NT'],['q','A & B'],['locale','zh'],['problemCursor','p']])
+  const removed=changeFilter(changed,'category','math.NT',true)
+  assert.deepEqual(new URLSearchParams(removed.discovery).getAll('category'),['math.CA'])
+})
+
+test('original citation keeps ordered names and escapes TeX, fallback never invents a title or authors', () => {
+  const data = referenceText({title:'A & {B} $x_1$ 100%',authors:[{name:'Kovač'},{name:'Wu'}],doi:'10.1234/x'},'unrelated')
+  assert.ok(data.bibtex?.includes('{Kovač} and {Wu}'))
+  assert.ok(data.bibtex?.includes('A \\& \\{B\\} \\$x\\_1\\$ 100\\%'))
+  assert.ok(!data.plain.includes('unrelated'))
+  assert.deepEqual(referenceText({},'raw book'),{plain:'raw book'})
+})
+
+test('discovery never presents an untrusted reference as an executable link', () => {
+  const minimal={id:'abc',title:'X',identityConfirmed:true,roundCount:0,sourceUrl:null,
+    problemCounts:{proved:1,unproved:0,disproved:0,unknown:0},matchedProblemCount:1,matchedProblemIds:['p'],
+    matchKind:'all',missing:[],metadata:{}}
+  const page={total:1,works:[minimal],nextCursor:null,facets:{}}
+  assert.ok(discoveredWorks.safeParse(page).success)
+  const metadata={references:[{citation:'x',url:'javascript:alert(1)'}]}
+  assert.ok(!discoveredWorks.safeParse({...page,works:[{...minimal,metadata}]}).success)
+})
+
+test('discovery search keeps multi-selects on language changes and return from the fixed source', () => {
+  const input = '?discover=1&category=math.NT&category=math.CA&problemStatus=unproved&author=Kova%C4%8D&q=2406.17593v1&cursor=c2'
+  const list = parsePaperRoute('papers', input)!
+  const zh = new URL(paperHref('zh', list), 'https://example.org')
+  assert.deepEqual(zh.searchParams.getAll('category'), ['math.NT', 'math.CA'])
+  const work = parsePaperRoute('papers/works/key', input + '&problemCursor=p2')!
+  const en = new URL(paperHref('en', work), zh)
+  for (const key of ['category','problemStatus','author','q','cursor']) {
+    assert.deepEqual(en.searchParams.getAll(key), new URLSearchParams(input).getAll(key))
+  }
+  assert.equal(en.searchParams.get('problemCursor'), 'p2')
+  assert.equal(paperHref('zh', parsePaperRoute('papers','?q=plain&category=x')!), '/zh/papers?q=plain')
+})
+
+test('historical PDFs bind to the public work and exact edition, never infer missing pages', () => {
+  const base = 'https://cdn.unidrop.io/paper-stage/lean4human/'
+  const sourceUrl = 'https://arxiv.org/pdf/2408.07658v1'
+  const work = {id:'A1', sourceUrl:sourceUrl+'#page=10'}
+  const entry = {authors:'Authors',sourceUrl,sha256:'a'.repeat(64),pageCount:10,license:'https://creativecommons.org/licenses/by/4.0/'}
+  const problems = ['#page=10','#page=11','', '2#page=1'].map((hash,i) =>
+    ({problemId:'p'+i,sourceUrl:sourceUrl+hash,title:'Title',status:'unproved' as const}))
+  assert.equal(catalogUrl(base,work),base+'papers/catalog/1.json')
+  const result = archiveReading(base,work,problems,{A1:[{...entry,sourceUrl:sourceUrl+'2'},entry]})!
+  assert.equal(result.data.locations.length,1)
+  assert.equal(result.data.locations[0].pdf[0].page,10)
+  assert.equal(result.data.problems.length,4)
+  assert.equal(reading.parse(result.data).pdf?.url,base+'papers/'+'a'.repeat(64)+'.pdf')
+  assert.equal(archiveReading(base,work,problems,{A2:[entry]}),undefined)
+  assert.equal(archiveReading(base,work,problems,{A1:[{...entry,sourceUrl:sourceUrl+'2'}]}),undefined)
+  assert.equal(archiveReading(base,work,problems,{A1:[{...entry,license:'javascript:bad'}]}),undefined)
+  assert.equal(catalogUrl('https://evil.example/',work),undefined)
+})
 import { progressChanged, reviewActivity, submissionGroup, treePage } from './papers.ts'
 import { byteRange, excerpt, fragments, privateLocations, reading, rotateRect, type ReadingLocation, type Rect } from './paperLocations.ts'
 
@@ -39,16 +125,20 @@ test('overlapping references split into complete pieces, keep all markers and re
 
 test('PDF links accept only application files or the public paper bucket', () => {
   const id = 'abcdefabcdefabcdefabcdef'
-  const file = '/api/paper-files/' + id
-  const path = '/lean4human/lean4human/papers/' + id + '.pdf'
+  const digest = 'a'.repeat(64)
+  const file = '/api/paper-files/' + digest
+  const path = '/lean4human/lean4human/papers/' + digest + '.pdf'
   const accepted = (url: string) => reading.safeParse({
     locationRevision: 1, locations: [], problems: [], pdf: {url, sha256:'a'.repeat(64), pageCount:1},
   }).success
   assert.ok(accepted(file))
+  assert.equal(accepted('/api/paper-files/'+id),false)
+  assert.equal(accepted('/api/paper-files/'+'b'.repeat(64)),false)
   assert.ok(accepted('https://cdn.unidrop.io' + path))
   for (const url of ['javascript:void(0)', '//example.org', file + '/../other',
     'https://cdn.unidrop.io.evil.test' + path, 'https://cdn.unidrop.io' + path + '?other',
-    'https://cdn.unidrop.io/owner/other/papers/' + id + '.pdf']) {
+    'https://cdn.unidrop.io/owner/other/papers/' + digest + '.pdf',
+    ...[id, digest.slice(1), digest + 'a', digest.toUpperCase()].map(invalid => 'https://cdn.unidrop.io' + path.replace(digest, invalid))]) {
     assert.equal(accepted(url), false, url)
   }
 })
@@ -106,8 +196,34 @@ test('one public page preserves a long relation list and unknown coverage withou
   assert.equal(treePage.safeParse(withEvidence(lean.replace('https:', 'http:'))).success, false)
   assert.equal(treePage.safeParse(withEvidence('javascript:alert(1)')).success, false)
 })
-import { moveSection, pointBatches, requestBytes, readPoints, pendingKey, resolveResults, pendingRequest,
+import { manuscriptEdits, moveSection, outlineOf, pdfDigest, pointBatches, requestBytes, readPoints, pendingKey, resolveResults, pendingRequest, snapshot,
   rememberRequest, recover, type Point } from './paperTree.ts'
+
+test('a manuscript keeps one original across sections, edits and recovered snapshots', () => {
+  const draft = { treeId:'6b17ecd029676c97f0c62451', revision:1, requestId:crypto.randomUUID(), frozen:false,
+    nodes:[{ key:'root', title:'Book', children:['a'] }, { key:'a', title:'Intro', children:[] }],
+    pins:{a:{revision:1,digest:'saved'}}, source:{sourceUrl:'https://example.com', sourceSha256:'a'.repeat(64)} }
+  const head = snapshot.parse(draft)
+  const edits = new Map([['root', 'new text'], ['a', '']])
+  assert.deepEqual(manuscriptEdits(head, edits, true), [{clearContent:true}])
+  assert.deepEqual(manuscriptEdits(head, edits, false), [{edit:{node:'a', text:undefined}}, {edit:{node:'root',text:'new text'}}])
+  const pdf = snapshot.parse({...draft, pins:{}, pdfSha256:'a'.repeat(64)})
+  assert.equal(outlineOf(pdf).pdfSha256, pdf.pdfSha256)
+  assert.deepEqual(outlineOf(pdf).source, draft.source)
+  assert.deepEqual(manuscriptEdits(pdf, new Map(), true), [{}])
+  assert.equal(snapshot.safeParse({...pdf,pdfSha256:'bad'}).success, false)
+})
+
+test('PDF selection checks the signature and source digest, including files larger than 12 MiB', async () => {
+  const file = new File(['%PDF-1.4\n'], 'original.pdf')
+  const sha = await pdfDigest(file)
+  assert.match(sha, /^[0-9a-f]{64}$/)
+  assert.equal(await pdfDigest(file, sha), sha)
+  await assert.rejects(pdfDigest(file, '0'.repeat(64)), /pdfMismatch/)
+  await assert.rejects(pdfDigest(new File(['html'], 'fake.pdf')), /pdfError/)
+  const large = new File([file, new Uint8Array(12 * 1024 * 1024)], 'large.pdf')
+  assert.match(await pdfDigest(large), /^[0-9a-f]{64}$/)
+})
 
 test('private draft links carry only an opaque id and a pinned revision across languages', () => {
   const id = '6b17ecd029676c97f0c62451'

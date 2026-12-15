@@ -78,3 +78,29 @@ pub(crate) async fn expect(
 
 #[path = "public_stats.rs"]
 pub(crate) mod public_stats;
+
+#[test]
+fn startup_selects_tls_provider_before_dispatch() {
+    // The provider is process-wide. Isolate this check from other client tests.
+    const CHILD: &str = "L4H_TEST_TLS_STARTUP";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "test_http::startup_selects_tls_provider_before_dispatch",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+
+    assert!(rustls::crypto::CryptoProvider::get_default().is_none());
+    // The test arguments take the usage-error path without opening any sockets.
+    assert_eq!(crate::main(), std::process::ExitCode::FAILURE);
+    let provider = rustls::crypto::CryptoProvider::get_default().expect("startup TLS provider");
+    rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .unwrap();
+}

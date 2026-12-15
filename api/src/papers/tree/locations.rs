@@ -306,7 +306,7 @@ async fn references(
 #[utoipa::path(get,path="/api/v1/account/paper-trees/{id}/locations",operation_id="readPaperLocations",
 params(("id"=String,Path),("revision"=i64,Query),("node"=String,Query)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),
 responses((status=200,description="Own chapter positions, current location revision and authorized original references."),(status=404,description="Inaccessible revision.")))]
-// verus-boundary 76cffeb1c33030ee091855922a9a6de0d5646470d98a223dc40b121d0e5b985d Authenticates the editor and returns one chapter's positions, file, configured upload availability and source data.
+// verus-boundary 6fe4b84ef821aceafa6336f312e08fa58bd7230d290495911a903cd587a61555 Authenticates the editor and returns one chapter's positions, file, configured upload availability and source data.
 pub(in crate::papers) async fn read(
     State(a): State<App>,
     h: HeaderMap,
@@ -321,9 +321,11 @@ pub(in crate::papers) async fn read(
     data["treeId"] = json!(tree);
     data["revision"] = json!(q.revision);
     data["node"] = json!(q.node);
-    data["pdfUploadEnabled"] = json!(a.paper_files.enabled && !a.paper_trees_paused);
+    data["pdfUploadEnabled"] = json!(
+        a.paper_files.enabled && !a.paper_trees_paused && files::original_sha(&view).is_some()
+    );
     data["references"] = json!(references(&a, &view, "en", None).await?);
-    if let Some(pdf) = files::reader(&a, &owner, &tree, q.revision).await? {
+    if let Some(pdf) = files::reader(&a, &owner, &tree, q.revision, &view).await? {
         data["pdf"] = pdf;
     }
     Ok(Json(data))
@@ -332,7 +334,7 @@ pub(in crate::papers) async fn read(
 #[utoipa::path(post,path="/api/v1/account/paper-trees/{id}/locations",operation_id="savePaperLocations",
 request_body=LocationWrite,params(("id"=String,Path)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),
 responses((status=200,description="Durable receipt of the entire position list."),(status=400,description="Invalid anchor or target."),(status=409,description="Stale location revision or conflicting request ID.")))]
-// verus-boundary e80909daccde77465482d2366f8f4760c2bc37630e9a2d7f3a586a084b330ae7 Validates authored positions and uses unique MongoDB keys to persist or replay the versioned location receipt.
+// verus-boundary 0dcc63b0a336ae8a9540370f2e3e95df3b5a91c505f6106e478872c5ec6e6288 Validates authored positions and uses unique MongoDB keys to persist or replay the versioned location receipt.
 pub(in crate::papers) async fn save(
     State(a): State<App>,
     h: HeaderMap,
@@ -362,8 +364,10 @@ pub(in crate::papers) async fn save(
     let points = points::leaf(&a, &owner, &tree, &view, node).await?;
     let locations = json!(&input.locations);
     let refs = references(&a, &view, "en", locations.as_array().map(Vec::as_slice)).await?;
-    let pdf = if input.locations.iter().any(|l| l.pdf.is_some()) {
-        files::reader(&a, &owner, &tree, revision).await?
+    let pdf = if input.locations.iter().any(|l| l.pdf.is_some())
+        && files::original_sha(&view).is_some()
+    {
+        files::reader(&a, &owner, &tree, revision, &view).await?
     } else {
         None
     };
@@ -404,7 +408,7 @@ pub(in crate::papers) async fn receipt(
     Ok(Json(write_receipt(&row)?))
 }
 
-// verus-boundary bab2c94aae82376329b61bab8fc21bc1f6cbe1505dd218a9a4d980d47e158931 Assembles chapter locations, citation data and the public file record before projecting visible problems.
+// verus-boundary 4be96c15ad5c59a4979766d2084d0afd50a631b329e82ce8429f87ec26656427 Assembles chapter locations, citation data and the public file record before projecting visible problems.
 pub(in crate::papers) async fn reading(
     app: &App,
     owner: &str,
@@ -423,7 +427,7 @@ pub(in crate::papers) async fn reading(
         saved["locations"].as_array().map(Vec::as_slice),
     )
     .await?;
-    let pdf = files::reader(app, owner, tree, revision).await?;
+    let pdf = files::reader(app, owner, tree, revision, view).await?;
     project(view, root, node, &saved, &refs, pdf)
 }
 

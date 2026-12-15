@@ -132,6 +132,11 @@ fn org_matches(live: &Value, desired: &Value) -> Result<bool> {
     ))
 }
 
+// verus-boundary 0b79a9e73c3d7b7745b5dced3d1ef1964e79331a5044421b4205dc52e94920ca Reads whether a service that requests OTLP declares an OTLP object in its live spec.
+fn otlp_matches(live: &Value, desired: &Value) -> bool {
+    desired.get("otlp").is_none() || live.get("otlp").is_some_and(Value::is_object)
+}
+
 // verus-boundary bede912d3350b0fcb1205719a3b5a22f50e1c370103bd765609a994baa0557d2 Reads the live and requested capacity fields for the verified rollout capacity predicate.
 fn capacity_matches(live: &Value, expected: &Value) -> bool {
     rollout::capacity_matches(
@@ -154,7 +159,7 @@ fn object(value: &Value) -> Result<&Map<String, Value>> {
         .context("expected a chrono-cd JSON object")
 }
 
-// verus-boundary e664040cbe2d2206f4cb7a8f33b0ed4b6f93abb76738fd9cafbfa5fb894618f0 Builds the writable chrono-cd document from the live spec, applying the verified organization check and omitting read-only digest fields.
+// verus-boundary f241af176acbb667e9a6c6af66eeabbc4d4a98896ae60d49edb6efd7db4a0546 Builds the writable chrono-cd document from the live spec, applying the verified organization check and omitting read-only digest fields.
 pub fn update_spec(current: &Value, services: &Value) -> Result<Value> {
     let mut spec = current["spec"].clone();
     let live_services = spec["services"]
@@ -172,6 +177,12 @@ pub fn update_spec(current: &Value, services: &Value) -> Result<Value> {
         let org_ok = org_matches(live, desired)?;
         let live = live.as_object_mut().context("invalid live service")?;
         live.insert("image".into(), Value::from(image));
+        if let Some(otlp) = desired.get("otlp") {
+            // Keep settings already declared on the live service; add the default otherwise.
+            if !live.get("otlp").is_some_and(Value::is_object) {
+                live.insert("otlp".into(), otlp.clone());
+            }
+        }
         if live.get("autoscaling").is_some_and(|v| !v.is_null()) {
             live.remove("replicas");
         } else {
@@ -366,7 +377,7 @@ impl Session<'_> {
         .to_owned())
     }
 
-    // verus-boundary 7b3590a0bf6e0585e6d46ae737fb9dde9b8c747f99b535a1ac6bfbb1e877a461 Coordinates the conditional PUT, wait and readback using write_allowed, next_generation, same_rollout and the verified service observations.
+    // verus-boundary b3fc5a4dc2c2124725e268daeb567609f73a7bbe91b0fbad453752b48d3f5f5c Coordinates the conditional PUT, wait and readback using write_allowed, next_generation, same_rollout and the verified service observations.
     fn roll(
         &mut self,
         current: Option<&Value>,
@@ -380,7 +391,7 @@ impl Session<'_> {
                 let live = &view["spec"]["services"][name];
                 matches.push(rollout::service_matches(
                     live["image"] == service["image"],
-                    capacity_matches(live, &spec["services"][name]),
+                    capacity_matches(live, &spec["services"][name]) && otlp_matches(live, service),
                     org_matches(live, service)?,
                 ));
             }
@@ -436,6 +447,10 @@ impl Session<'_> {
             ensure!(
                 capacity_matches(live, &spec["services"][name]),
                 "{name} live replicas or autoscaling capacity differ from the requested spec"
+            );
+            ensure!(
+                otlp_matches(live, service),
+                "{name} live spec lacks the requested OTLP declaration"
             );
             ensure!(
                 org_matches(live, service)?,
