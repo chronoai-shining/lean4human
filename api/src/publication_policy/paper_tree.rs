@@ -36,6 +36,13 @@ pub(crate) fn pdf_object(declared: u64, actual: u64, is_pdf: bool, same_digest: 
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (site != 0 && site == bound && files != 0 && files != site),
+))]
+pub(crate) fn pdf_organization(site: u128, bound: u128, files: u128) -> bool {
+    site != 0 && site == bound && files != 0 && files != site
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (count <= 32768 && bytes <= 33554432),
 ))]
 pub(crate) fn graph_fits(count: i64, bytes: i64) -> bool {
