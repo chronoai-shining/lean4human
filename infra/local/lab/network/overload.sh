@@ -22,7 +22,7 @@ overload() {
         .spec.containers=[
             ($probe.containers[1] | .volumeMounts=[{name:"samples",mountPath:"/samples"}]),
             ($api.containers[0] | del(.lifecycle) | .securityContext.runAsUser=65532 |
-                (.env[] | select(.name=="MONGODB_URI")).value="mongodb://127.0.0.1:27018/lean4human?directConnection=true")
+                (.env[] | select(.name=="MONGODB_URI")).value="mongodb://127.0.0.1:27018/lean4human?directConnection=true&heartbeatFrequencyMS=60000&connectTimeoutMS=45000")
         ]' "$run/template" >"$run/isolated"
     kubectl create -f "$run/isolated" -o json >"$run/pod.json"
     uid=$(jq -er .metadata.uid "$run/pod.json")
