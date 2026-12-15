@@ -2,7 +2,7 @@
 //! text index must fail the read, even if another collection supplied a match.
 use super::*;
 
-const UNAVAILABLE: ApiError = ApiError(
+pub(super) const UNAVAILABLE: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "paper_search_index_unavailable",
 );
@@ -55,16 +55,22 @@ pub(crate) async fn prepare_search(app: &App) -> Result<()> {
     supplements::prepare_search(app).await
 }
 
+// MongoDB's Unicode tokenizer keeps connector underscores inside a term.
+// verus-boundary cb8a712ef4d7ba5a7fdcfd8da4c5d8af5dc0400a4919272d2f712d3fafeac600 Decode a searchable word character shared by the MongoDB anchor and the final phrase check.
+fn word_character(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
 // A single positive word is a superset for a contiguous phrase. Never pass
 // user punctuation, quotes or negation to MongoDB's query language.
-// verus-boundary 87c1bb8a2e992723726cd288d38f7429ecbb59a5c45a75d393b1c0d994ae273d Extract an alphanumeric term from a normalized query without MongoDB text operators.
+// verus-boundary 8504d6efab3c3923902c61520d3f236c405d658697815cebdb1f3af70144170c Extract an alphanumeric term from a normalized query without MongoDB text operators.
 pub(super) fn anchor(text: &str) -> Option<&str> {
-    text.split(|c: char| !c.is_alphanumeric())
-        .filter(|v| !v.is_empty())
+    text.split(|c| !word_character(c))
+        .filter(|v| v.chars().any(char::is_alphanumeric))
         .max_by_key(|w| w.len())
 }
 
-// verus-boundary 59a1bd3dbee6ecf09823494da4e2ee1fe66d920944c6264cc974dc1800adb088 Check literal normalized phrase boundaries using the verified whole_word predicate.
+// verus-boundary bcb3fa7a7e9edd3ab3645bf45949cb13ca17a46c652911f8a1fd1e1a96cb1a49 Check literal normalized phrase boundaries using the verified whole_word predicate.
 pub(super) fn phrase(raw: &str, needle: &str) -> bool {
     let value = folded(raw);
     value.match_indices(needle).any(|(offset, _)| {
@@ -72,11 +78,11 @@ pub(super) fn phrase(raw: &str, needle: &str) -> bool {
             value[..offset]
                 .chars()
                 .next_back()
-                .is_some_and(char::is_alphanumeric),
+                .is_some_and(word_character),
             value[offset + needle.len()..]
                 .chars()
                 .next()
-                .is_some_and(char::is_alphanumeric),
+                .is_some_and(word_character),
         )
     })
 }
@@ -231,6 +237,52 @@ mod tests {
                 "{term}"
             );
         }
+        let papers = app.store.durable_collection("papers");
+        for (i, title) in [
+            "Paper_Alpha",
+            "Beta-note",
+            "代数，拓扑",
+            "Café",
+            "Γάμμα",
+            "Euler's notes",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            papers
+                .insert_one(doc! {"workSource":{"title":title,"id":i.to_string()}})
+                .await
+                .unwrap();
+        }
+        assert!(!phrase("Paper_Alpha", "alpha"));
+        let mut missing = Vec::new();
+        for (i, term) in ["paper_alpha", "beta", "拓扑", "café", "γάμμα", "euler"]
+            .into_iter()
+            .enumerate()
+        {
+            let ids = original(&app, term).await.unwrap();
+            if !ids.contains(&i.to_string()) {
+                missing.push(term);
+            }
+        }
+        assert!(missing.is_empty(), "{missing:?}");
+        papers.drop_index(SOURCE).await.unwrap();
+        papers
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! {"workSource.title":"text"})
+                    .options(
+                        mongodb::options::IndexOptions::builder()
+                            .name(SOURCE.to_owned())
+                            .default_language("none".to_owned())
+                            .language_override(LANGUAGE.to_owned())
+                            .build(),
+                    )
+                    .build(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(required(&app, true).await.unwrap_err().1, UNAVAILABLE.1);
         db.drop().await.unwrap();
     }
 }

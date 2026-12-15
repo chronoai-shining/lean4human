@@ -359,7 +359,7 @@ pub(super) async fn load(
     read_catalog(app, s, detail, candidates, false).await
 }
 
-// verus-boundary 902a98c1c218e7d118f5739607e1244c0bfc0cdfa67ebe087d28ab084aea80dd Read public records for filtering or detail and authorize supplements at their fixed coordinates.
+// verus-boundary c101085d74456e8084ad9187862212b52b4f9510124d542c87f9b70e5c45e37e Read public records for filtering or detail and authorize supplements at their fixed coordinates.
 async fn read_catalog(
     app: &App,
     s: &Search,
@@ -367,6 +367,9 @@ async fn read_catalog(
     candidates: Option<&[String]>,
     filters_only: bool,
 ) -> Result<Vec<Work>> {
+    if s.text_search() && candidates.is_none() {
+        return Err(index::UNAVAILABLE);
+    }
     if candidates.is_some_and(|ids| ids.is_empty()) {
         return Ok(Vec::new());
     }

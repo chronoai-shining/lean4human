@@ -671,8 +671,8 @@ async fn detail(app: &App, s: &Search, hit: Hit<'_>) -> Result<Value> {
 
 #[utoipa::path(get,path="/api/v1/paper-discovery",operation_id="listPaperDiscovery",
 params(("locale"=Option<String>,Query),
-("q"=Option<String>,Query),
-("title"=Option<String>,Query),
+("q"=Option<String>,Query,description="An identifier or a literal phrase of whole words. An uninterrupted Chinese character sequence is one word. Requires search indexes."),
+("title"=Option<String>,Query,description="Case-insensitive whole words or a contiguous phrase in a published title. Punctuation is literal."),
 ("author"=Option<String>,Query),
 ("abstract"=Option<String>,Query),
 ("authorId"=Option<String>,Query),
@@ -706,7 +706,7 @@ params(("locale"=Option<String>,Query),
 ("facetCursor"=Option<String>,Query)),
 responses((status=200,description="Public works, exact total, nextCursor and requested facets. Each work includes metadata, metadataSource, matchKind, matchSource, requestedVersion, missing fields, matchedProblemCount and the first five matchedProblemIds. Repeat a group for OR, repeat author for AND. One problem must satisfy all problem groups. Facet counts exclude that group's current choices."),
 (status=400,description="Invalid query field or cursor."),(status=503,description="Public records unavailable.")))]
-// verus-boundary 59d261dbcff5f43cf9310224a2099eaf6538eddb03e42f02e8e9c35312693e4f Decode public filters and serialize the discovery page with its full candidate count.
+// verus-boundary 0e456365b7d9725be2adfde4b63bcf0887b0afc8317edee8d49fa813db1f336f Decode public filters and serialize the discovery page with its full candidate count.
 pub(in crate::papers) async fn list(
     State(app): State<App>,
     RawQuery(raw): RawQuery,
@@ -750,8 +750,8 @@ async fn listed(
 
 #[utoipa::path(get,path="/api/v1/paper-discovery/{id}",operation_id="readPaperDiscovery",
 params(("id"=String,Path),("locale"=Option<String>,Query),
-("q"=Option<String>,Query),
-("title"=Option<String>,Query),
+("q"=Option<String>,Query,description="An identifier or a literal phrase of whole words. An uninterrupted Chinese character sequence is one word. Requires search indexes."),
+("title"=Option<String>,Query,description="Case-insensitive whole words or a contiguous phrase in a published title. Punctuation is literal."),
 ("author"=Option<String>,Query),
 ("abstract"=Option<String>,Query),
 ("authorId"=Option<String>,Query),
@@ -785,7 +785,7 @@ params(("id"=String,Path),("locale"=Option<String>,Query),
 ("treeCursor"=Option<String>,Query)),
 responses((status=200,description="Public work, fixed sources, visible supplements and matching problems with tags and cross-work sources. Rounds, editions and matching problems are independently paged."),
 (status=400,description="Invalid query field."),(status=404,description="No matching public source."),(status=503,description="Public records unavailable.")))]
-// verus-boundary 0d7ae52f986c93519152970193e6ea9e1b4a17d3ed6006db2c4bbf3f08983243 Decode Axum query and path extractors and render the selected public work.
+// verus-boundary 1b11547169043bb6efd774444ce92875a283708611fea7e3c2c058a085d32131 Decode Axum query and path extractors and render the selected public work.
 pub(in crate::papers) async fn read(
     State(app): State<App>,
     Path(id): Path<String>,
@@ -868,7 +868,11 @@ mod tests {
             "background=open-as-of&facet=source",
         ] {
             let mut s = Search::parse(raw, false).unwrap();
-            let works = catalog::load(&app, &s, None, None).await.unwrap();
+            let mut reference = Search::parse(raw, false).unwrap();
+            reference.params.remove("q");
+            reference.params.remove("title");
+            reference.needle.clear();
+            let works = catalog::load(&app, &reference, None, None).await.unwrap();
             for _ in 0..2 {
                 let expected = browse(&s, &works).unwrap();
                 let (keys, count) = catalog::candidates(&app, &s).await.unwrap();
@@ -884,6 +888,13 @@ mod tests {
             }
         }
         let s = Search::parse("q=geometry&facet=category", false).unwrap();
+        assert!(matches!(
+            catalog::load(&app, &s, None, None).await,
+            Err(ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "paper_search_index_unavailable"
+            ))
+        ));
         let (keys, count) = catalog::candidates(&app, &s).await.unwrap();
         assert_eq!(keys.as_ref().map(Vec::len), Some(69));
         assert!(count.is_none());
