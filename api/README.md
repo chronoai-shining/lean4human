@@ -249,6 +249,50 @@ Use a regular file no larger than 16 KiB. All fields are optional. The interval 
 
 The API reads this file once at startup. Roll out a new service revision after editing it and check the next export from each replica. Image updates retain the existing file and path. Remove both to revert to environment settings alone.
 
+### Query API metrics with the chrono-cd skill
+
+Use the `chrono-cd` skill with read access to the intended environment. Give the agent the environment, service, time range and question. For example:
+
+> Use chrono-cd in read-only mode for the staging API. Discover its OTLP metrics. For the last hour, show the five-minute request counts by route and status, plus P95 and P99 by route. Compare the read and prepare phases for paper works. Report the time zone, sample counts, missing series and partial results.
+
+To reproduce the queries, use a signed-in NyxID CLI and `jq`. Set `PROJECT`, `APP`, `SERVICE` and `ORG_ID` from the selected deployment. Use the organization UUID for that environment. Run the following blocks in the same Bash session. The examples only read telemetry.
+
+```bash
+set -o pipefail
+base="api/v1/projects/${PROJECT:?}/apps/${APP:?}/telemetry"
+scope="org_id=${ORG_ID:?}"
+nyxid proxy request chrono-cd "$base/schema?$scope" --output json |
+  jq -r '.metrics.names[] | select(test("^(lean4human|http|db)[.]"))'
+
+api_metrics() {
+  local query
+  query=$(jq -rn --arg q "$1" '$q | @uri') || return 1
+  nyxid proxy request chrono-cd \
+    "$base/metrics?$scope&service=${SERVICE:?}&step=60s&query=$query" \
+    --output json |
+    jq '{partial, latest: [.series[] | {labels: .metric, sample: .values[-1]}]}'
+}
+```
+
+Use the exact names returned by the schema. For dotted names, match `__name__` and quote dotted labels. The helper shows the last available timestamp and value for each series. Check the timestamp for freshness. To inspect a whole window, retain `.values` instead of `.values[-1]` and supply URL-encoded RFC 3339 `start` and `end` parameters.
+
+```bash
+# Request counts by route and HTTP status over a rolling five minutes.
+api_metrics 'sum by ("http.route","http.response.status_code") (increase({__name__="http.server.request.duration_count","chrono.source"="otlp"}[5m]))'
+
+# Latency in seconds. Combine the replica buckets before taking each percentile.
+for quantile in 0.95 0.99; do
+  api_metrics "histogram_quantile($quantile, sum by (le,\"http.route\") (rate({__name__=\"http.server.request.duration_bucket\",\"chrono.source\"=\"otlp\"}[5m])))"
+done
+
+# Compare phases of the public works list.
+api_metrics 'histogram_quantile(0.95, sum by (le,phase) (rate({__name__="lean4human.api.phase.duration_bucket","chrono.source"="otlp",operation="paper_works"}[5m])))'
+```
+
+- Add the matcher `"http.response.status_code"="429"` inside the selector braces to isolate application rate limiting. Check load balancer telemetry separately for requests rejected upstream.
+- Compare percentiles with sample counts for the same route and window. Histogram percentiles are estimates. The read phase includes database waits.
+- Treat `partial=true` or missing samples as inconclusive. Check the environment, service, traffic and last export before widening the window. Avoid sharing raw responses, credentials or tenant identifiers.
+
 ### Instruments
 
 | Signal | Name | Attributes |
