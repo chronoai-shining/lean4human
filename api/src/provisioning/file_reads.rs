@@ -149,10 +149,20 @@ impl<'a> RedisFile<'a> {
 }
 
 impl FileRoutes {
-    // verus-boundary 364d8ecf232b300a9a04e36c54a53bbc3392411199703d33a9ec8b69b6cbd428 Reuse a scoped Redis hit before obtaining the MongoDB placement lease and fill only after this caller actually fetched successful GitHub bytes.
+    // verus-boundary ec84e2077696dfe9af1cd2245dc7ae970f85f91abb2da7b22e5c177db78c8bb8 Routes the installation-only pinned reader without any named target capability.
     pub(super) async fn read<F: Future<Output = Contents>>(
         &self,
         key: FileKey,
+        fetch: F,
+    ) -> Contents {
+        self.read_target(key, None, fetch).await
+    }
+
+    // verus-boundary e0680c4923d9ba3f581f4ecd1d4ac4dfb2f6b302dea62cf0ac2f1b2a514e9aad Reads scoped Redis once, then directs a delegated miss to its caller without sharing a mailbox or cache fill.
+    pub(super) async fn read_target<F: Future<Output = Contents>>(
+        &self,
+        key: FileKey,
+        target: Option<super::github::delegate::PublicFile>,
         fetch: F,
     ) -> Contents {
         let mut cache = self.cache.as_ref().map(|redis| RedisFile::new(redis, &key));
@@ -166,6 +176,23 @@ impl FileRoutes {
                 Ok(None) => {}
             }
         }
+        if let Some(target) = target {
+            let (isolated, fetch) = target.route(fetch).await;
+            if isolated {
+                return fetch.await;
+            }
+            return Box::pin(self.installation_miss(key, cache, fetch)).await;
+        }
+        Box::pin(self.installation_miss(key, cache, fetch)).await
+    }
+
+    // verus-boundary b0c4031bff248132ecae4ab29c0c0a2102961810685067ef7f74fdf8e7d1e3f9 Exchanges installation-only bytes through the placement mailbox and fills Redis only for a successful origin fetch.
+    async fn installation_miss(
+        &self,
+        key: FileKey,
+        cache: Option<RedisFile<'_>>,
+        fetch: impl Future<Output = Contents>,
+    ) -> Contents {
         let mut fetched = false;
         let result = {
             let origin = async {

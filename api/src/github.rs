@@ -4,6 +4,7 @@ use crate::{
         account_return, redirect, secret, sha256, valid_state, verified_browser_session, Browser,
         VerifiedBrowserSession,
     },
+    github_binding::GrantAction,
     identity::now,
     provisioning::github::{decode_for, FailureCode, FixedEndpoint},
 };
@@ -14,7 +15,6 @@ use axum::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine as _};
 use mongodb::{
     bson::{doc, oid::ObjectId, DateTime},
-    error::{ErrorKind, WriteFailure},
     options::IndexOptions,
     Collection, Database, IndexModel,
 };
@@ -51,12 +51,39 @@ pub(crate) struct Grant {
     pub(crate) expires_at: u64,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum GrantFailure {
+    Missing,
+    Expired,
+    RefreshFailed,
+    Unavailable,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct GrantLink {
-    github_id: String,
-    read_grant: String,
+    #[serde(flatten)]
+    identity: Identity,
+    read_grant: Option<String>,
     recheck: Option<String>,
+    #[serde(default)]
+    renew_requested: bool,
+    #[serde(default)]
+    refresh_claimed: bool,
+}
+
+// Only serialized into the authenticated ciphertext. Never returned to readers.
+#[derive(Serialize, Deserialize)]
+struct Renewable {
+    access_token: String,
+    access_expires_at: u64,
+    refresh_token: String,
+}
+
+struct Opened {
+    access: Grant,
+    refresh: Option<(String, u64)>,
+    action: GrantAction,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -69,10 +96,15 @@ struct SealedGrant {
 }
 
 impl OAuth {
-    // verus-boundary 9ee0977064f80e98b1215c4e1ebbb59683c30e6d556b19253abb82e50f94cc25 Derives a dedicated ChaCha20-Poly1305 key using HMAC-SHA256 with domain separation.
-    fn grant_key(&self) -> Option<aead::LessSafeKey> {
+    // verus-boundary ffc3d589d1a9f40cc7db96e8e27744e867411b95a2f79196ed42ebe55382a445 Derives a dedicated ChaCha20-Poly1305 key using HMAC-SHA256 with domain separation.
+    fn grant_key(&self, renewable: bool) -> Option<aead::LessSafeKey> {
         let key = hmac::Key::new(hmac::HMAC_SHA256, self.secret.as_bytes());
-        let material = hmac::sign(&key, b"lean4human:github:delegated-read:v1");
+        let purpose: &[u8] = if renewable {
+            b"lean4human:github:delegated-renew:v1"
+        } else {
+            b"lean4human:github:delegated-read:v1"
+        };
+        let material = hmac::sign(&key, purpose);
         Some(aead::LessSafeKey::new(
             aead::UnboundKey::new(&aead::CHACHA20_POLY1305, material.as_ref()).ok()?,
         ))
@@ -99,19 +131,44 @@ impl OAuth {
         )
     }
 
-    // verus-boundary 8c38db46e9cfd471f1b75d5b395c56c47b53b86b37c1cd5beaa3b4b6f49489a6 Seals the bearer with ring using a fresh random nonce as the namespaced MongoDB grant ID.
+    // verus-boundary 8a654bdf4e3bd3737cf5c85f7f40452c3d54ce50a524a5d0d4492cf9f8c5f5fa Seals either a short bearer or a renewable pair using refresh_lifetime, a random nonce and purpose-specific authenticated encryption.
     fn seal_grant(
         &self,
         issuer: &str,
         subject: &str,
         github_id: &str,
-        token: String,
-        expires_at: DateTime,
+        token: Token,
+        issued: u64,
+        renew: bool,
     ) -> Option<SealedGrant> {
+        let access_ttl = github_binding::grant_lifetime(true, token.expires_in);
+        let refresh_ttl = github_binding::refresh_lifetime(
+            renew,
+            token
+                .refresh_token
+                .as_ref()
+                .is_some_and(|v| github_binding::oauth_token(true, v.as_bytes())),
+            access_ttl,
+            token.refresh_token_expires_in,
+        );
+        let (kind, mut bytes, ttl) = if refresh_ttl > 0 {
+            let pair = Renewable {
+                access_token: token.access_token,
+                access_expires_at: issued.checked_add(access_ttl)?,
+                refresh_token: token.refresh_token?,
+            };
+            ("renew", serde_json::to_vec(&pair).ok()?, refresh_ttl)
+        } else {
+            ("read", token.access_token.into_bytes(), access_ttl)
+        };
+        let expires_at = DateTime::from_millis(
+            i64::try_from(issued.checked_add(ttl)?)
+                .ok()?
+                .checked_mul(1000)?,
+        );
         let mut nonce = [0; aead::NONCE_LEN];
         SystemRandom::new().fill(&mut nonce).ok()?;
-        let mut bytes = token.into_bytes();
-        self.grant_key()?
+        self.grant_key(refresh_ttl > 0)?
             .seal_in_place_append_tag(
                 aead::Nonce::assume_unique_for_key(nonce),
                 self.grant_aad(issuer, subject, github_id, expires_at),
@@ -119,36 +176,64 @@ impl OAuth {
             )
             .ok()?;
         Some(SealedGrant {
-            fingerprint: format!("read:{}", B64.encode(nonce)),
+            fingerprint: format!("{kind}:{}", B64.encode(nonce)),
             expires_at,
             ciphertext: B64.encode(bytes),
         })
     }
 
-    // verus-boundary adbf87421bdd065ed4c8d3d026c6f4dde6780befb54db27cb450beb17114cc70 Opens the authenticated bearer for this exact binding and applies unexpired at the time of decryption.
+    // verus-boundary e539e26476b92f90b68eb6422dd50b30b6907bb1a0765fe8e7bab2d07d79dde1 Authenticates the linked principal and token purpose, decodes the encrypted payload and passes deadlines to grant_action.
     fn open_grant(
         &self,
         issuer: &str,
         subject: &str,
-        github_id: String,
+        link: &GrantLink,
         sealed: SealedGrant,
-    ) -> Option<Grant> {
-        let nonce = B64.decode(sealed.fingerprint.strip_prefix("read:")?).ok()?;
+        now: u64,
+    ) -> Option<Opened> {
+        let (kind, encoded) = sealed.fingerprint.split_once(':')?;
+        let renewable = match kind {
+            "read" => false,
+            "renew" if link.renew_requested => true,
+            _ => return None,
+        };
+        let github_id = &link.identity.github_id;
+        let nonce = B64.decode(encoded).ok()?;
         let mut bytes = B64.decode(sealed.ciphertext).ok()?;
         let token = self
-            .grant_key()?
+            .grant_key(renewable)?
             .open_in_place(
                 aead::Nonce::try_assume_unique_for_key(&nonce).ok()?,
-                self.grant_aad(issuer, subject, &github_id, sealed.expires_at),
+                self.grant_aad(issuer, subject, github_id, sealed.expires_at),
                 &mut bytes,
             )
             .ok()?;
-        let expires_at = u64::try_from(sealed.expires_at.timestamp_millis() / 1_000).ok()?;
-        crate::auth_policy::unexpired(expires_at, now()).then_some(Grant {
-            github_id,
-            token: String::from_utf8(token.to_vec()).ok()?,
-            fingerprint: sealed.fingerprint,
-            expires_at,
+        let deadline = u64::try_from(sealed.expires_at.timestamp_millis() / 1_000).ok()?;
+        let (token, expires_at, refresh) = if renewable {
+            let pair: Renewable = serde_json::from_slice(token).ok()?;
+            (
+                pair.access_token,
+                pair.access_expires_at,
+                Some((pair.refresh_token, deadline)),
+            )
+        } else {
+            (String::from_utf8(token.to_vec()).ok()?, deadline, None)
+        };
+        Some(Opened {
+            action: github_binding::grant_action(
+                now,
+                expires_at,
+                if renewable { deadline } else { 0 },
+                link.recheck.is_some(),
+                link.refresh_claimed,
+            ),
+            access: Grant {
+                github_id: github_id.clone(),
+                token,
+                fingerprint: sealed.fingerprint,
+                expires_at,
+            },
+            refresh,
         })
     }
 }
@@ -159,15 +244,17 @@ struct Provider {
     mock_provider: Option<(reqwest::Client, Url)>,
 }
 
-// verus-boundary fb6142dca85ce8db1a90450b6979c5c5d7acc323d1f9d0bdb133ee7635552984 Configures reqwest redirect handling and an eight-second network timeout for GitHub.
+// verus-boundary 14a7ae1afa8d35bf8fa27e98938782a35aa007a7788bf9613867a37d97b05b56 Disables redirects and automatic retries for GitHub OAuth exchanges and sets an eight-second timeout.
 fn provider_client() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
         .timeout(Duration::from_secs(8))
 }
 
 enum AuthorizationOperation {
     ExchangeToken,
+    RefreshToken,
     ReadUser,
 }
 
@@ -198,7 +285,7 @@ impl Provider {
         github_binding::token_check(response.status().as_u16())
     }
 
-    // verus-boundary 0925ab1bfa5e37ec473d11f36372d132e833ccf27220fc01c8414295aea01316 Executes the GitHub token or user request, records its endpoint in response extensions and decodes the provider response.
+    // verus-boundary 2b6d57e06f3785934332496dab7dc67bcc421c9631e7fa67b7759cc01ad82f49 Executes the GitHub token or user request, records its endpoint in response extensions and decodes the provider response.
     async fn json<T: DeserializeOwned>(
         &self,
         request: reqwest::RequestBuilder,
@@ -208,6 +295,11 @@ impl Provider {
         let (operation, method, endpoint) = match operation {
             AuthorizationOperation::ExchangeToken => (
                 "exchangeUserToken",
+                Method::POST,
+                "/login/oauth/access_token",
+            ),
+            AuthorizationOperation::RefreshToken => (
+                "refreshUserToken",
                 Method::POST,
                 "/login/oauth/access_token",
             ),
@@ -271,10 +363,18 @@ pub(crate) struct Binding {
 }
 
 #[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 #[schema(as = GitHubBindingStatus)]
 pub(crate) struct Status {
     enabled: bool,
     identity: Option<Identity>,
+    /// none, temporary, renewable, expired or unavailable. Reading this never refreshes a grant.
+    delegation: &'static str,
+    renew_requested: bool,
+    /// Unix seconds.
+    access_expires_at: Option<u64>,
+    /// Unix seconds. Only present for an issued, usable refresh credential.
+    refresh_expires_at: Option<u64>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -294,6 +394,8 @@ struct Flow {
     lang: Option<String>,
     #[serde(default)]
     delegate: bool,
+    #[serde(default)]
+    renew: bool,
     expires_at: DateTime,
 }
 
@@ -303,10 +405,12 @@ pub(crate) struct GitHub {
     db: Database,
     identities: OnceCell<Collection<Identity>>,
     flows: OnceCell<Collection<Flow>>,
+    #[cfg(test)]
+    grant_clock: std::sync::atomic::AtomicU64,
 }
 
 impl GitHub {
-    // verus-boundary 74c9375de8af309a30d317b68ba4f5e7ab93904467220118d65cc2cf00fe28a5 Reads the two OAuth settings, applies credentials to their presence and constructs the HTTPS provider with the browser callback.
+    // verus-boundary 2c2bdbe64514f8bd6f9700673032e74094dea16460f585561f3b5a03a2ce12c2 Reads the two OAuth settings, applies credentials to their presence and constructs the HTTPS provider with the browser callback.
     pub(crate) fn new(
         env: &Settings,
         browser: Option<&Browser>,
@@ -348,14 +452,17 @@ impl GitHub {
             db: db.clone(),
             identities: OnceCell::new(),
             flows: OnceCell::new(),
+            #[cfg(test)]
+            grant_clock: Default::default(),
         })
     }
 
-    // verus-boundary 0d4647dc5c453a2d2c536e901a3fc99d0ff6bbb13921c4c85fa706f63c6a57d5 Lazily creates MongoDB's unique issuer/subject and GitHub account indexes.
+    // verus-boundary c2c2b614f03a896a220c7947589e126603febbebdbd3515bb3798143c133b262 Lazily creates MongoDB's unique issuer/subject and GitHub account indexes.
     async fn identities(&self) -> Result<&Collection<Identity>> {
         self.identities
             .get_or_try_init(|| async {
-                let collection = self.db.collection("githubIdentities");
+                let collection = crate::store::durable_collection(&self.db, "githubIdentities")
+                    .clone_with_type();
                 collection
                     .create_indexes([
                         IndexModel::builder()
@@ -426,42 +533,197 @@ impl GitHub {
             .await?)
     }
 
-    // verus-boundary 0da6f87178d7d684f420c60f0b26dc19a9752622e8b42f683cc58209b6ed95ec Reads the current link and its unexpired ciphertext with MongoDB, authenticating the link in open_grant.
-    pub(crate) async fn grant(&self, issuer: &str, subject: &str) -> Option<Grant> {
-        let oauth = self.oauth.as_ref()?;
-        let link = self
-            .db
-            .collection::<GrantLink>("githubIdentities")
-            .find_one(doc! {"issuer": issuer, "subject": subject, "readGrant": {"$type": "string"}})
-            .await
-            .ok()??;
-        let sealed = self
-            .db
-            .collection::<SealedGrant>("githubOAuthStates")
-            .find_one(doc! {"_id": &link.read_grant, "expiresAt": {"$gt": DateTime::now()}})
-            .await
-            .ok()??;
-        let grant = oauth.open_grant(issuer, subject, link.github_id, sealed)?;
-        if let Some(recheck) = link.recheck {
-            if !self
-                .provider
-                .as_ref()?
-                .valid_token(oauth, &grant.token)
-                .await?
-            {
-                self.invalidate(&grant).await;
-                return None;
-            }
-            // A new delivery, link change or new authorization supersedes this result.
-            let updated = self.identities().await.ok()?.update_one(
-                doc! {"issuer": issuer, "subject": subject, "readGrant": &grant.fingerprint, "recheck": recheck},
-                doc! {"$unset": {"recheck": ""}}
-            ).await.ok()?;
-            if updated.matched_count != 1 {
-                return None;
+    // verus-boundary 79179aa542ff6d48e22613a614f342beb910976dc2632a387fd9b64bbbec4c67 Reads the deployment clock or the controlled OAuth clock in a test replica.
+    fn grant_time(&self) -> u64 {
+        #[cfg(test)]
+        {
+            let at = self.grant_clock.load(std::sync::atomic::Ordering::Relaxed);
+            if at != 0 {
+                return at;
             }
         }
-        Some(grant)
+        now()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_grant_time(&self, at: u64) {
+        self.grant_clock
+            .store(at, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    // verus-boundary 2aa8f32ba1197f7d60117eab595b46a4346fb94786ae68576504ceaa90c074c6 Uses MongoDB's existing OAuth TTL collection with durable receipts for ciphertext rotation.
+    fn grants(&self) -> Collection<SealedGrant> {
+        crate::store::durable_collection(&self.db, "githubOAuthStates").clone_with_type()
+    }
+
+    // verus-boundary b98d32077b0d1a0d764a1f5803262c03613325bee2e93cfd5cfe826233033794 Reads an exact principal from the indexed binding collection, including its current grant version.
+    async fn link(&self, issuer: &str, subject: &str) -> Result<Option<GrantLink>> {
+        Ok(self
+            .identities()
+            .await?
+            .clone_with_type::<GrantLink>()
+            .find_one(doc! {"issuer":issuer, "subject":subject})
+            .await?)
+    }
+
+    // verus-boundary 4afc598a2375d0ca22e01a917a4acf9f81a1beecab12deab2c02faad0708a50a Reads the referenced ciphertext and supplies the current link and clock to open_grant and grant_action.
+    async fn open(
+        &self,
+        issuer: &str,
+        subject: &str,
+        link: &GrantLink,
+    ) -> std::result::Result<Opened, GrantFailure> {
+        use GrantFailure::*;
+        let version = link.read_grant.as_ref().ok_or(Missing)?;
+        let oauth = self.oauth.as_ref().ok_or(Unavailable)?;
+        let sealed = self
+            .grants()
+            .find_one(doc! {"_id":version,"expiresAt":{"$gt":DateTime::now()}})
+            .await
+            .map_err(|_| Unavailable)?
+            .ok_or(Expired)?;
+        oauth
+            .open_grant(issuer, subject, link, sealed, self.grant_time())
+            .ok_or(Unavailable)
+    }
+
+    // verus-boundary bd9590907f25645b0d157ae5e8799913a198bd7ff5dba9da088fa05e6106943b Executes grant_action's selected I/O and accepts GitHub checks only for the unchanged recheck nonce and grant version.
+    pub(crate) async fn grant(
+        &self,
+        issuer: &str,
+        subject: &str,
+    ) -> std::result::Result<Grant, GrantFailure> {
+        use GrantFailure::*;
+        self.oauth.as_ref().ok_or(Missing)?;
+        let link = self
+            .link(issuer, subject)
+            .await
+            .map_err(|_| Unavailable)?
+            .ok_or(Missing)?;
+        let opened = self.open(issuer, subject, &link).await?;
+        let grant = opened.access;
+        match opened.action {
+            GrantAction::Expired => Err(Expired),
+            GrantAction::Suspended => Err(Unavailable),
+            GrantAction::Claimed => Err(RefreshFailed),
+            GrantAction::Use => Ok(grant),
+            GrantAction::Refresh => {
+                let (refresh, deadline) = opened.refresh.ok_or(Expired)?;
+                self.rotate(issuer, subject, &grant, refresh, deadline)
+                    .await
+            }
+            GrantAction::Recheck => {
+                let oauth = self.oauth.as_ref().ok_or(Unavailable)?;
+                let provider = self.provider.as_ref().ok_or(Unavailable)?;
+                if !provider
+                    .valid_token(oauth, &grant.token)
+                    .await
+                    .ok_or(Unavailable)?
+                {
+                    self.invalidate(&grant).await;
+                    return Err(Missing);
+                }
+                let updated = self.identities().await.map_err(|_| Unavailable)?.update_one(
+                    doc! {"issuer": issuer, "subject": subject, "readGrant": &grant.fingerprint, "recheck": link.recheck},
+                    doc! {"$unset": {"recheck": ""}}
+                ).await.map_err(|_| Unavailable)?;
+                if !github_binding::version_matched(updated.matched_count)
+                    || !crate::auth_policy::unexpired(grant.expires_at, self.grant_time())
+                {
+                    return Err(Unavailable);
+                }
+                Ok(grant)
+            }
+        }
+    }
+
+    // verus-boundary 554ca660468d5440dda1718e0faad719519163e2fc35377a3df7f1fcd113fd08 Claims one version with a majority MongoDB write, exchanges it once and publishes the sealed successor only on a matching version receipt.
+    async fn rotate(
+        &self,
+        issuer: &str,
+        subject: &str,
+        old: &Grant,
+        refresh: String,
+        deadline: u64,
+    ) -> std::result::Result<Grant, GrantFailure> {
+        use GrantFailure::*;
+        let oauth = self.oauth.as_ref().ok_or(Unavailable)?;
+        let provider = self.provider.as_ref().ok_or(Unavailable)?;
+        let identities = self.identities().await.map_err(|_| Unavailable)?;
+        let mut version = doc! {
+            "issuer":issuer, "subject":subject, "githubId":&old.github_id,
+            "readGrant":&old.fingerprint, "renewRequested":true,
+            "recheck":{"$exists":false}, "refreshClaimed":{"$exists":false}
+        };
+        // No lease or retry. A lost reply may mean GitHub already consumed the token.
+        let claim = identities
+            .update_one(version.clone(), doc! {"$set":{"refreshClaimed":true}})
+            .await
+            .map_err(|_| Unavailable)?;
+        if !github_binding::version_matched(claim.matched_count) {
+            return Err(Unavailable);
+        }
+        let issued = self.grant_time();
+        if !crate::auth_policy::unexpired(deadline, issued) {
+            return Err(Expired);
+        }
+        let request = provider
+            .http
+            .post("https://github.com/login/oauth/access_token")
+            .header("accept", "application/json")
+            .form(&[
+                ("client_id", oauth.client.as_str()),
+                ("client_secret", &oauth.secret),
+                ("grant_type", "refresh_token"),
+                ("refresh_token", &refresh),
+            ]);
+        let token: Token = provider
+            .json(request, AuthorizationOperation::RefreshToken)
+            .await
+            .map_err(|_| RefreshFailed)?;
+        let identity = token_identity(provider, &token)
+            .await
+            .map_err(|_| RefreshFailed)?;
+        let expires_at = issued
+            .checked_add(github_binding::grant_lifetime(true, token.expires_in))
+            .ok_or(RefreshFailed)?;
+        if !github_binding::valid_rotation(
+            token.refresh_token.as_deref() != Some(refresh.as_str())
+                && token.access_token != old.token,
+            identity.github_id == old.github_id,
+            crate::auth_policy::unexpired(expires_at, self.grant_time()),
+        ) {
+            return Err(RefreshFailed);
+        }
+        let access = token.access_token.clone();
+        let successor = oauth
+            .seal_grant(issuer, subject, &old.github_id, token, issued, true)
+            .ok_or(RefreshFailed)?;
+        self.grants()
+            .insert_one(&successor)
+            .await
+            .map_err(|_| RefreshFailed)?;
+        version.insert("refreshClaimed", true);
+        let receipt = identities
+            .update_one(
+                version,
+                doc! {
+                    "$set":{"readGrant": &successor.fingerprint}, "$unset":{"refreshClaimed":""}
+                },
+            )
+            .await
+            .map_err(|_| RefreshFailed)?;
+        if !github_binding::version_matched(receipt.matched_count) {
+            self.discard(&successor.fingerprint).await;
+            return Err(Unavailable);
+        }
+        self.discard(&old.fingerprint).await;
+        Ok(Grant {
+            github_id: old.github_id.clone(),
+            token: access,
+            fingerprint: successor.fingerprint,
+            expires_at,
+        })
     }
 
     // verus-boundary 37031f26de3c5ff9dcef9f7a84c356b2246093e9cb606c729c2a2bbdc38ccb25 Verifies the sender via revocation and suspends the linked GitHub grant in MongoDB before acknowledging the callback.
@@ -490,16 +752,45 @@ impl GitHub {
         Ok(StatusCode::NO_CONTENT)
     }
 
-    // verus-boundary 2c2219c963a01239e45df358bb5f7ac16dd5253280cf8e202e34c80c2e02f6af Deletes only the rejected ciphertext by its unique MongoDB ID, preserving later authorizations.
+    // verus-boundary 4db0bed9c0de27bca87e42a0fb54c88ca9cb703ac312238d628ff566e94bb3c1 Cancels only the rejected GitHub account and version, including a concurrent refresh claim.
     pub(crate) async fn invalidate(&self, grant: &Grant) {
         if self
-            .db
-            .collection::<SealedGrant>("githubOAuthStates")
-            .delete_one(doc! {"_id": &grant.fingerprint})
+            .stop(doc! {"githubId": &grant.github_id, "readGrant": &grant.fingerprint})
             .await
             .is_err()
         {
             tracing::warn!(event = "github_grant_invalidation_failed");
+        }
+    }
+
+    // verus-boundary 4fbe3342bb60d5633c5d8b8057cb63e2b8513f969e57bd01eac01a7e761c9403 Detaches the matched grant in one MongoDB operation and removes its previous ciphertext.
+    async fn stop(&self, filter: mongodb::bson::Document) -> Result<()> {
+        let prior = self
+            .identities()
+            .await?
+            .clone_with_type::<GrantLink>()
+            .find_one_and_update(
+                filter,
+                doc! {"$unset": {
+                    "readGrant":"", "recheck":"", "renewRequested":"", "refreshClaimed":""
+                }},
+            )
+            .await?;
+        if let Some(version) = prior.and_then(|link| link.read_grant) {
+            self.discard(&version).await;
+        }
+        Ok(())
+    }
+
+    // verus-boundary 37a9126929d9d03fe154d8ba64dc8dc1871d37922a367cae9371484f75693250 Deletes a detached MongoDB ciphertext by its random ID. The existing TTL index bounds retention on failure.
+    async fn discard(&self, version: &str) {
+        if self
+            .grants()
+            .delete_one(doc! {"_id":version})
+            .await
+            .is_err()
+        {
+            tracing::warn!(event = "github_grant_cleanup_failed");
         }
     }
 
@@ -510,46 +801,49 @@ impl GitHub {
         provider.mock_provider = Some((http, base.clone()));
     }
 
-    // verus-boundary d7809dbcc2c1acdbd9d719ff0bbdc0a2ecefceb5ba4bdca65b84ad948a73ad9f Upserts the exact principal/account pair and resolves a MongoDB duplicate-key race by updating the same pair.
+    // verus-boundary a76c44ff3c8092afa7f2b16f05c9a5694eb1810a908a29fabc0fa19211a94a08 Upserts the exact principal/account pair and resolves a MongoDB duplicate-key race by updating the same pair.
     async fn bind(
         &self,
         session: &VerifiedBrowserSession,
         identity: Identity,
         grant: Option<SealedGrant>,
+        renew: bool,
     ) -> Result<()> {
-        let collection = self.identities().await?;
+        let collection = self.identities().await?.clone_with_type::<GrantLink>();
         let mut exact = principal(session);
         exact.insert("githubId", identity.github_id);
         // Only the link makes this ciphertext usable. Unreferenced rows expire
         // under the existing OAuth TTL even if the binding write is interrupted.
-        let update = if let Some(grant) = grant {
-            self.db
-                .collection::<SealedGrant>("githubOAuthStates")
-                .insert_one(&grant)
-                .await?;
-            doc! {"$set": {"login": identity.login, "readGrant": grant.fingerprint}, "$unset": {"recheck": ""}}
+        let update = if let Some(grant) = &grant {
+            self.grants().insert_one(grant).await?;
+            doc! {"$set": {"login": identity.login, "readGrant": &grant.fingerprint, "renewRequested":renew},
+            "$unset": {"recheck": "", "refreshClaimed":""}}
         } else {
-            doc! {"$set": {"login": identity.login}, "$unset": {"readGrant": "", "recheck": ""}}
+            doc! {"$set": {"login": identity.login}, "$unset": {"readGrant": "", "recheck": "", "refreshClaimed":"", "renewRequested":""}}
         };
-        match collection
-            .update_one(exact.clone(), update.clone())
+        let prior = match collection
+            .find_one_and_update(exact.clone(), update.clone())
             .upsert(true)
             .await
         {
-            Ok(_) => Ok(()),
-            Err(error)
-                if matches!(error.kind.as_ref(),
-                    ErrorKind::Write(WriteFailure::WriteError(error)) if error.code == 11000
-                ) =>
-            {
+            Ok(link) => link,
+            Err(error) if crate::store::duplicate_key(&error) => {
                 // A concurrent insert of this exact pair may have won. Refresh only that pair.
-                if collection.update_one(exact, update).await?.matched_count == 1 {
-                    return Ok(());
+                let prior = collection.find_one_and_update(exact, update).await?;
+                if prior.is_none() {
+                    if let Some(grant) = grant {
+                        self.discard(&grant.fingerprint).await;
+                    }
+                    return Err(ApiError(StatusCode::CONFLICT, "github_identity_conflict"));
                 }
-                Err(ApiError(StatusCode::CONFLICT, "github_identity_conflict"))
+                prior
             }
-            Err(error) => Err(error.into()),
+            Err(error) => return Err(error.into()),
+        };
+        if let Some(version) = prior.and_then(|link| link.read_grant) {
+            self.discard(&version).await;
         }
+        Ok(())
     }
 }
 
@@ -558,10 +852,14 @@ fn principal(session: &VerifiedBrowserSession) -> mongodb::bson::Document {
     doc! {"issuer": &session.issuer, "subject": &session.subject}
 }
 
-// verus-boundary e3a0738430c433813475835c5a0fcf21dc14dc324adff9dca90022c70e63bda8 Registers the status, unlink, authorization start and callback methods in Axum.
+// verus-boundary 35973bca0ffa8c2de73a2f7ad35a94febac7c7d6bbeedf62e4b8182b3feec9b4 Registers the status, unlink, authorization start and callback methods in Axum.
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/auth/github/identity", get(status).delete(unlink))
+        .route(
+            "/api/auth/github/delegation",
+            axum::routing::delete(stop_delegation),
+        )
         .route("/api/auth/github/start", post(start))
         .route(CALLBACK, get(callback).head(|| async { METHOD }))
 }
@@ -571,13 +869,57 @@ pub fn routes() -> Router<App> {
     responses((status = 200, description = "GitHub linking status and the current linked account", body = Status), (status = 401, description = "NyxID sign-in required"),
         (status = 409, description = "Current subject does not match the expected subject"),
         (status = 503, description = "Database unavailable")))]
-// verus-boundary a7b9bce3f1381886abd7c3f194da7bf7a54e1541d473d2b35cdd0ed4f7d85e0f Reads the verified browser session and its stored identity for the JSON status response.
+// verus-boundary 045dd8792e9203285108a4f8372bbe358b88ac8f8d264a9baf4155f25168e547 Reads the browser principal and reports delegation_status without token exchange or revocation checks.
 pub(crate) async fn status(State(app): State<App>, headers: HeaderMap) -> Result<Json<Status>> {
     let (_, session) = verified_browser_session(&app, &headers)?;
-    Ok(Json(Status {
+    let mut status = Status {
         enabled: app.github.oauth.is_some(),
-        identity: app.github.identity(&session).await?,
-    }))
+        identity: None,
+        delegation: "none",
+        renew_requested: false,
+        access_expires_at: None,
+        refresh_expires_at: None,
+    };
+    if let Some(link) = app.github.link(&session.issuer, &session.subject).await? {
+        status.renew_requested = link.renew_requested;
+        status.delegation = match app
+            .github
+            .open(&session.issuer, &session.subject, &link)
+            .await
+        {
+            Ok(opened) => {
+                status.access_expires_at = Some(opened.access.expires_at);
+                status.refresh_expires_at = opened.refresh.map(|(_, deadline)| deadline);
+                github_binding::delegation_status(
+                    opened.action,
+                    status.refresh_expires_at.is_some(),
+                )
+            }
+            Err(GrantFailure::Missing) => "none",
+            Err(GrantFailure::Expired) => "expired",
+            Err(_) => "unavailable",
+        };
+        status.identity = Some(link.identity);
+    }
+    Ok(Json(status))
+}
+
+/// Stop delegated reads and renewal without deleting the verified GitHub identity.
+#[utoipa::path(delete, path = "/api/auth/github/delegation", security(("BrowserSession" = [])),
+    responses((status = 204, description = "Delegation absent"),
+        (status = 401, description = "NyxID sign-in required"),
+        (status = 403, description = "Origin does not match PUBLIC_BASE_URL"),
+        (status = 409, description = "Current subject does not match the expected subject"),
+        (status = 503, description = "Database unavailable")))]
+// verus-boundary fe0e526bb56d38a8db6723fba43a59a965e2c9b4284d9c9913312ba87b5d2f8a Verifies the browser session and Origin before detaching the current principal's grant.
+pub(crate) async fn stop_delegation(
+    State(app): State<App>,
+    headers: HeaderMap,
+) -> Result<StatusCode> {
+    let (browser, session) = verified_browser_session(&app, &headers)?;
+    browser.origin(&headers)?;
+    app.github.stop(principal(&session)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Remove the signed-in user's GitHub link.
@@ -587,15 +929,20 @@ pub(crate) async fn status(State(app): State<App>, headers: HeaderMap) -> Result
         (status = 403, description = "Origin does not match PUBLIC_BASE_URL"),
         (status = 409, description = "Current subject does not match the expected subject"),
         (status = 503, description = "Database unavailable")))]
-// verus-boundary f2b641b4db2fbf7005cc8c5bbb82854c64583f9df54b704d07d8c31e0e62b4cf Checks the request Origin and deletes this session principal's MongoDB link.
+// verus-boundary 37d794e5d0dd074c257b2fbaf51dac6721ff9c727e5bbea86a3ffaf43acc590a Checks the request Origin and deletes this session principal's MongoDB link.
 pub(crate) async fn unlink(State(app): State<App>, headers: HeaderMap) -> Result<StatusCode> {
     let (browser, session) = verified_browser_session(&app, &headers)?;
     browser.origin(&headers)?;
-    app.github
+    let prior = app
+        .github
         .identities()
         .await?
-        .delete_one(principal(&session))
+        .clone_with_type::<GrantLink>()
+        .find_one_and_delete(principal(&session))
         .await?;
+    if let Some(version) = prior.and_then(|link| link.read_grant) {
+        app.github.discard(&version).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -604,18 +951,21 @@ pub(crate) struct StartQuery {
     lang: Option<String>,
     #[serde(default)]
     delegate: bool,
+    #[serde(default)]
+    renew: bool,
 }
 
 /// Start GitHub App user authorization for the current browser session.
 #[utoipa::path(post, path = "/api/auth/github/start", security(("BrowserSession" = [])),
     params(("lang" = Option<String>, Query, description = "Account page locale for the return redirect"),
-        ("delegate" = Option<bool>, Query, description = "Authorize short-lived GitHub reads for this user")),
+        ("delegate" = Option<bool>, Query, description = "Authorize GitHub reads for this user"),
+        ("renew" = Option<bool>, Query, description = "With delegate=true, request offline_access for renewal on eligible reads")),
     responses((status = 200, description = "GitHub authorization URL for the current browser session", body = Authorization),
         (status = 401, description = "NyxID sign-in required"),
         (status = 403, description = "Origin does not match PUBLIC_BASE_URL"),
         (status = 409, description = "Current subject does not match the expected subject"),
         (status = 503, description = "GitHub authorization or database unavailable")))]
-// verus-boundary 46f97c3e8f28235a1733034e6ce551f67f3a6f85ff1a3ef99611f257188a065b Builds GitHub's PKCE URL and inserts its verifier, state hash, session and flow_language into MongoDB.
+// verus-boundary 80d1c4c79a2ac49718e7f2b42cbd90994f017be2c07d6a9072bc2fccad42e6e9 Builds GitHub's PKCE URL and inserts its verifier, state hash, session and flow_language into MongoDB.
 pub(crate) async fn start(
     State(app): State<App>,
     headers: HeaderMap,
@@ -626,6 +976,7 @@ pub(crate) async fn start(
     let oauth = app.github.oauth.as_ref().ok_or(UNAVAILABLE)?;
     let state = secret();
     let verifier = secret();
+    let renew = github_binding::renewal_consent(query.delegate, query.renew);
     let mut url = Url::parse(AUTHORIZE).expect("GitHub authorize URL");
     url.query_pairs_mut().extend_pairs([
         ("client_id", oauth.client.as_str()),
@@ -634,6 +985,9 @@ pub(crate) async fn start(
         ("code_challenge", &sha256(&verifier)),
         ("code_challenge_method", "S256"),
     ]);
+    if renew {
+        url.query_pairs_mut().append_pair("scope", "offline_access");
+    }
     app.github
         .flows()
         .await?
@@ -642,6 +996,7 @@ pub(crate) async fn start(
             session: session.fingerprint,
             verifier,
             delegate: query.delegate,
+            renew,
             lang: crate::auth_policy::flow_language(query.lang.as_deref()).map(str::to_owned),
             expires_at: DateTime::from_millis((now() + FLOW_LIFETIME) as i64 * 1000),
         })
@@ -662,7 +1017,7 @@ pub(crate) struct CallbackQuery {
 #[utoipa::path(get, path = "/api/auth/github/callback", security(("BrowserSession" = [])),
     params(("state" = String, Query), ("code" = Option<String>, Query), ("error" = Option<String>, Query)),
     responses((status = 302, description = "Redirect to the account page with the authorization outcome")))]
-// verus-boundary d05e8848f857f0d998c52bc8bbdcaf02b575f81cb3269a09159de5b098e69de4 Atomically consumes the browser's unexpired state, exchanges the code and redirects using callback and binding_result.
+// verus-boundary 1c426011181e52f374a7430769f8c7ee9df5e898ed0599d1311db4799ad825f6 Atomically consumes the browser's unexpired state, exchanges the code and redirects using callback and binding_result.
 pub(crate) async fn callback(
     State(app): State<App>,
     headers: HeaderMap,
@@ -713,26 +1068,26 @@ pub(crate) async fn callback(
         github_binding::Callback::Failed => return account(lang, "failed"),
     };
     let result = async {
-        let issued = now();
+        let issued = app.github.grant_time();
         let (identity, token) = fetch_identity(oauth, provider, code, &flow.verifier).await?;
         let ttl = github_binding::grant_lifetime(flow.delegate, token.expires_in);
         let grant = if ttl == 0 {
             None
         } else {
-            let expires_at = DateTime::from_millis(((issued + ttl) * 1000) as i64);
             Some(
                 oauth
                     .seal_grant(
                         &session.issuer,
                         &session.subject,
                         &identity.github_id,
-                        token.access_token,
-                        expires_at,
+                        token,
+                        issued,
+                        flow.renew,
                     )
                     .ok_or(UNAVAILABLE)?,
             )
         };
-        app.github.bind(&session, identity, grant).await
+        app.github.bind(&session, identity, grant, flow.renew).await
     }
     .await;
     let marker = github_binding::binding_result(result.err().map(|error| error.0.as_u16()));
@@ -744,6 +1099,8 @@ struct Token {
     access_token: String,
     token_type: String,
     expires_in: Option<u64>,
+    refresh_token: Option<String>,
+    refresh_token_expires_in: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -752,7 +1109,7 @@ struct GitHubUser {
     login: String,
 }
 
-// verus-boundary 63ffe1b6084142543ac95d3ddc78c5ed1b7222ecdff98235bffd6b6d18778880 Exchanges the code over HTTPS, validates bearer bytes with oauth_token and checks the GitHub user with verified_identity.
+// verus-boundary 4f7243fad91c28ad3af01df9af7b84fb25c960f14cbab5048a2c840de0a41b65 Exchanges a one-time PKCE code over HTTPS and passes the reply to token_identity.
 async fn fetch_identity(
     oauth: &OAuth,
     provider: &Provider,
@@ -773,6 +1130,11 @@ async fn fetch_identity(
     let token: Token = provider
         .json(exchange, AuthorizationOperation::ExchangeToken)
         .await?;
+    Ok((token_identity(provider, &token).await?, token))
+}
+
+// verus-boundary ec5940b80b5f00568559913de9cf43d3dae700955250f74b7c5c65e4007943b0 Validates oauth_token and fetches the GitHub numeric account over HTTPS for verified_identity.
+async fn token_identity(provider: &Provider, token: &Token) -> Result<Identity> {
     if !github_binding::oauth_token(
         token.token_type.eq_ignore_ascii_case("bearer"),
         token.access_token.as_bytes(),
@@ -792,11 +1154,8 @@ async fn fetch_identity(
     if !github_binding::verified_identity(user.id, user.login.as_bytes()) {
         return Err(AUTHORIZATION_FAILED);
     }
-    Ok((
-        Identity {
-            github_id: user.id.to_string(),
-            login: user.login,
-        },
-        token,
-    ))
+    Ok(Identity {
+        github_id: user.id.to_string(),
+        login: user.login,
+    })
 }

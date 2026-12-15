@@ -1744,8 +1744,12 @@ fn branch_validator(bytes: &[u8]) -> Option<(reqwest::header::HeaderValue, Commi
 }
 
 impl<'a> ReadSession<'a> {
-    // verus-boundary 0fdd1a14023c64eb7866a6dbfcc8578de4ac7499830740ce56677a9bdc4a934f Bind serialized metadata coordinates to the current deployment, installation, read scope and user grant.
-    fn metadata(&self, coordinates: impl Serialize) -> Option<super::file_reads::RedisFile<'_>> {
+    // verus-boundary bd6c1005bc674d4f8cc22391b473fdd4c5d2a6f866ee6a12b02e36085c015291 Bind serialized metadata coordinates to the current deployment, installation, read scope and user grant.
+    fn metadata(
+        &self,
+        grant: &Option<String>,
+        coordinates: impl Serialize,
+    ) -> Option<super::file_reads::RedisFile<'_>> {
         let redis = self.github.file_routes.as_ref()?.cache.as_ref()?;
         Some(super::file_reads::RedisFile::new(
             redis,
@@ -1753,15 +1757,20 @@ impl<'a> ReadSession<'a> {
                 &self.github.app_id,
                 &self.github.installation_id,
                 self.scope,
-                delegate::fingerprint(),
+                grant,
                 coordinates,
             ),
         ))
     }
 
-    // verus-boundary b2fd58c7f7ae49e9c68891da0c8e3803f49283232e5bca4e2250ea3964ab4ea0 Selects an unexpired scoped comparison cell and applies body_fits to FIFO retention.
-    fn comparison_cell(&self, repository: u64, from: &str, to: &str) -> Arc<OnceCell<bool>> {
-        let grant = delegate::fingerprint();
+    // verus-boundary b1e86a910d6c6b2898edfeca13ca224f821df4e61f9dbe541d43d925b773d7a2 Selects an unexpired scoped comparison cell and applies body_fits to FIFO retention.
+    fn comparison_cell(
+        &self,
+        repository: u64,
+        from: &str,
+        to: &str,
+        grant: Option<String>,
+    ) -> Arc<OnceCell<bool>> {
         let mut entries = self.github.comparisons.lock().unwrap();
         let now = Instant::now();
         while entries.front().is_some_and(|entry| entry.expires <= now) {
@@ -1794,7 +1803,7 @@ impl<'a> ReadSession<'a> {
         result
     }
 
-    // verus-boundary ba1a7c923c47db5581d22b4c2ba577514a2f87cadac91f6948ee4d8cb6ca710a Authenticates the scoped repository read, checks fixed revisions and projects the verified compare response through ancestor_result.
+    // verus-boundary 0876ded4733731ea7b75ccc006302e2d1649e12448bd810582f7cbba6363f80a Authenticates the scoped repository read, checks fixed revisions and projects the verified compare response through ancestor_result.
     pub(super) async fn ancestor(
         &self,
         repo: &Repository,
@@ -1811,12 +1820,12 @@ impl<'a> ReadSession<'a> {
         if from == to {
             return Ok(true);
         }
-        let cell = self.comparison_cell(repo.id, from, to);
-        let grant = delegate::fingerprint();
+        let grant = delegate::fingerprint(self.github.quota.is_some()).await;
+        let cell = self.comparison_cell(repo.id, from, to, grant.clone());
         let mut fetched = false;
         let result = cell
             .get_or_try_init(|| async {
-                let mut cached = self.metadata(("ancestor", repo.id, from, to));
+                let mut cached = self.metadata(&grant, ("ancestor", repo.id, from, to));
                 if let Some(entry) = &cached {
                     match entry.load().await {
                         Ok(Some(bytes)) => {
@@ -1917,6 +1926,48 @@ impl<'a> ReadSession<'a> {
         }
         let key = (repo, revision.to_owned(), path.to_owned());
         Some(self.files.lock().unwrap().entry(key).or_default().clone())
+    }
+
+    // verus-boundary 5011ba566fdd6dffd76e70403aea40716c299831643845795ba7b49284321888 Binds public_contents evidence from installation metadata to one exact GitHub path and ref before routing the cache miss.
+    pub(super) async fn read_target_file(
+        &self,
+        repo: &Repository,
+        revision: &str,
+        path: &str,
+        named: bool,
+        fetch: impl std::future::Future<Output = Result<Vec<u8>, Failure>>,
+    ) -> Result<Vec<u8>, Failure> {
+        let shared = self.shared_file(repo.id, revision, path)?;
+        let safe = |part: &str| {
+            !matches!(part, "" | "." | "..")
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        };
+        let public = crate::repository_policy::public_contents(
+            named,
+            self.github.quota.is_some(),
+            repo.owner.login == repository_owner()
+                && repo
+                    .full_name
+                    .split_once('/')
+                    .is_some_and(|(owner, name)| owner == repository_owner() && safe(name)),
+            repo.private,
+            repo.visibility.as_deref() == Some("public"),
+            valid_sha(revision),
+            path.split('/').all(safe),
+        );
+        let target = public.then(|| delegate::PublicFile {
+            path: format!("/repos/{}/contents/{path}", repo.full_name),
+            query: format!("ref={revision}"),
+        });
+        if let Some((routes, key)) = shared {
+            return Box::pin(routes.read_target(key, target, fetch)).await;
+        }
+        match target {
+            Some(file) => file.route(fetch).await.1.await,
+            None => fetch.await,
+        }
     }
 
     // verus-boundary 22354eab5b55680f37ad26c583fe647171129f441a7ba808298f237db455ff82 Sends the scoped GitHub GraphQL query and applies workspace_commit_matches to its immutable repository and commit evidence.
@@ -2026,7 +2077,7 @@ impl<'a> ReadSession<'a> {
         })
     }
 
-    // verus-boundary 55132c3c56fa9e661c249932072000aa85690a5f005c9a447367ebeef2f6abe4 Sends the scoped branch lookup and decodes the provider's commit response.
+    // verus-boundary faf92ccad26af71fc8944200a4d07aff7b6f2390230e624ab7fa64f714ec3686 Sends the scoped branch lookup and decodes the provider's commit response.
     async fn branch_commit(
         &self,
         repo_path: &str,
@@ -2036,8 +2087,8 @@ impl<'a> ReadSession<'a> {
         if branch.is_empty() || matches!(branch, "." | "..") {
             return Err(error.into());
         }
-        let grant = delegate::fingerprint();
-        let mut cached = self.metadata(("branch", repo_path, branch));
+        let grant = delegate::fingerprint(self.github.quota.is_some()).await;
+        let mut cached = self.metadata(&grant, ("branch", repo_path, branch));
         let prior = if let Some(entry) = &cached {
             match entry.load().await {
                 Ok(bytes) => bytes.as_deref().and_then(branch_validator),
@@ -2769,7 +2820,30 @@ fn github_api_path(path: &str) -> &str {
     }
 }
 
-// verus-boundary 5e5b50a332a18a736ccd76c01a154441d7007b0cfaceaf038582ae8332b9d8c1 Logs quota_rejection outcomes before external I/O and records the reqwest request and response outcomes.
+// verus-boundary 916c42908a39a80075ab3eb0f283da24c4e01f05ea887d5684eb86647b054427 Maps reqwest transport failures to the existing bounded timing labels.
+fn transport_outcome(cause: &reqwest::Error) -> &'static str {
+    if cause.is_timeout() {
+        "timeout"
+    } else if cause.is_connect() {
+        "connect"
+    } else {
+        "request"
+    }
+}
+
+// verus-boundary bdf7f62aedf1acd43d83f217f6905757df735da81fae62a0a84472e5a18fd8f5 Translates provider status codes to the HTTP class recorded by operation_timing.
+fn http_outcome(status: u16) -> &'static str {
+    match status / 100 {
+        1 => "http_1xx",
+        2 => "http_2xx",
+        3 => "http_3xx",
+        4 => "http_4xx",
+        5 => "http_5xx",
+        _ => "http_other",
+    }
+}
+
+// verus-boundary 0965a9a8d6b03d5d927b3aef0ac23bcf3efc2433e4aec9feb0a6e9422eb29189 Logs quota_rejection outcomes before external I/O and records the reqwest request and response outcomes.
 async fn send_logged(
     request: RequestBuilder,
     code: FailureCode,
@@ -2800,7 +2874,7 @@ async fn send_logged(
         _ if method == Method::GET || method == Method::HEAD => "github_rest_read_headers",
         _ => "github_rest_write_headers",
     };
-    if let Some(response) = Box::pin(delegate::send(
+    let delegation = match Box::pin(delegate::send(
         &client,
         &mut request,
         code,
@@ -2809,8 +2883,9 @@ async fn send_logged(
     .await
     .map_err(transport)?
     {
-        return Ok(response);
-    }
+        delegate::Attempt::User(response) => return Ok(response),
+        delegate::Attempt::Installation(reason) => reason,
+    };
     if let Some(gate) = &gate {
         use crate::publication_policy::{quota_rejection, QuotaRejection};
         let admission_started = std::time::Instant::now();
@@ -2853,17 +2928,14 @@ async fn send_logged(
         .cloned();
     let started = std::time::Instant::now();
     let mut response = client.execute(request).await.inspect_err(|cause| {
-        let failure = if cause.is_timeout() {
-            "timeout"
-        } else if cause.is_connect() {
-            "connect"
-        } else {
-            "request"
-        };
+        let failure = transport_outcome(cause);
         tracing::info!(
             event = "operation_timing",
             operation,
             outcome = failure,
+            business = delegate::business(),
+            credential = "installation",
+            delegation,
             duration_ms = started.elapsed().as_secs_f64() * 1000.0,
             %method,
             endpoint = path,
@@ -2891,14 +2963,7 @@ async fn send_logged(
             }
         }
     }
-    let outcome = match status / 100 {
-        1 => "http_1xx",
-        2 => "http_2xx",
-        3 => "http_3xx",
-        4 => "http_4xx",
-        5 => "http_5xx",
-        _ => "http_other",
-    };
+    let outcome = http_outcome(status);
     response.extensions_mut().insert(method.clone());
     if let Some(gate) = gate {
         response.extensions_mut().insert(gate);
@@ -2910,6 +2975,7 @@ async fn send_logged(
         outcome,
         business = delegate::business(),
         credential = "installation",
+        delegation,
         duration_ms = started.elapsed().as_secs_f64() * 1000.0,
         %method,
         endpoint = path,
@@ -3215,9 +3281,56 @@ impl JsonReadError {
     }
 }
 
-// verus-boundary a24f4eb040f1173653ac7f4c0a23d557a451b5847a27a8624cc8743a3b0953b7 Decodes a bounded reqwest byte stream through serde and maps empty, oversized or invalid responses.
+#[derive(Clone, Copy)]
+struct LimitBody {
+    detail: &'static str,
+    reason: Option<&'static str>,
+}
+
+// verus-boundary e3f7d654a32f8762b1721fe39cc8def1488aec9b1dbb180be1924ca2f1aa0af8 Reads the bounded GitHub error body or reuses its redacted diagnostics from the delegation attempt.
+async fn error_body(response: &mut Response, deadline: Instant) -> LimitBody {
+    if let Some(body) = response.extensions().get::<LimitBody>() {
+        return *body;
+    }
+    match tokio::time::timeout_at(
+        deadline,
+        read_json_body::<Value>(response, ERROR_BODY_LIMIT),
+    )
+    .await
+    {
+        Ok(Ok(value)) => LimitBody {
+            detail: "http_error",
+            reason: response_reason(&value),
+        },
+        Ok(Err(error)) => LimitBody {
+            detail: error.detail(),
+            reason: None,
+        },
+        Err(_) => LimitBody {
+            detail: "body_timeout",
+            reason: None,
+        },
+    }
+}
+
+// verus-boundary f38bec63893a2109ab15d2e9f61158de39511f4a4d607c352d1be36f9f5662df Retains the bounded provider diagnostic for response_failure after checking a possible primary throttle.
+async fn primary_limit(response: &mut Response) -> bool {
+    let body = error_body(response, Instant::now() + ERROR_BODY_TIMEOUT).await;
+    response.extensions_mut().insert(body);
+    body.reason == Some("primary_rate_limit")
+}
+
+// verus-boundary efb38e2887dfe2ad4234813cbe6e12a9419a775a4facc15d935dbb30f82098c0 Passes ownership of the provider response to the bounded serde decoder.
 async fn read_json<T: DeserializeOwned>(
     mut response: Response,
+    limit: usize,
+) -> Result<T, JsonReadError> {
+    read_json_body(&mut response, limit).await
+}
+
+// verus-boundary 9b1b2e48756fc4c9e0a030e1ec741429014b17222588572d970d8b45a1a5f0e2 Decodes a bounded reqwest byte stream through serde and maps empty, oversized or invalid responses.
+async fn read_json_body<T: DeserializeOwned>(
+    response: &mut Response,
     limit: usize,
 ) -> Result<T, JsonReadError> {
     if response
@@ -3268,9 +3381,9 @@ pub(crate) async fn expect_status_for(
     .await)
 }
 
-// verus-boundary 0a15453806af41e5d8fcc68c9a1e45d05673383231554d9c39b7769056545a8c Captures the failing GitHub response under the original deadline and persists observed rate limits.
+// verus-boundary c3507e56d93602402e3305e657e715f15a7be94e175b3d52cfea94231946650b Captures the failing GitHub response under the original deadline and persists observed rate limits.
 async fn response_failure(
-    response: Response,
+    mut response: Response,
     status: StatusCode,
     code: FailureCode,
     operation: Option<&str>,
@@ -3283,22 +3396,12 @@ async fn response_failure(
         operation,
         completed: false,
     };
-    let mut limit_reason = None;
-    match tokio::time::timeout_at(deadline, read_json::<Value>(response, ERROR_BODY_LIMIT)).await {
-        Ok(Ok(value)) => {
-            let reason = response_reason(&value);
-            if diagnostic.failure.http_status() == Some(StatusCode::FORBIDDEN) {
-                limit_reason = reason;
-            }
-            diagnostic.log(status, operation, "http_error", reason);
-        }
-        Ok(Err(error)) => diagnostic.log(status, operation, error.detail(), None),
-        Err(_) => diagnostic.log(status, operation, "body_timeout", None),
-    }
+    let body = error_body(&mut response, deadline).await;
+    diagnostic.log(status, operation, body.detail, body.reason);
     pending.completed = true;
     drop(pending);
-    if limit_reason.is_some() {
-        diagnostic.note_reported_rate_limit(limit_reason).await;
+    if diagnostic.failure.http_status() == Some(StatusCode::FORBIDDEN) && body.reason.is_some() {
+        diagnostic.note_reported_rate_limit(body.reason).await;
     }
     diagnostic.failure
 }
@@ -3846,7 +3949,7 @@ mod proof_merge_rules_tests {
         assert!(broad.ancestor(&second, &from, &to).await.unwrap());
         assert_eq!(calls.load(Ordering::SeqCst), 6);
         for i in 0..ANCESTOR_LIMIT {
-            reader.comparison_cell(first.id, &from, &format!("{i:040x}"));
+            reader.comparison_cell(first.id, &from, &format!("{i:040x}"), None);
         }
         assert!(reader.ancestor(&first, &from, &to).await.unwrap());
         assert_eq!(calls.load(Ordering::SeqCst), 7);
@@ -4324,6 +4427,9 @@ mod proof_merge_rules_tests {
             .find(|event| event["http_status"] == 200)
             .unwrap();
         assert_eq!(success["operation"], "github_rest_read_headers");
+        assert_eq!(success["business"], "unknown");
+        assert_eq!(success["credential"], "installation");
+        assert_eq!(success["delegation"], "unknown");
         assert_eq!(success["outcome"], "http_2xx");
         assert_eq!(success["method"], "GET");
         assert_eq!(success["endpoint"], "/repos/lean4human/warm");

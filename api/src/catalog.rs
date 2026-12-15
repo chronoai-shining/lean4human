@@ -131,7 +131,7 @@ async fn me(State(a): State<App>, h: HeaderMap) -> Result<Json<Identity>> {
     }))
 }
 #[derive(OpenApi)]
-#[openapi(paths(health, app_config, me, presence::read, presence::renew, live::research_presence, live::binding::access, github::status, github::unlink, github::start, github::callback, contributions::list, contributors::read, honors::read, leaderboard::read,
+#[openapi(paths(health, app_config, me, presence::read, presence::renew, live::research_presence, live::binding::access, github::status, github::unlink, github::stop_delegation, github::start, github::callback, contributions::list, contributors::read, honors::read, leaderboard::read,
     research_org::account::get_affiliation, research_org::account::put_affiliation, research_org::account::put_profile,
     research_org::directory, research_org::board, research_org::profile, catalog_backup::download, permissions::read, permissions::update, permissions::options, permissions::read_service_account_grant, permissions::update_service_account_grant),
     components(schemas(stats_redis::ResearchPresence, stats_redis::FamilyCount, live::binding::ResearchAccess)),

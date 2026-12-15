@@ -1,8 +1,11 @@
 use super::*;
+use crate::github::GrantFailure;
 use crate::test_http::{call, expect};
 use mongodb::bson::{doc, DateTime, Document};
 
 const IDENTITY: &str = "/api/auth/github/identity";
+const STOP: &str = "/api/auth/github/delegation";
+const RENEW: &str = "/api/auth/github/start?lang=zh&delegate=true&renew=true";
 const START: &str = "/api/auth/github/start?lang=zh";
 const CALLBACK: &str = "/api/auth/github/callback";
 const CONTRIBUTIONS: &str = "/api/v1/account/contributions";
@@ -80,6 +83,7 @@ async fn github_browser_authorization_boundaries() {
     expect(&app, M::GET, IDENTITY, &empty, Value::Null, 401).await;
     expect(&app, M::POST, START, &empty, Value::Null, 401).await;
     expect(&app, M::DELETE, IDENTITY, &empty, Value::Null, 401).await;
+    expect(&app, M::DELETE, STOP, &empty, Value::Null, 401).await;
     assert_eq!(
         expect(&app, M::POST, START, &session, Value::Null, 503).await["error"],
         "github_binding_unavailable"
@@ -87,8 +91,10 @@ async fn github_browser_authorization_boundaries() {
     session.insert("origin", "https://other.test".parse().unwrap());
     expect(&app, M::POST, START, &session, Value::Null, 403).await;
     expect(&app, M::DELETE, IDENTITY, &session, Value::Null, 403).await;
+    expect(&app, M::DELETE, STOP, &session, Value::Null, 403).await;
     session.insert("x-chrono-expected-subject", "other".parse().unwrap());
     expect(&app, M::DELETE, IDENTITY, &session, Value::Null, 409).await;
+    expect(&app, M::DELETE, STOP, &session, Value::Null, 409).await;
     session.insert("authorization", "Bearer invalid".parse().unwrap());
     expect(&app, M::GET, IDENTITY, &session, Value::Null, 401).await;
     expect(&app, M::HEAD, CALLBACK, &empty, Value::Null, 405).await;
@@ -106,6 +112,7 @@ async fn github_browser_authorization_boundaries() {
     for (path, method) in [
         (IDENTITY, "get"),
         (IDENTITY, "delete"),
+        (STOP, "delete"),
         ("/api/auth/github/start", "post"),
         (CALLBACK, "get"),
     ] {
@@ -154,6 +161,9 @@ struct ProviderCalls {
     exchanged: std::sync::atomic::AtomicUsize,
     redirected: std::sync::atomic::AtomicUsize,
     checks: std::sync::atomic::AtomicUsize,
+    refreshes: Mutex<Vec<String>>,
+    claimed: tokio::sync::Notify,
+    resume: tokio::sync::Notify,
 }
 
 async fn github_app() -> (App, MockServer, Arc<ProviderCalls>) {
@@ -166,18 +176,45 @@ async fn github_app() -> (App, MockServer, Arc<ProviderCalls>) {
             move |headers: HeaderMap, Form(form): Form<HashMap<String, String>>| {
                 let calls = calls.clone();
                 async move {
-                    let code = &form["code"];
-                    calls.exchanged.fetch_add(1, SeqCst);
                     assert_eq!(headers["accept"], "application/json");
                     assert_eq!(form["client_id"], "github-app-client");
                     assert_eq!(form["client_secret"], "github-app-test-secret");
+                    if let Some(refresh) = form.get("refresh_token") {
+                        assert_eq!(form.len(), 4);
+                        assert_eq!(form["grant_type"], "refresh_token");
+                        calls.refreshes.lock().unwrap().push(refresh.clone());
+                        let id = refresh.strip_prefix("refresh-").unwrap();
+                        if id.starts_with("block") {
+                            calls.claimed.notify_one();
+                            calls.resume.notified().await;
+                        }
+                        return match id {
+                            "rejected" => Json(json!({"error":"bad_refresh_token"})).into_response(),
+                            "interrupted" => (StatusCode::BAD_GATEWAY, "upstream lost").into_response(),
+                            "unrotated" => Json(json!({"access_token":"fixture-new","token_type":"bearer","expires_in":28800,"refresh_token":refresh,"refresh_token_expires_in":15897600})).into_response(),
+                            _ => Json(json!({
+                                "access_token": if id == "wrong-user" { "fixture-other-account".to_owned() } else { format!("fixture-next-{id}") },
+                                "token_type":"bearer","expires_in":28800,
+                                "refresh_token":format!("refresh-next-{id}"),"refresh_token_expires_in":15897600
+                            })).into_response(),
+                        };
+                    }
+                    let code = &form["code"];
+                    calls.exchanged.fetch_add(1, SeqCst);
                     assert_eq!(form["redirect_uri"], format!("{ORIGIN}{CALLBACK}"));
                     let expected = calls.challenges.lock().unwrap().remove(code).unwrap();
                     assert_eq!(sha256(&form["code_verifier"]), expected);
                     if code == "denied-token" {
                         return (StatusCode::FORBIDDEN, [("x-github-request-id", "ABCD:1100")], Json(json!({"message":"Bad credentials"}))).into_response();
                     }
-                    let token = Json(json!({"token_type":"bearer", "access_token":format!("fixture-{code}"), "refresh_token":"fixture-refresh"}));
+                    let mut token = json!({"token_type":"bearer", "access_token":format!("fixture-{code}"), "expires_in":28800});
+                    if code != "no-refresh" {
+                        token["refresh_token"] = json!(format!("refresh-{code}"));
+                        if code != "no-refresh-ttl" {
+                            token["refresh_token_expires_in"] = json!(15897600);
+                        }
+                    }
+                    let token = Json(token);
                     if code == "redirect-token" {
                         return (StatusCode::TEMPORARY_REDIRECT, [("location", "/redirected")], token).into_response();
                     }
@@ -282,7 +319,10 @@ async fn github_start_at(
     assert_eq!(query["client_id"], "github-app-client");
     assert_eq!(query["redirect_uri"], format!("{ORIGIN}{CALLBACK}"));
     assert_eq!(query["code_challenge_method"], "S256");
-    assert!(!query.contains_key("scope"));
+    assert_eq!(
+        query.get("scope").map(String::as_str),
+        (start == RENEW).then_some("offline_access")
+    );
     calls
         .challenges
         .lock()
@@ -293,12 +333,17 @@ async fn github_start_at(
 
 #[test]
 fn github_delegation_requires_consent_and_expires_within_eight_hours() {
-    use crate::github_binding::grant_lifetime;
+    use crate::github_binding::{grant_lifetime, refresh_lifetime};
     assert_eq!(grant_lifetime(false, Some(1800)), 0);
     assert_eq!(grant_lifetime(true, Some(0)), 0);
     assert_eq!(grant_lifetime(true, Some(1800)), 1800);
     assert_eq!(grant_lifetime(true, Some(u64::MAX)), 28_800);
     assert_eq!(grant_lifetime(true, None), 28_800);
+    assert_eq!(refresh_lifetime(false, true, 28_800, Some(15_897_600)), 0);
+    assert_eq!(refresh_lifetime(true, false, 28_800, Some(15_897_600)), 0);
+    assert_eq!(refresh_lifetime(true, true, 28_800, Some(28_800)), 0);
+    assert_eq!(refresh_lifetime(true, true, 28_800, Some(28_801)), 28_801);
+    assert_eq!(refresh_lifetime(true, true, 28_800, Some(u64::MAX)), 0);
 }
 
 #[tokio::test]
@@ -328,13 +373,16 @@ async fn github_read_grants_are_private_bound_rotatable_and_revocable() {
     };
     let state = github_start(&app, &signed_in, &calls, "link").await;
     github_callback(&app, &signed_in, &state, "code=link").await;
-    assert!(app.github.grant(issuer, "one").await.is_none());
+    assert_eq!(
+        app.github.grant(issuer, "one").await.err(),
+        Some(GrantFailure::Missing)
+    );
     let first = authorize("first").await;
     assert_eq!(first.github_id, "9007199254740993");
     assert_eq!(first.token, "fixture-first");
     assert!(first.expires_at > now() && first.expires_at <= now() + 28_800);
-    assert!(app.github.grant("wrong", "one").await.is_none());
-    assert!(app.github.grant(issuer, "two").await.is_none());
+    assert!(app.github.grant("wrong", "one").await.is_err());
+    assert!(app.github.grant(issuer, "two").await.is_err());
     let grants = app.store.db.collection::<Document>("githubOAuthStates");
     let row = grants
         .find_one(doc! {"_id": &first.fingerprint})
@@ -345,7 +393,8 @@ async fn github_read_grants_are_private_bound_rotatable_and_revocable() {
     let identity = expect(&app, M::GET, IDENTITY, &signed_in, Value::Null, 200).await;
     assert_eq!(
         identity,
-        json!({"enabled": true, "identity": {"githubId":"9007199254740993","login":"original"}})
+        json!({"enabled": true, "identity": {"githubId":"9007199254740993","login":"original"},
+            "delegation":"temporary", "renewRequested":false, "accessExpiresAt":first.expires_at, "refreshExpiresAt":null})
     );
     let replacement = authorize("rename").await;
     assert_ne!(first.fingerprint, replacement.fingerprint);
@@ -372,7 +421,7 @@ async fn github_read_grants_are_private_bound_rotatable_and_revocable() {
         }
     };
     notify("repository-key", 400).await;
-    assert!(app.github.grant(issuer, "one").await.is_some());
+    assert!(app.github.grant(issuer, "one").await.is_ok());
     assert_eq!(calls.checks.load(SeqCst), 0);
     notify("app-key", 204).await;
     notify("app-key", 204).await;
@@ -380,7 +429,7 @@ async fn github_read_grants_are_private_bound_rotatable_and_revocable() {
         app.github.grant(issuer, "one").await.unwrap().token,
         "fixture-rename"
     );
-    assert!(app.github.grant(issuer, "one").await.is_some());
+    assert!(app.github.grant(issuer, "one").await.is_ok());
     assert_eq!(calls.checks.load(SeqCst), 1);
     grants
         .update_one(
@@ -389,16 +438,22 @@ async fn github_read_grants_are_private_bound_rotatable_and_revocable() {
         )
         .await
         .unwrap();
-    assert!(app.github.grant(issuer, "one").await.is_none());
+    assert_eq!(
+        app.github.grant(issuer, "one").await.err(),
+        Some(GrantFailure::Expired)
+    );
     let renewal = authorize("renew").await;
     app.github.invalidate(&renewal).await;
-    assert!(app.github.grant(issuer, "one").await.is_none());
+    assert!(app.github.grant(issuer, "one").await.is_err());
     assert!(
         !expect(&app, M::GET, IDENTITY, &signed_in, Value::Null, 200).await["identity"].is_null()
     );
     let interrupted = authorize("check-failed").await;
     notify("app-key", 204).await;
-    assert!(app.github.grant(issuer, "one").await.is_none());
+    assert_eq!(
+        app.github.grant(issuer, "one").await.err(),
+        Some(GrantFailure::Unavailable)
+    );
     assert!(grants
         .find_one(doc! {"_id": &interrupted.fingerprint})
         .await
@@ -406,7 +461,7 @@ async fn github_read_grants_are_private_bound_rotatable_and_revocable() {
         .is_some());
     let revoked = authorize("revoked").await;
     notify("app-key", 204).await;
-    assert!(app.github.grant(issuer, "one").await.is_none());
+    assert!(app.github.grant(issuer, "one").await.is_err());
     assert!(grants
         .find_one(doc! {"_id": &revoked.fingerprint})
         .await
@@ -414,7 +469,212 @@ async fn github_read_grants_are_private_bound_rotatable_and_revocable() {
         .is_none());
     authorize("final").await;
     expect(&app, M::DELETE, IDENTITY, &signed_in, Value::Null, 204).await;
-    assert!(app.github.grant(issuer, "one").await.is_none());
+    assert!(app.github.grant(issuer, "one").await.is_err());
+    app.store.db.drop().await.unwrap();
+}
+
+async fn bind_grant(
+    app: &App,
+    session: &HeaderMap,
+    calls: &ProviderCalls,
+    code: &str,
+    start: &str,
+) -> Value {
+    let state = github_start_at(app, session, calls, code, start).await;
+    assert_eq!(
+        github_callback(app, session, &state, &format!("code={code}")).await,
+        "/zh/account?github=linked"
+    );
+    let status = expect(app, M::GET, IDENTITY, session, Value::Null, 200).await;
+    assert!(!status.to_string().contains("fixture-"));
+    assert!(!status.to_string().contains("refresh-"));
+    status
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn github_renewal_needs_consent_and_never_replays_a_failed_exchange() {
+    let (app, _provider, calls) = github_app().await;
+    let session = browser(&app, "one", None);
+    let issuer = "https://issuer.test";
+    let status = bind_grant(
+        &app,
+        &session,
+        &calls,
+        "identity-only",
+        "/api/auth/github/start?lang=zh&renew=true",
+    )
+    .await;
+    assert_eq!(status["delegation"], "none");
+    assert_eq!(status["renewRequested"], false);
+    for (code, start, requested) in [
+        (
+            "legacy",
+            "/api/auth/github/start?lang=zh&delegate=true",
+            false,
+        ),
+        ("no-refresh", RENEW, true),
+        ("no-refresh-ttl", RENEW, true),
+    ] {
+        let status = bind_grant(&app, &session, &calls, code, start).await;
+        assert_eq!(status["delegation"], "temporary");
+        assert_eq!(status["renewRequested"], requested);
+        assert!(status["refreshExpiresAt"].is_null());
+        app.github
+            .set_grant_time(status["accessExpiresAt"].as_u64().unwrap());
+        assert_eq!(
+            app.github.grant(issuer, "one").await.err(),
+            Some(GrantFailure::Expired)
+        );
+    }
+    let status = bind_grant(&app, &session, &calls, "expired-refresh", RENEW).await;
+    assert_eq!(status["delegation"], "renewable");
+    assert_eq!(status["renewRequested"], true);
+    app.github
+        .set_grant_time(status["refreshExpiresAt"].as_u64().unwrap());
+    assert_eq!(
+        app.github.grant(issuer, "one").await.err(),
+        Some(GrantFailure::Expired)
+    );
+    assert_eq!(
+        expect(&app, M::GET, IDENTITY, &session, Value::Null, 200).await["delegation"],
+        "expired"
+    );
+    assert!(calls.refreshes.lock().unwrap().is_empty());
+    for (i, code) in ["rejected", "interrupted", "unrotated", "wrong-user"]
+        .into_iter()
+        .enumerate()
+    {
+        let status = bind_grant(&app, &session, &calls, code, RENEW).await;
+        app.github
+            .set_grant_time(status["accessExpiresAt"].as_u64().unwrap() + 1);
+        assert_eq!(
+            app.github.grant(issuer, "one").await.err(),
+            Some(GrantFailure::RefreshFailed)
+        );
+        assert_eq!(
+            app.github.grant(issuer, "one").await.err(),
+            Some(GrantFailure::RefreshFailed)
+        );
+        assert_eq!(calls.refreshes.lock().unwrap().len(), i + 1);
+        assert_eq!(
+            expect(&app, M::GET, IDENTITY, &session, Value::Null, 200).await["delegation"],
+            "unavailable"
+        );
+    }
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn github_refresh_is_single_use_and_cannot_restore_a_superseded_binding() {
+    let (app, provider, calls) = github_app().await;
+    let session = browser(&app, "one", None);
+    let issuer = "https://issuer.test";
+    let mut env = settings();
+    env.insert("GITHUB_APP_CLIENT_ID".into(), "github-app-client".into());
+    env.insert(
+        "GITHUB_APP_CLIENT_SECRET".into(),
+        "github-app-test-secret".into(),
+    );
+    let mut replica =
+        crate::github::GitHub::new(&env, app.browser.as_ref(), &app.store.db).unwrap();
+    replica.mock_provider(&provider.url);
+    for action in [
+        "race", "stop", "revoke", "reject", "rebind", "unlink", "transfer",
+    ] {
+        let code = format!("block-{action}");
+        let status = bind_grant(&app, &session, &calls, &code, RENEW).await;
+        let first = app.github.grant(issuer, "one").await.unwrap();
+        assert_eq!(status["accessExpiresAt"], first.expires_at);
+        let sealed = app
+            .store
+            .db
+            .collection::<Document>("githubOAuthStates")
+            .find_one(doc! {"_id": &first.fingerprint})
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!sealed.to_string().contains(&code));
+        app.github.set_grant_time(first.expires_at);
+        replica.set_grant_time(first.expires_at);
+        assert_eq!(
+            expect(&app, M::GET, IDENTITY, &session, Value::Null, 200).await["delegation"],
+            "renewable"
+        );
+        let competing = async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), calls.claimed.notified())
+                .await
+                .unwrap();
+            assert!(replica.grant(issuer, "one").await.is_err());
+            match action {
+                "stop" => {
+                    expect(&app, M::DELETE, STOP, &session, Value::Null, 204).await;
+                }
+                "unlink" | "transfer" => {
+                    expect(&app, M::DELETE, IDENTITY, &session, Value::Null, 204).await;
+                    if action == "transfer" {
+                        bind_grant(&app, &session, &calls, "other-account", START).await;
+                    }
+                }
+                "revoke" => {
+                    replica
+                        .revoke(
+                            true,
+                            br#"{"action":"revoked","sender":{"id":9007199254740993}}"#,
+                        )
+                        .await
+                        .unwrap();
+                }
+                "reject" => replica.invalidate(&first).await,
+                "rebind" => {
+                    bind_grant(&app, &session, &calls, "new-consent", RENEW).await;
+                }
+                "race" => {}
+                _ => unreachable!(),
+            }
+            calls.resume.notify_one();
+        };
+        let (result, ()) = tokio::join!(app.github.grant(issuer, "one"), competing);
+        assert_eq!(
+            calls
+                .refreshes
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|v| **v == format!("refresh-{code}"))
+                .count(),
+            1
+        );
+        let current = replica.grant(issuer, "one").await;
+        if action == "race" {
+            let next = result.unwrap();
+            assert_eq!(next.token, "fixture-next-block-race");
+            assert_ne!(next.fingerprint, first.fingerprint);
+            assert_eq!(current.unwrap().fingerprint, next.fingerprint);
+            replica.invalidate(&first).await;
+            replica.set_grant_time(next.expires_at);
+            assert_eq!(
+                replica.grant(issuer, "one").await.unwrap().token,
+                "fixture-next-next-block-race"
+            );
+            continue;
+        }
+        assert!(result.is_err());
+        let status = expect(&app, M::GET, IDENTITY, &session, Value::Null, 200).await;
+        if action == "rebind" {
+            assert_eq!(current.unwrap().token, "fixture-new-consent");
+        } else {
+            assert!(current.is_err());
+            assert_eq!(status["identity"].is_null(), action == "unlink");
+            if action == "stop" {
+                assert_eq!(status["delegation"], "none");
+            }
+            if action == "transfer" {
+                assert_eq!(status["identity"]["githubId"], "777");
+            }
+        }
+    }
     app.store.db.drop().await.unwrap();
 }
 
@@ -424,19 +684,13 @@ async fn personal_read_exhaustion_is_shared_without_leaking_a_grant() {
     use crate::provisioning::github::{delegate, FailureCode};
     let (app, _provider, calls) = github_app().await;
     let session = browser(&app, "one", None);
-    let state = github_start_at(
-        &app,
-        &session,
-        &calls,
-        "first",
-        "/api/auth/github/start?lang=zh&delegate=true",
-    )
-    .await;
+    let state = github_start_at(&app, &session, &calls, "first", RENEW).await;
     github_callback(&app, &session, &state, "code=first").await;
+    app.github.set_grant_time(now() + 28_801);
     let origin = MockServer::start(Router::new().route(
         "/repositories/42/commits/main",
         get(|headers: HeaderMap| async move {
-            assert_eq!(headers["authorization"], "Bearer fixture-first");
+            assert_eq!(headers["authorization"], "Bearer fixture-next-first");
             (
                 StatusCode::OK,
                 [
@@ -462,18 +716,18 @@ async fn personal_read_exhaustion_is_shared_without_leaking_a_grant() {
             .await
             .unwrap();
             assert_eq!(
-                response.map(|r| r.status()),
+                match response {
+                    delegate::Attempt::User(r) => Some(r.status()),
+                    delegate::Attempt::Installation(_) => None,
+                },
                 should_delegate.then_some(StatusCode::OK)
             );
             assert_eq!(request.headers()["authorization"], "Bearer app");
         })
         .await;
     }
-    assert!(app
-        .github
-        .grant("https://issuer.test", "one")
-        .await
-        .is_some());
+    assert!(app.github.grant("https://issuer.test", "one").await.is_ok());
+    assert_eq!(*calls.refreshes.lock().unwrap(), ["refresh-first"]);
     app.store.db.drop().await.unwrap();
 }
 
@@ -598,7 +852,8 @@ async fn github_binding_preserves_both_unique_owners_and_updates_the_same_id() {
     let second_state = github_start(&app, &second, &calls, "second").await;
     assert_eq!(
         expect(&app, M::GET, IDENTITY, &first, Value::Null, 200).await,
-        json!({"enabled":true, "identity":null})
+        json!({"enabled":true, "identity":null, "delegation":"none", "renewRequested":false,
+            "accessExpiresAt":null, "refreshExpiresAt":null})
     );
     let (a, b) = tokio::join!(
         github_callback(&app, &first, &first_state, "code=first"),

@@ -142,9 +142,10 @@ test('assistant account calls bind the request to the verified subject', async (
 })
 
 test('GitHub linking and unlinking use the current subject and same-origin API', async () => {
-  const urls = { status: '/api/auth/github/identity', start: '/api/auth/github/start?lang=zh&delegate=true', unlink: '/api/auth/github/identity' }
-  const methods = { status: 'GET', start: 'POST', unlink: 'DELETE' }
-  const status = { enabled: true, identity: { githubId: '9007199254740993', login: 'ada' } }
+  const urls = { status: '/api/auth/github/identity', start: '/api/auth/github/start?lang=zh', unlink: '/api/auth/github/identity', stop: '/api/auth/github/delegation' }
+  const methods = { status: 'GET', start: 'POST', unlink: 'DELETE', stop: 'DELETE' }
+  const status = { enabled: true, identity: { githubId: '9007199254740993', login: 'ada' },
+    delegation: 'renewable', renewRequested: true, accessExpiresAt: 1800000000, refreshExpiresAt: 1810000000 }
   const authorizeUrl = 'https://github.com/login/oauth/authorize?state=fixture'
   const requestFor = (action: keyof typeof urls): typeof fetch => async (url, init) => {
     assert.equal(url, urls[action])
@@ -159,6 +160,24 @@ test('GitHub linking and unlinking use the current subject and same-origin API',
   assert.deepEqual(await requestGitHubAccount('status', 'Ada/甲', { request: requestFor('status') }), status)
   assert.equal(await requestGitHubAccount('start', 'Ada/甲', { locale: 'zh', request: requestFor('start') }), authorizeUrl)
   assert.equal(await requestGitHubAccount('unlink', 'Ada/甲', { request: requestFor('unlink') }), undefined)
+  assert.equal(await requestGitHubAccount('stop', 'Ada/甲', { request: requestFor('stop') }), undefined)
+})
+
+test('only the requested GitHub grant is sent and stopping requires acknowledgement', async () => {
+  for (const delegation of ['temporary', 'renewable'] as const) {
+    await requestGitHubAccount('start', 'ada', { locale: 'en', delegation, request: async url => {
+      const extra = delegation === 'renewable' ? '&renew=true' : ''
+      assert.equal(url, '/api/auth/github/start?lang=en&delegate=true' + extra)
+      return Response.json({ authorizeUrl: 'https://github.com/login/oauth/authorize' })
+    } })
+  }
+  await assert.rejects(requestGitHubAccount('stop', 'ada', { request: async () => Response.json({}) }))
+  const status = { enabled: true, identity: { githubId: '42', login: 'ada' },
+    delegation: 'temporary', renewRequested: true, accessExpiresAt: 1800000000, refreshExpiresAt: null }
+  const read = (value: unknown) => requestGitHubAccount('status', 'ada', { request: async () => Response.json(value) })
+  assert.deepEqual(await read(status), status)
+  await assert.rejects(read({ ...status, delegation: 'unrecognized' }))
+  await assert.rejects(read({ ...status, accessExpiresAt: 'immediately' }))
 })
 
 test('the GitHub account client accepts only confirmed status and GitHub authorization redirects', async () => {
