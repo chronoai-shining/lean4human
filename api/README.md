@@ -222,3 +222,35 @@ Retrieve the original edition independently, hash its file, check every section 
 A fresh reviewer examines an objection. A confirmed objection returns the round to the submitter with feedback. Three supporting reviews from distinct users, a resolved disposition for each point and no open objections move the round to `verified`. The author can withdraw before execution starts. The background worker picks up verified rounds on its next pass, preflights the plan, allocates problem IDs only for `create` items, and records each outcome. It automatically delivers the reviewed evidence against the actual repository commit and matching Lean target through the existing maintenance PR and default-branch admission checks. A `completed` inventory has item receipts. A `blocked` round releases the edition for a correction. The owner can read its reason and receipts and submit a revised inventory with `supersedes`. The original round continues delivery for allocated problem IDs. A new problem opens for proof contributions when its own `publicationStage` reaches `ready`. Direct problem publication retains its independent review endpoint, and proof or disproof still requires a verified solution receipt.
 
 Accepted rounds and confirmed corrections earn paper credit. Three credits raise the standard pending limit from one inventory to two. A moderator with `paper.moderate` can return a round, apply a paper-specific downgrade or ban using case evidence, and decide appeals. Existing problem IDs and proof contributions are preserved.
+
+## Telemetry
+
+The API exports OpenTelemetry metrics and traces over OTLP. It reads only the standard environment: `OTEL_EXPORTER_OTLP_ENDPOINT` or a per-signal `OTEL_EXPORTER_OTLP_{METRICS,TRACES}_ENDPOINT`, `OTEL_{METRICS,TRACES}_EXPORTER`, `OTEL_SDK_DISABLED`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TIMEOUT`, `OTEL_METRIC_EXPORT_INTERVAL` and the `OTEL_BSP_*` batch limits. The code contains no endpoint, header or token. Transport is HTTP with protobuf. Each signal requires a shared or signal-specific endpoint. Metrics default to OTLP when the metrics exporter list is unset. Traces require an explicit `otlp` entry in `OTEL_TRACES_EXPORTER`, even with a trace-specific endpoint. An unset, empty or `none` trace selector keeps tracing off. Without an endpoint the API behaves exactly as before: no exporter, background thread, span or extra log field. The SDK's default resource keeps the service name and every attribute from `OTEL_RESOURCE_ATTRIBUTES`. Metrics use cumulative temporality.
+
+| Signal | Name | Attributes |
+| --- | --- | --- |
+| Histogram, s | `http.server.request.duration` | `http.route` (the Axum route template, or `unmatched`), `http.request.method`, `http.response.status_code` |
+| Up-down counter | `http.server.active_requests` | `http.request.method` |
+| Gauge | `lean4human.http.handlers.used` | Occupied handler slots per replica, with `lean4human.capacity` as the limit |
+| Counter | `lean4human.http.handlers.rejected` | Requests rejected with `origin_busy` when no handler was available |
+| Histogram, s | `db.client.operation.duration` | `db.system.name` (`mongodb` or `redis`), `db.operation.name`, `db.collection.name` for MongoDB, `error.type` |
+| Gauge | `db.client.connection.count` | Ready MongoDB connections by `db.client.connection.state` (used or idle) |
+| Gauge | `db.client.connection.max` | Configured per-server capacity, zero after pool closure |
+| Histogram, s | `db.client.connection.wait_time` | Successful checkout latency, including connection establishment |
+| Counter | `lean4human.mongodb.checkout.failures` | Checkout failures reported by the driver |
+
+A late connection event can arrive after a pool closes. If a server address is reused, the driver cannot distinguish generations. The API sets `lean4human.mongodb.pool.ambiguous` to 1, zeros counts and capacity, and suppresses further pool measurements for that address until the client is recreated. Exclude these slots from capacity decisions. Other addresses remain independent.
+
+For each API process and `db.client.connection.pool.name`, divide the used count by the nonzero maximum to measure utilization. Pool slots (mongo-0 through mongo-31) are process-local, reserved for the client lifetime and exclude server addresses. Additional pools are ignored. Compare checkout P95/P99 with command latency.
+
+MongoDB 3.10.2 can omit the completion event for a cancelled checkout and reports checkout errors as connection errors. The API therefore omits the pending-request gauge and checkout-timeout counter. HTTP deadlines are separate from driver failures.
+
+For a 503 on `/api/v1/paper-works`, the request duration histogram also includes `error.type`. The only values are `origin_busy`, `database_unavailable`, `invalid_paper_record`, `catalog_data_unavailable` and `other_503`. A gateway error before the API receives a request will have no corresponding API sample.
+
+Every duration histogram uses the same fixed buckets from 5 ms to 10 s. With traces enabled, each request gets one server span named `METHOD route`, and instrumented Redis commands get child spans. The span's `trace_id` field also appears on that request's stdout log lines. Outbound requests carry no `traceparent`, because they go to third parties.
+
+Logs are not exported over OTLP, and `OTEL_LOGS_EXPORTER` is ignored. Every log event is written to stdout as one JSON line. A deployment may collect stdout from every container on the cluster, so treat log lines as readable by its operators: never log tokens, keys, credentials or user content.
+
+Telemetry never records request or response bodies, query strings, raw paths, cookies, `Authorization`, the NyxID identity and delegation headers, tokens, emails, user IDs, or user or proof content. Spans do not receive log events. A test in `api/src/telemetry/tests.rs` sends these headers and a query string and checks that neither metrics nor spans contain them.
+
+Exporting never blocks a request. Metrics aggregate in memory and export from a background thread every `OTEL_METRIC_EXPORT_INTERVAL`, 60 s by default. Spans enter a bounded queue of 2,048 records by default and are dropped when it is full. Each export request times out after `OTEL_EXPORTER_OTLP_TIMEOUT`, 10 s by default. A test points the exporters at a collector that accepts connections and never replies. It first waits until the span exporter has reached that collector, then checks that 20,000 spans and measurements each are recorded in under 2 s, and that after shutdown the collector has seen only metric and span requests. On SIGTERM the server drains requests and stops its actors, then flushes and shuts down each provider.

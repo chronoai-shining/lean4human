@@ -57,7 +57,7 @@ pub struct Store {
     pull_work: OnceCell<Collection<Document>>,
     proof_records: OnceCell<Collection<proofs::ProofRecord>>,
 }
-// verus-boundary 72093813090c1bc6263b4ee3652cbfc2f4549765b17df8b750e49c5f646c6a79 Parses driver options and the environment value, applying verified mongo_pool_size before the shared MongoDB client is constructed.
+// verus-boundary 932b380cbd01c18f0fdd3354d4320e50116f72ff07043a560145bc9e8a5d14f5 Parses driver options and the environment value, applying verified mongo_pool_size before the shared MongoDB client is constructed.
 pub(crate) async fn client_options(
     env: &Settings,
 ) -> std::result::Result<ClientOptions, Box<dyn Error>> {
@@ -78,6 +78,15 @@ pub(crate) async fn client_options(
     );
     opts.server_selection_timeout = Some(Duration::from_millis(3500));
     opts.max_idle_time = Some(Duration::from_secs(60));
+    opts.command_event_handler = crate::telemetry::mongo_command_handler();
+    if opts.command_event_handler.is_some() {
+        opts.cmap_event_handler = opts.max_pool_size.map(|max| {
+            crate::telemetry::mongo_pool_handler(
+                &opentelemetry::global::meter("lean4human-api"),
+                max,
+            )
+        });
+    }
     Ok(opts)
 }
 

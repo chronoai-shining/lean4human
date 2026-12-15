@@ -13,6 +13,11 @@ local-cluster = []
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)"] }
 
 [dependencies]
+opentelemetry = { version = "=0.31.0", default-features = false, features = ["trace", "metrics"] }
+opentelemetry_sdk = { version = "=0.31.0", default-features = false, features = ["trace", "metrics"] }
+opentelemetry-otlp = { version = "=0.31.0", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace", "metrics"] }
+tracing-opentelemetry = { version = "=0.32.1", default-features = false }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 casbin = { version = "2.20.0", default-features = false, features = ["runtime-tokio"] }
 chrono-kameo-es = { git = "https://github.com/ChronoAIProject/chrono-kameo-es", tag = "v0.5.1" }
 axum = "0.8"
