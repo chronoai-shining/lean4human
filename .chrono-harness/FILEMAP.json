@@ -270,6 +270,8 @@
     {"path": "docs/PRD-community-honors.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "docs/PRD-paper-progress.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "docs/PRD-paper-reading.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
+    {"path": "docs/PRD-paper-discovery.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
+    {"path": "docs/architecture-paper-discovery.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "docs/PRD-paper-annotations.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "docs/architecture-paper-annotations.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "docs/PRD-problem-context.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
