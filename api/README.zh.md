@@ -58,6 +58,8 @@ console.log(response.status, result.id, result.identity_propagation_mode, result
 
 在 API 服务的环境配置中设置 `NYXID_CATALOG_SLUG` 和 `NYXID_CATALOG_SERVICE_ID`，分别填写已发布条目的 slug 和规范 ID。已有自定义连接继续使用原 `NYXID_SERVICE_ID`。仅使用目录的新部署可将它填为同一个目录 ID。API 为每个受信任 ID 核对签名、受众和断言重放。重启后，`GET /api/app` 返回 `agentService.catalogSlug`，用官方 NyxID 登录的用户可从「账户」主动接入。API 核对当前主体和个人连接，再引导用户前往 NyxID。用普通账号从该入口验证完整流程。新用户的个人连接 UUID 用于授权自己的 Key。通过该连接访问 `/api/v1/me`，返回的 `serviceId` 应为目录 ID。
 
+Lean4Human 本地使用本地 NyxID，预发布和生产都使用正式 NyxID。[环境选择](../docs/deployment.zh.md#nyxid-环境选择)列出各站点对应的连接。如果生产目录签名使用站点域名，而旧连接使用平台域名，保留 `NYXID_JWT_AUDIENCE`，只为目录设置 `NYXID_CATALOG_JWT_AUDIENCE`。此时目录 ID 必须与主服务和附加服务 ID 分开。各服务共用本站的签发方和公钥。分别回读目录和原连接的主体、服务 ID。回退时一并撤销新增的目录设置。
+
 ## 配置 API 并验证调用
 
 以下命令在本机的 Bash 中执行，需要 curl 和 jq。使用服务连接所属 NyxID 实例的公开 OIDC 文档。官方实例的文档位于 `https://api.nyxid.ai/.well-known/openid-configuration`。将 `APP_SPEC` 设为本次发布工件中 `app.json` 的路径，`CD_APP_PATH` 设为运行 Summary 中的应用操作路径，组织路径须保留 `?org_id=…`。先把上一步的应用根地址、连接 ID 和 slug 分别赋给 `APP_URL`、`SERVICE_ID` 和 `SERVICE_SLUG`。

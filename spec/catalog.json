@@ -171,7 +171,8 @@
         "Account offers a copyable chrono-app-participate invocation with the deployment and requested access in the selected language. The skill installs a missing NyxID CLI, reuses an accessible connection or starts catalog setup for the deployment, and verifies the service identity through the proxy. A visitor without a shared connection can add a personal credential-free connection to the HTTPS public API, verify its configuration and discover operations.",
         "After a user chooses to add the site in Account, the API reuses their personal catalog connection or requests a NyxID hosted confirmation link for this deployment. Text chat can explicitly use the visitor's granted services through NyxAgent MCP to post and read a private thread. Browser sign-in and page tools remain independently available.",
         "A configured confidential OAuth client supports authorization code with PKCE, displays the verified subject and signs out.",
-        "NyxID discovers public and proxy-authorized operations from the registered OpenAPI URL. Browser-session-only operations remain in the full HTTP reference. An authorized agent can verify its subject and service ID and read the public discussion feed through its connection."
+        "NyxID discovers public and proxy-authorized operations from the registered OpenAPI URL. Browser-session-only operations remain in the full HTTP reference. An authorized agent can verify its subject and service ID and read the public discussion feed through its connection.",
+        "Local development uses local NyxID. Staging and production both use production NyxID with site-specific destinations, service IDs and audiences. The production catalog connection can verify its subject and published catalog ID at GET /api/v1/me without delegation. A distinct catalog audience leaves existing custom service audiences and personal delegation checks intact."
       ]
     },
     {
