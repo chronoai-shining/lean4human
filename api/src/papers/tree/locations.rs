@@ -306,7 +306,7 @@ async fn references(
 #[utoipa::path(get,path="/api/v1/account/paper-trees/{id}/locations",operation_id="readPaperLocations",
 params(("id"=String,Path),("revision"=i64,Query),("node"=String,Query)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),
 responses((status=200,description="Own chapter positions, current location revision and authorized original references."),(status=404,description="Inaccessible revision.")))]
-// verus-boundary 76cffeb1c33030ee091855922a9a6de0d5646470d98a223dc40b121d0e5b985d Authenticates the editor and returns one chapter's positions, file, configured upload availability and source data.
+// verus-boundary 5fd3346e1cb598717f39f35f8dca9c46cddd84c7466c67f4fd68991a106b2b88 Authenticates the editor and returns one chapter's positions, file, configured upload availability and source data.
 pub(in crate::papers) async fn read(
     State(a): State<App>,
     h: HeaderMap,
@@ -336,7 +336,7 @@ pub(in crate::papers) async fn read(
 #[utoipa::path(post,path="/api/v1/account/paper-trees/{id}/locations",operation_id="savePaperLocations",
 request_body=LocationWrite,params(("id"=String,Path)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),
 responses((status=200,description="Durable receipt of the entire position list."),(status=400,description="Invalid anchor or target."),(status=409,description="Stale location revision or conflicting request ID.")))]
-// verus-boundary e80909daccde77465482d2366f8f4760c2bc37630e9a2d7f3a586a084b330ae7 Validates authored positions and uses unique MongoDB keys to persist or replay the versioned location receipt.
+// verus-boundary c48d735d818af37861751e58a167c489c2dbf9db9f28b5b99725cb7b56707c10 Validates authored positions and uses unique MongoDB keys to persist or replay the versioned location receipt.
 pub(in crate::papers) async fn save(
     State(a): State<App>,
     h: HeaderMap,
@@ -410,7 +410,7 @@ pub(in crate::papers) async fn receipt(
     Ok(Json(write_receipt(&row)?))
 }
 
-// verus-boundary bab2c94aae82376329b61bab8fc21bc1f6cbe1505dd218a9a4d980d47e158931 Assembles chapter locations, citation data and the public file record before projecting visible problems.
+// verus-boundary 144297cc7a5559d552c8218605057937f14d176f3b145fce412b557e83fc7438 Assembles chapter locations, citation data and the public file record before projecting visible problems.
 pub(in crate::papers) async fn reading(
     app: &App,
     owner: &str,

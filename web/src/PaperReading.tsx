@@ -15,7 +15,9 @@ export function PaperReading({ data, text, copy, locale, chapterLink }: Props) {
   const [active, setActive] = useState(() => location.hash.startsWith('#location-') ? location.hash.slice(10) : '')
   const selected = data.locations.find(row => row.id === active)
   const pdfMode = !text && Boolean(data.pdf)
-  const [page, setPage] = useState<number>(selected?.pdf?.[0]?.page ?? history.state?.paperPage ?? data.locations[0]?.pdf?.[0]?.page ?? 1)
+  const [page, setPage] = useState<number>(selected?.pdf?.[0]?.page ??
+    (history.state?.paperHash === data.pdf?.sha256 ? history.state?.paperPage : undefined) ??
+    data.locations[0]?.pdf?.[0]?.page ?? 1)
   const pane = useRef<HTMLDivElement>(null)
   const [compact,setCompact] = useState(false)
   const numbers = new Map(data.locations.map((row,i) => [row.id, i+1]))
@@ -32,7 +34,7 @@ export function PaperReading({ data, text, copy, locale, chapterLink }: Props) {
   }
   useLayoutEffect(() => {
     if (data.pdf && page > data.pdf.pageCount) setPage(1)
-    history.replaceState({...history.state, paperPdf:pdfMode, paperPage:page},'')
+    history.replaceState({...history.state, paperHash:data.pdf?.sha256, paperPage:page},'')
   }, [pdfMode, page, data.pdf])
   useLayoutEffect(() => {
     const root = pane.current

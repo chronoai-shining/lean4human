@@ -101,7 +101,7 @@ fn edition(owner: &str, tree: &str, revision: i64) -> Document {
 }
 
 // Apply the same public grant and pinned-round checks used by the reader.
-// verus-boundary b622d729528bed5f244b8ffca07c8b6b649f77368f1fe44303b76cd8c9edc11c Checks MongoDB consent, pinned root and source metadata using pdf_edition.
+// verus-boundary a93735f74d9cf1ccdfb6252644b2f5f4128568f9e2bd27a6588266d2074f5433 Checks MongoDB consent, pinned root and source metadata using pdf_edition.
 async fn check_public(a: &App, row: &Document) -> Result<()> {
     if a.paper_trees_paused {
         return Err(MISSING);

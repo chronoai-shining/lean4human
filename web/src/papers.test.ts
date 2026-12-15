@@ -12,14 +12,14 @@ test('historical PDFs bind to the public work and exact edition, never infer mis
   const problems = ['#page=10','#page=11','', '2#page=1'].map((hash,i) =>
     ({problemId:'p'+i,sourceUrl:sourceUrl+hash,title:'Title',status:'unproved' as const}))
   assert.equal(catalogUrl(base,work),base+'papers/catalog/1.json')
-  const result = archiveReading(base,work,problems,{A1:entry})!
+  const result = archiveReading(base,work,problems,{A1:[{...entry,sourceUrl:sourceUrl+'2'},entry]})!
   assert.equal(result.data.locations.length,1)
   assert.equal(result.data.locations[0].pdf[0].page,10)
   assert.equal(result.data.problems.length,4)
   assert.equal(reading.parse(result.data).pdf?.url,base+'papers/'+'a'.repeat(24)+'.pdf')
-  assert.equal(archiveReading(base,work,problems,{A2:entry}),undefined)
-  assert.equal(archiveReading(base,work,problems,{A1:{...entry,sourceUrl:sourceUrl+'2'}}),undefined)
-  assert.equal(archiveReading(base,work,problems,{A1:{...entry,license:'javascript:bad'}}),undefined)
+  assert.equal(archiveReading(base,work,problems,{A2:[entry]}),undefined)
+  assert.equal(archiveReading(base,work,problems,{A1:[{...entry,sourceUrl:sourceUrl+'2'}]}),undefined)
+  assert.equal(archiveReading(base,work,problems,{A1:[{...entry,license:'javascript:bad'}]}),undefined)
   assert.equal(catalogUrl('https://evil.example/',work),undefined)
 })
 import { progressChanged, reviewActivity, submissionGroup, treePage } from './papers.ts'

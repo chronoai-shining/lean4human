@@ -206,7 +206,7 @@ fn write_receipt(row: &Document) -> Result<Value> {
     manifest(row)
 }
 
-// verus-boundary ada8f6bb49c6d647fe78560af719f68f8b456c37f77e6d6e2533c3fec23f5e96 Decodes revision references, preserves exact source bytes and applies has_material to the pinned outline.
+// verus-boundary 649182026e71f2aaa82e182b19262a8e96eb4dcb334082b5c88c908527e768fa Decodes revision references, preserves exact source bytes and applies has_material to the pinned outline.
 fn build_manifest(
     input: &TreeWrite,
     previous: Option<&Document>,
@@ -630,7 +630,7 @@ async fn resolve_targets(a: &App, items: &mut Vec<Value>) -> Result<bool> {
     Ok(complete)
 }
 
-// verus-boundary b4695f666e2d97d1d0deb66b42a7707d82f98e2d38a7a19c705d1c1e8e53946a Encodes the actual review inputs bottom-up and binds each premise digest supplied by relations::analyze.
+// verus-boundary 2c45f6e144a7e4ecfc806adab70ba475a43c1e5d63a8c7aa0a92c917cd5f9208 Encodes the actual review inputs bottom-up and binds each premise digest supplied by relations::analyze.
 fn bind_reviews(v: &mut Value, items: &[Value]) -> std::result::Result<(), JsonError> {
     let graph = relations::analyze(items)?;
     let mut points = BTreeMap::<&str, Vec<&Value>>::new();

@@ -419,6 +419,7 @@ function TreeSection({ data, route, locale, copy }: Props & { data: TreePage; ro
 function WorkPdf({work, paperCdn = '', problems, locale, copy}: PaperWorkDetail & Props) {
   const url = catalogUrl(paperCdn,work)
   const [catalog,setCatalog] = useState<{url:string;entries:unknown}>()
+  const [selected,setSelected] = useState('')
   useEffect(() => {
     if (!url) return
     const controller = new AbortController()
@@ -429,10 +430,18 @@ function WorkPdf({work, paperCdn = '', problems, locale, copy}: PaperWorkDetail 
     return () => controller.abort()
   },[url])
   if (!catalog || catalog.url !== url) return null
-  const source = archiveReading(paperCdn,work,problems,catalog.entries)
+  const urls = new Set([work.sourceUrl,...problems.map(p => p.sourceUrl)].map(url => url?.split('#')[0]))
+  const files = [...urls].flatMap(sourceUrl => {
+    const file = archiveReading(paperCdn,{id:work.id,sourceUrl},problems,catalog.entries)
+    return file ? [file] : []
+  })
+  const source = files.find(f => f.sourceUrl === selected) ?? files[0]
   if (!source) return null
   return <>
-    <p>{source.authors} · <a href={source.license} target="_blank" rel="noreferrer">
+    {files.length > 1 && <label>PDF <select value={source.sourceUrl} onChange={event => setSelected(event.target.value)}>
+      {files.map(f => <option key={f.sourceUrl} value={f.sourceUrl}>{f.sourceUrl}</option>)}
+    </select></label>}
+    <p>{source.authors} · <a href={source.sourceUrl} target="_blank" rel="noreferrer">{copy.original} ↗</a> · <a href={source.license} target="_blank" rel="noreferrer">
       {source.license.replace('https://creativecommons.org/','CC ').replace('licenses/','').replace('publicdomain/','').replace(/\/$/,'').replace('/',' ').toUpperCase()} ↗</a>
     </p>
     <PaperReading key={source.data.pdf.sha256} data={source.data} copy={copy} locale={locale}
