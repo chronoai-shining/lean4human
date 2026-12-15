@@ -530,7 +530,7 @@ async fn rebuild_evidence(id: Option<&str>) -> std::result::Result<(), &'static 
     Ok(())
 }
 
-// verus-boundary 613038f771aafdea10524cb879ef7fdd155127f93753afc175a2c32d360b0bcb Start and stop the server, actors, and background MongoDB index initialization tasks.
+// verus-boundary 15fbb969cfaa002f2b3c1cf2ee46987c4fb05a173ec8a7d18ff833cc8400a56b Starts the existing server and background workers, including the independent Paper search index preparation, and handles shutdown.
 async fn serve() -> std::result::Result<(), &'static str> {
     let env = env::vars().collect::<Settings>();
     provisioning::github::configure_repository_owner(
@@ -612,6 +612,13 @@ async fn serve() -> std::result::Result<(), &'static str> {
                 Ok(_) => tracing::info!(event = "catalog_work_sources_ready"),
                 Err(ApiError(_, code)) => {
                     tracing::warn!(event = "catalog_work_sources_prepare_failed", code)
+                }
+            }
+            // Only discovery text queries depend on these indexes.
+            match papers::discovery::prepare_search(&background_app).await {
+                Ok(()) => tracing::info!(event = "paper_search_indexes_ready"),
+                Err(ApiError(_, code)) => {
+                    tracing::warn!(event = "paper_search_indexes_unavailable", code)
                 }
             }
         },);

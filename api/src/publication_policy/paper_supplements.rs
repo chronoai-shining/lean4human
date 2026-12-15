@@ -2,6 +2,15 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg_attr(verus_keep_ghost, verus_spec(k => ensures
+    0 <= k < 98304,
+    field < 6 ==> field as int * 16384 <= k < (field as int + 1) * 16384,
+    field < 6 ==> k as int == field as int * 16384 + (hash as int % 16384),
+))]
+pub(crate) fn bucket(field: u8, hash: u16) -> i32 {
+    (field % 6) as i32 * 16384 + (hash % 16384) as i32
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == ((round && digest && !tree && !revision) ||
         (!round && !digest && tree && revision && positive)),

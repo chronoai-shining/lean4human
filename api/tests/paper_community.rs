@@ -10,6 +10,96 @@ mod paper_review_pilot;
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn paper_discovery_requires_text_indexes_in_all_readers() {
+    let (app, _server) = fixture_on(mongo_settings()).await;
+    let mut row = doc! {"problemId":"L4H-20261211-145831-ABCD-Search","stage":"ready","title":"Local",
+    "references":[{"role":"open-as-of","url":"https://doi.org/10.1234/geometry",
+    "citation":"Algebraic Geometry","translations":{"zh":{"citation":"代数几何"}}}]};
+    crate::papers::work_sources::write_problem_sources(&mut row);
+    app.store
+        .durable_collection("proofProblems")
+        .insert_one(row)
+        .await
+        .unwrap();
+    let h = HeaderMap::new();
+    let base = "/api/v1/paper-discovery";
+    let reader = || agent("paper-reader");
+    let follows = "/api/v1/account/paper-follows";
+    let id = crate::auth::sha256("doi:10.1234/geometry");
+    crate::papers::discovery::prepare_search(&app)
+        .await
+        .unwrap();
+    for (field, expected) in [
+        ("q=geometry", 1),
+        ("q=MeTrY", 0),
+        ("title=algebraic+geometry&locale=en", 1),
+        ("title=geometry&locale=en&source=doi", 1),
+        ("title=%E4%BB%A3%E6%95%B0%E5%87%A0%E4%BD%95&locale=zh", 1),
+        ("q=geometry&title=astronomy", 0),
+    ] {
+        let page = expect(
+            &app,
+            M::GET,
+            &format!("{base}?{field}"),
+            &h,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(page["total"], expected, "{field}");
+    }
+    expect(
+        &app,
+        M::POST,
+        follows,
+        &reader(),
+        json!({"expectedVersion":0,"follow":"title=geometry"}),
+        200,
+    )
+    .await;
+    expect(
+        &app,
+        M::POST,
+        follows,
+        &reader(),
+        json!({"expectedVersion":1,"follow":"source=doi"}),
+        200,
+    )
+    .await;
+    app.store
+        .durable_collection("papers")
+        .drop_index("paper_source_text_v1")
+        .await
+        .unwrap();
+    for path in [
+        format!("{base}?q=geometry&workId={id}"),
+        format!("{base}/{id}?title=Geometry"),
+        format!("{base}/updates?title=Geometry"),
+        format!("{base}/updates.rss?q=geometry"),
+        format!("{base}/updates.atom?q=10.1234/geometry"),
+        format!("{follows}/updates"),
+    ] {
+        let error = expect(&app, M::GET, &path, &reader(), Value::Null, 503).await;
+        assert_eq!(error["error"], "paper_search_index_unavailable", "{path}");
+    }
+    expect(
+        &app,
+        M::GET,
+        &format!("{base}?title=---"),
+        &h,
+        Value::Null,
+        400,
+    )
+    .await;
+    assert_eq!(
+        expect(&app, M::GET, base, &h, Value::Null, 200).await["total"],
+        1
+    );
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn paper_discovery_keeps_all_identifier_candidates_and_pages_unfiltered_sources() {
     let (app, _server) = fixture_on(mongo_settings()).await;
     let paper = create(&app, "author", 'b').await;
@@ -45,6 +135,9 @@ async fn paper_discovery_keeps_all_identifier_candidates_and_pages_unfiltered_so
     }
     let h = HeaderMap::new();
     let base = "/api/v1/paper-discovery";
+    crate::papers::discovery::prepare_search(&app)
+        .await
+        .unwrap();
     let query = format!("{base}?q=https://doi.org/10.1234/Query");
     let combined = expect(&app, M::GET, &query, &h, Value::Null, 200).await;
     assert_eq!(combined["total"], 3);
@@ -89,6 +182,9 @@ async fn paper_discovery_updates_read_only_current_public_supplements() {
         "metadata":{"title":"A short note","doi":"10.1234/Short",
             "authors":[{"name":"Éva","orcid":"0000-0002-1825-0097"}],"categories":["math.NT","math.CO"]}});
     expect(&app, M::POST, path, &agent("author"), input.clone(), 200).await;
+    crate::papers::discovery::prepare_search(&app)
+        .await
+        .unwrap();
     let h = HeaderMap::new();
     let query =
         "/api/v1/paper-discovery?q=doi:10.1234/SHORT&authorId=0000-0002-1825-0097&missing=abstract";
@@ -391,6 +487,9 @@ async fn paper_follows_cross_device_replay_is_private_and_cannot_resurrect_a_can
     let (app, _server) = fixture_on(env.clone()).await;
     let (peer, _other) = fixture_on(env).await;
     let base = "/api/v1/account/paper-follows";
+    crate::papers::discovery::prepare_search(&app)
+        .await
+        .unwrap();
     let mine = || agent("paper-reader");
     let add = json!({"expectedVersion":0,"follow":"author=Ada&category=math.NT&author=Ada"});
     expect(&app, M::GET, base, &HeaderMap::new(), Value::Null, 401).await;

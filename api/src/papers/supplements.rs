@@ -10,42 +10,210 @@ const TAKEN: ApiError = ApiError(StatusCode::CONFLICT, "doi_in_use");
 const WORKS: &str = "paperWorkIdentities";
 const HISTORY: &str = "paperSupplementReceipts";
 
-// Read only keys from the primary index. Above the limit the caller uses its
-// single full pass instead of issuing an unbounded second $in query.
-// verus-boundary 475a2f93fe2616d0127f6060874af18141ddba0e865dbaff2b4440462b3892d7 Read a bounded set of supplement work keys without returning any private records.
-pub(super) async fn search_keys(app: &App, limit: i64) -> Result<Vec<String>> {
-    let mut cursor = app
-        .store
-        .durable_collection(WORKS)
-        .find(doc! {})
+const SEARCH: &str = "paper_supplement_search_v1";
+const UNAVAILABLE: ApiError = ApiError(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "paper_supplement_index_unavailable",
+);
+
+use mongodb::options::Hint;
+use unicode_normalization::UnicodeNormalization;
+
+// verus-boundary ecba19756d9ecb3c68308f2c6dcd4b3297b85f425b1a1288ac737814a028f1dc Normalizes Unicode NFC, whitespace and lowercase for both writes and search terms.
+pub(super) fn folded(raw: &str) -> String {
+    raw.nfc()
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+// verus-boundary 0b145cfddca8cd40ad92a126b304a802e6efec55e1ffe8e3910d6112ea047f3f Declares the MongoDB compound index for readiness, field buckets and covered work IDs.
+fn search_index() -> IndexModel {
+    IndexModel::builder()
+        .keys(doc! {"searchVersion":1,"search.keys":1,"_id":1})
+        .options(IndexOptions::builder().name(SEARCH.to_owned()).build())
+        .build()
+}
+
+// Six disjoint sets of 16,384 buckets stay below MongoDB's default
+// 100,000 index keys per document. Hits are always rechecked by discovery.
+#[derive(Clone, Copy)]
+enum Field {
+    Title,
+    Author,
+    Abstract,
+    Other,
+    Citation,
+    Exact,
+}
+
+// verus-boundary 6869396cb3d8fc29eee4542e43e9be007a75d60168e5f1d1c34bea435c7b4585 Hashes a UTF-8 fragment with SHA-256 and applies the bounded bucket rule.
+fn key(field: Field, text: &str) -> i32 {
+    let hash = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
+    policy::bucket(
+        field as u8,
+        u16::from_be_bytes([hash.as_ref()[0], hash.as_ref()[1]]),
+    )
+}
+
+// Unicode scalar windows preserve literal substrings, including one-letter
+// searches. Only one indexed equality per field is needed for a candidate.
+// verus-boundary 795a1f909ae03b5e716e2e09f63d0878bcc43c7700d89aee1d1dbc69a0f4e574 Encodes Unicode scalar windows in the verified per-field bucket range.
+fn grams(field: Field, raw: &str, keys: &mut HashSet<i32>) {
+    let s = folded(raw);
+    for (offset, _) in s.char_indices() {
+        let mut end = offset;
+        for c in s[offset..].chars().take(3) {
+            end += c.len_utf8();
+            keys.insert(key(field, &s[offset..end]));
+        }
+    }
+}
+
+// verus-boundary b211bcdada965209543305b91a1518afe023f44d9ad963f705bc7f14501e560e Serializes each active source's searchable metadata and canonical identifiers as deduplicated MongoDB bucket keys.
+fn postings(slot: &str, record: &Record) -> Document {
+    use Field::*;
+    let mut keys = HashSet::new();
+    if let Some(m) = record
+        .receipt
+        .metadata
+        .as_ref()
+        .filter(|_| !record.receipt.withdrawn)
+    {
+        if let Some(s) = &m.title {
+            grams(Title, s, &mut keys);
+        }
+        if let Some(s) = &m.summary {
+            grams(Abstract, s, &mut keys);
+        }
+        for a in &m.authors {
+            grams(Author, &a.name, &mut keys);
+            if let Some(id) = &a.orcid {
+                keys.insert(key(Exact, id));
+            }
+        }
+        if let Some(s) = &m.journal {
+            grams(Other, s, &mut keys);
+        }
+        for group in [&m.categories, &m.subjects, &m.objects, &m.methods, &m.msc] {
+            for s in group {
+                grams(Other, s, &mut keys);
+            }
+        }
+        if let Some(s) = &m.doi {
+            grams(Other, s, &mut keys);
+            if let Some(id) = work_sources::search_key(s) {
+                keys.insert(key(Exact, &id));
+            }
+        }
+        for r in &m.references {
+            grams(Citation, &r.citation, &mut keys);
+            if let Some(url) = &r.url {
+                grams(Other, url, &mut keys);
+                if let Some(id) = work_sources::search_key(url) {
+                    keys.insert(key(Exact, &id));
+                }
+            }
+        }
+    }
+    let mut keys: Vec<_> = keys.into_iter().collect();
+    keys.sort_unstable();
+    doc! {"slot":slot,"keys":keys}
+}
+
+// verus-boundary 1dd96ad6796adcf51c383f9b0995de7f715687c3c5c53870738aa2139f840c75 Checks the live index definition and readiness and forces a named MongoDB index lookup projecting work IDs only.
+async fn indexed(app: &App, keys: Vec<i32>) -> Result<Vec<String>> {
+    let c = app.store.durable_collection(WORKS);
+    let hint = Hint::Name(SEARCH.into());
+    // A missing collection can silently return EOF even with a bad hint.
+    let mut indexes = c.list_indexes().await.map_err(|_| UNAVAILABLE)?;
+    let mut found = false;
+    while let Some(idx) = indexes.try_next().await.map_err(|_| UNAVAILABLE)? {
+        if idx.options.as_ref().and_then(|v| v.name.as_deref()) == Some(SEARCH)
+            && idx.keys == search_index().keys
+            && idx
+                .options
+                .as_ref()
+                .is_some_and(|o| o.partial_filter_expression.is_none() && o.sparse != Some(true))
+        {
+            found = true;
+            break;
+        }
+    }
+    if !found
+        || c.find_one(doc! {"searchVersion":null})
+            .hint(hint.clone())
+            .projection(doc! {"_id":1})
+            .await
+            .map_err(|_| UNAVAILABLE)?
+            .is_some()
+    {
+        return Err(UNAVAILABLE);
+    }
+    let mut cursor = c
+        .find(doc! {"searchVersion":1,"search.keys":{"$in":keys}})
+        .hint(hint)
         .projection(doc! {"_id":1})
-        .sort(doc! {"_id":1})
-        .limit(limit)
         .max_time(std::time::Duration::from_secs(15))
-        .await?;
+        .await
+        .map_err(|_| UNAVAILABLE)?;
     let mut ids = Vec::new();
-    while let Some(row) = cursor.try_next().await? {
+    while let Some(row) = cursor.try_next().await.map_err(|_| UNAVAILABLE)? {
         ids.push(row.get_str("_id").map_err(|_| DATA)?.to_owned());
     }
     Ok(ids)
 }
 
-// Return only possible work keys. The caller must re-read visible() for
-// current grants and exact citation evidence before displaying a result.
-// verus-boundary 1b1f6a4369b46383cd00b54fdda5106bbc28d8c22f9563e92dde641911728858 Read possible work keys from current supplement heads and DOI fields before the public grant check.
-pub(super) async fn identifier_candidates(app: &App, raw: &str) -> Result<Vec<String>> {
-    let mut filter = doc! {"items.v.receipt.metadata.references.0":{"$exists":true}};
-    if let Some(value) = doi(raw) {
-        filter = doc! {"$or":[{"doi":value},filter]};
+// verus-boundary 81f4a6827f455f053c13f834bc97df2839f4105338ed0c94429807c2fd38605d Decodes a nonempty UTF-8 suffix of at most three Unicode scalars for the matching window index.
+fn fragment(term: &str) -> Result<&str> {
+    let start = term.char_indices().rev().nth(2).map_or(0, |(n, _)| n);
+    if term.is_empty() {
+        return Err(INVALID);
     }
+    Ok(&term[start..])
+}
+
+// verus-boundary 535a55ef1819c64e0720ac48b7f610c369b3fb6293aa86941399fd029b7ce7e1 Translates discovery field names and the folded phrase into indexed MongoDB key probes.
+pub(super) async fn text_candidates(app: &App, field: &str, term: &str) -> Result<Vec<String>> {
+    use Field::*;
+    let fields: &[Field] = match field {
+        "q" => &[Title, Author, Abstract, Other, Citation],
+        "title" => &[Title],
+        "author" => &[Author],
+        "abstract" => &[Abstract],
+        "authorId" => &[Exact],
+        _ => return Err(INVALID),
+    };
+    let needle = if field == "authorId" {
+        term
+    } else {
+        fragment(term)?
+    };
+    indexed(app, fields.iter().map(|&f| key(f, needle)).collect()).await
+}
+
+// verus-boundary b7c0f17d1f3cd07e8291c0b84164cc37ae85a6267f88faa3313c87e92d88ce46 Encodes canonical identifiers and literal citation fragments for the indexed candidate query.
+pub(super) async fn identifier_candidates(app: &App, raw: &str) -> Result<Vec<String>> {
+    let mut keys = vec![key(Field::Citation, fragment(raw)?)];
+    if let Some(id) = work_sources::search_key(raw) {
+        keys.push(key(Field::Exact, &id));
+    }
+    indexed(app, keys).await
+}
+
+// Non-text facets alone require a bounded page of all supplement IDs.
+// verus-boundary 2facb5a83d164e6ef351f7d9565c29b0e261f8bec353f822693c6aab10f3c61c Walks a bounded page of MongoDB primary keys for non-text facets only.
+pub(super) async fn search_keys(app: &App, limit: i64) -> Result<Vec<String>> {
     let mut cursor = app
         .store
         .durable_collection(WORKS)
-        .aggregate([
-            doc! {"$project":{"doi":1,"items":{"$objectToArray":"$heads"}}},
-            doc! {"$match":filter},
-            doc! {"$project":{"_id":1}},
-        ])
+        .find(doc! {})
+        .hint(Hint::Name("_id_".into()))
+        .sort(doc! {"_id":1})
+        .projection(doc! {"_id":1})
+        .limit(limit)
         .max_time(std::time::Duration::from_secs(15))
         .await?;
     let mut ids = Vec::new();
@@ -527,10 +695,98 @@ fn request_key(owner: &str, raw: &str) -> Result<String> {
     Ok(auth::sha256(&json!([owner, raw]).to_string()))
 }
 
-// verus-boundary 26eaf776a49dc640fcc6d086ae8d7101b9fc75d5f56a79a62236be245988147c Creates MongoDB partial DOI and request-key uniqueness indexes only on the supplement write path.
+// Check *before* materializing an oversized intermediate BSON document.
+// Reserve space for the slot path, request key, registration and array keys.
+// verus-boundary 88a98aa9536b970c8201d268cd1f77b3e3b90a01446997680143215e33d63fc1 Builds the BSON size condition before constructing an oversized MongoDB intermediate document.
+fn bounded_search(value: Document, bytes: usize) -> Document {
+    doc! {"$cond":[{"$lte":[{"$bsonSize":"$$ROOT"},16_777_216_i64-4096-bytes as i64]},value,[]]}
+}
+
+// verus-boundary 6b848778a763a98403fdac371da7381bc1649eb0ae3c47e90d3e852fc0d060a9 Encodes index completeness against the number of stored source heads in the atomic MongoDB pipeline.
+fn finish_search() -> Document {
+    doc! {"$set":{"searchVersion":{"$cond":[
+    {"$eq":[{"$size":"$search"},{"$size":{"$objectToArray":"$heads"}}]},1,"$$REMOVE"]}}}
+}
+
+// verus-boundary 85adccee60169580eda86c0ebf1e74448b23994c031a0fec344dd2af19b23611 Encodes one receipt and its derived metadata keys in the same MongoDB update, preserving unrelated slots.
+fn save_head(slot: &str, record: &Record, mut set: Document) -> Result<Vec<Document>> {
+    let head = serialize_to_document(record).map_err(|_| DATA)?;
+    let index = postings(slot, record);
+    let bytes = mongodb::bson::serialize_to_vec(&head)
+        .map_err(|_| DATA)?
+        .len()
+        + mongodb::bson::serialize_to_vec(&index)
+            .map_err(|_| DATA)?
+            .len();
+    set.insert(format!("heads.{slot}"), doc! {"$literal":head});
+    set.insert(
+        "requests",
+        doc! {"$concatArrays":[{"$ifNull":["$requests",[]]},[&record.key]]},
+    );
+    set.insert("search",bounded_search(doc!{"$concatArrays":[
+        {"$filter":{"input":{"$ifNull":["$search",[]]},"as":"s","cond":{"$ne":["$$s.slot",slot]}}},
+        {"$literal":[index]}
+    ]},bytes));
+    Ok(vec![doc! {"$set":set}, finish_search()])
+}
+
+// Only the independent discovery initializer may backfill old records.
+// The append-only requests array detects every intervening supplement write.
+// verus-boundary f4dca4141cc25004d9ffeca3c5e94d3088db40af15f5db05b3ae9e6e78778090 Creates the discovery index and conditionally backfills missing MongoDB rows guarded by their immutable requests.
+pub(super) async fn prepare_search(app: &App) -> Result<()> {
+    let c = app.store.durable_collection(WORKS);
+    c.create_index(search_index())
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    let mut cursor = c
+        .find(doc! {"searchVersion":null})
+        .hint(Hint::Name(SEARCH.into()))
+        .projection(doc! {"heads":1,"requests":1})
+        .batch_size(32)
+        .await?;
+    while let Some(row) = cursor.try_next().await? {
+        let mut search = Vec::new();
+        let mut bytes = 0;
+        for (slot, head) in row.get_document("heads").map_err(|_| DATA)? {
+            let record: Record = deserialize_from_document(head.as_document().ok_or(DATA)?.clone())
+                .map_err(|_| DATA)?;
+            let entry = postings(slot, &record);
+            bytes += mongodb::bson::serialize_to_vec(&entry)
+                .map_err(|_| DATA)?
+                .len()
+                + 12;
+            if bytes > 16_000_000 {
+                return Err(UNAVAILABLE);
+            }
+            search.push(entry);
+        }
+        let id = row.get_str("_id").map_err(|_| DATA)?;
+        let requests = row.get_array("requests").map_err(|_| DATA)?;
+        c.update_one(
+            doc! {"_id":id,"searchVersion":null,"requests":requests},
+            vec![
+                doc! {"$set":{"search":bounded_search(doc!{"$literal":search},bytes)}},
+                finish_search(),
+            ],
+        )
+        .await?;
+    }
+    if c.find_one(doc! {"searchVersion":null})
+        .hint(Hint::Name(SEARCH.into()))
+        .projection(doc! {"_id":1})
+        .await?
+        .is_some()
+    {
+        return Err(UNAVAILABLE);
+    }
+    Ok(())
+}
+
+// verus-boundary 36afc50835071776c208002c4ef660dab707e636d0835c0c669ac383d3bc4151 Creates MongoDB registration, request uniqueness and supplement search indexes on the write path.
 async fn prepare(a: &App) -> Result<Collection<Document>> {
     let c = a.store.durable_collection(WORKS);
     c.create_indexes([
+        search_index(),
         IndexModel::builder()
             .keys(doc! {"doi":1})
             .options(
@@ -656,7 +912,7 @@ pub(super) async fn read(
     responses((status=200,description="Supplement saved, withdrawn or replayed. Recover by requestId after disconnection.",body=SupplementReceipt),
         (status=400,description="Invalid metadata or fixed source"),(status=404,description="Unknown or inaccessible original"),
         (status=409,description="doi_in_use or paper_supplement_conflict")))]
-// verus-boundary 3b3f42e0a8c8fa850cf7cd1da13aeb462f3f52511538903c6ec1d443961177ed Authenticates the HTTP caller and translates operation, next_version and registration into a journaled MongoDB compare-and-set and recovery lookup.
+// verus-boundary 5e912b1810a7533fd3621ef4bed9af73e4c19736f310c3405a3cfb16df0af9e7 Authenticates the writer and translates operation, next_version and registration into one conditional MongoDB head and search update.
 pub(super) async fn write(
     State(a): State<App>,
     h: HeaderMap,
@@ -761,14 +1017,14 @@ pub(super) async fn write(
     } else {
         filter.insert(&path, doc! {"$exists":false});
     }
-    let mut update = doc! {"$push":{"requests":&key}};
     let mut set = Document::new();
     if live || clear {
         filter.insert("doi", existing);
         filter.insert("registrant", row.get_str("registrant").ok());
     }
     if clear {
-        update.insert("$unset", doc! {"doi":"","registrant":""});
+        set.insert("doi", "$$REMOVE");
+        set.insert("registrant", "$$REMOVE");
     }
     if assign {
         set.insert("doi", proposed.ok_or(INVALID)?);
@@ -792,8 +1048,7 @@ pub(super) async fn write(
         digest,
         receipt,
     };
-    set.insert(path, serialize_to_document(&record).map_err(|_| DATA)?);
-    update.insert("$set", set);
+    let update = save_head(&target.slot, &record, set)?;
     match c
         .update_one(filter.clone(), update)
         .upsert(previous.is_none())
@@ -828,8 +1083,7 @@ pub(super) async fn write(
             // last receipt and the per-owner request key atomically.
             filter.remove("registrant");
             filter.insert("doi", doi);
-            let update = doc! {"$set":{format!("heads.{}",target.slot):serialize_to_document(&record).map_err(|_|DATA)?},
-            "$push":{"requests":&record.key}};
+            let update = save_head(&target.slot, &record, Document::new())?;
             match c.update_one(filter, update).await {
                 Ok(r) if r.modified_count == 1 => return Ok(Json(record.receipt).into_response()),
                 Err(e) if !store::duplicate_key(&e) => return Err(e.into()),
@@ -850,6 +1104,198 @@ mod tests {
     use super::*;
     use crate::auth::tests::{browser, defaults, mongo_fixture};
     use crate::test_http::expect;
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn paper_supplement_large_document_keeps_the_receipt_if_index_data_will_not_fit() {
+        let (env, db) = mongo_fixture().await;
+        let app = Application::new(defaults(), &env).await.unwrap();
+        let c = prepare(&app).await.unwrap();
+        let mut text: String = (0..21845)
+            .map(|n| char::from_u32(0x4e00 + n).unwrap())
+            .collect();
+        text.push('x');
+        assert_eq!(text.len(), 65536);
+        let metadata: PaperMetadata = serde_json::from_value(json!({"abstract":text})).unwrap();
+        let receipt = SupplementReceipt {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            version: 1,
+            work_id: "big".to_owned(),
+            round_id: Some(ObjectId::new().to_hex()),
+            source_sha256: Some("a".repeat(64)),
+            tree_id: None,
+            revision: None,
+            metadata: Some(metadata),
+            withdrawn: false,
+            doi_registered: false,
+        };
+        let record = Record {
+            owner: "writer".to_owned(),
+            key: "test-request".to_owned(),
+            digest: "original".to_owned(),
+            receipt,
+        };
+        let keys = postings("slot", &record).get_array("keys").unwrap().len();
+        assert!(keys > 0 && keys <= 16384);
+        eprintln!("supplement max abstract 65536 bytes: {keys} distinct keys");
+        c.insert_one(doc! {"_id":"big","payload":"x".repeat(16_777_216-80_000)})
+            .await
+            .unwrap();
+        c.update_one(
+            doc! {"_id":"big"},
+            save_head("slot", &record, Document::new()).unwrap(),
+        )
+        .await
+        .unwrap();
+        let head = c
+            .find_one(doc! {"_id":"big"})
+            .projection(doc! {"heads.slot.key":1,"searchVersion":1})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            head.get_document("heads")
+                .unwrap()
+                .get_document("slot")
+                .unwrap()
+                .get_str("key")
+                .unwrap(),
+            "test-request"
+        );
+        assert!(!head.contains_key("searchVersion"));
+        assert_eq!(
+            text_candidates(&app, "abstract", "a").await.unwrap_err().1,
+            UNAVAILABLE.1
+        );
+        db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn paper_supplement_search_uses_index_and_migrates_original_receipts() {
+        let (env, db) = mongo_fixture().await;
+        let app = Application::new(defaults(), &env).await.unwrap();
+        let h = browser(&app, "writer", None);
+        let owner = account_key("https://issuer.test", "writer");
+        let round = ObjectId::new();
+        let path = "/api/v1/account/paper-supplements";
+        let sha = "a".repeat(64);
+        let id = "selected";
+        db.collection::<Document>("papers")
+            .insert_one(doc! {"_id":round,"owner":&owner,
+            "sourceSha256":&sha,"status":"pending","workSource":{"id":id}})
+            .await
+            .unwrap();
+        let mut input = json!({"requestId":uuid::Uuid::new_v4().to_string(),"expectedVersion":0,
+            "roundId":round.to_hex(),"sourceSha256":sha,"metadata":{"title":"$Éva  数论",
+            "authors":[{"name":"Éva Kovač","orcid":"0000-0002-1825-0097"}],"abstract":"Open  problems",
+            "doi":"10.1234/Novel","methods":["induction"],"references":[{"citation":"See 10.1234/Intro",
+            "url":"https://arxiv.org/abs/2506.10796v2"}]}});
+        let saved = expect(&app, Method::POST, path, &h, input.clone(), 200).await;
+        let c = app.store.durable_collection(WORKS);
+        let stored = c.find_one(doc! {"_id":id}).await.unwrap().unwrap();
+        let keys = stored.get_array("search").unwrap()[0]
+            .as_document()
+            .unwrap()
+            .get_array("keys")
+            .unwrap()
+            .len();
+        assert!(keys > 0 && keys < 500);
+        eprintln!("supplement mixed bibliography: {keys} distinct keys");
+        assert_eq!(stored.get_i32("searchVersion").unwrap(), 1);
+        c.update_one(
+            doc! {"_id":id},
+            doc! {"$unset":{"search":"","searchVersion":""}},
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            text_candidates(&app, "title", "数论").await.unwrap_err().1,
+            UNAVAILABLE.1
+        );
+        prepare_search(&app).await.unwrap();
+        assert_eq!(
+            saved,
+            expect(&app, Method::POST, path, &h, input.clone(), 200).await
+        );
+        let updated = c.find_one(doc! {"_id":id}).await.unwrap().unwrap();
+        for field in ["heads", "requests", "doi", "registrant"] {
+            assert_eq!(stored.get(field), updated.get(field));
+        }
+        c.insert_many((0..150).map(|i| {
+            doc! {"_id":format!("other-{i}"),"requests":[format!("r-{i}")],
+            "searchVersion":1,"search":[{"slot":"other","keys":[key(Field::Title,"zzz")]}]}
+        }))
+        .await
+        .unwrap();
+        for (field, raw) in [
+            ("title", "Éva  数论"),
+            ("title", "数"),
+            ("author", "Kovač"),
+            ("abstract", "EN Prob"),
+            ("q", "INDUCTION"),
+            ("q", "10.1234/Intro"),
+            ("authorId", "0000-0002-1825-0097"),
+        ] {
+            assert_eq!(
+                text_candidates(&app, field, &folded(raw)).await.unwrap(),
+                [id],
+                "{field}"
+            );
+        }
+        for needle in ["10.1234/novel", "10.1234/intro", "2506.10796"] {
+            assert_eq!(identifier_candidates(&app, needle).await.unwrap(), [id]);
+        }
+        let plan = db
+            .run_command(doc! {"explain":{"find":WORKS,"filter":{"searchVersion":1,
+            "search.keys":{"$in":[key(Field::Title,"数论")]}},"projection":{"_id":1},"hint":SEARCH},
+            "verbosity":"executionStats"})
+            .await
+            .unwrap();
+        let stats = plan.get_document("executionStats").unwrap();
+        assert!(stats.to_string().contains("IXSCAN"), "{stats}");
+        assert_eq!(stats.get_i32("nReturned").unwrap(), 1);
+        assert_eq!(stats.get_i32("totalKeysExamined").unwrap(), 1);
+        assert_eq!(stats.get_i32("totalDocsExamined").unwrap(), 0);
+        input["requestId"] = json!(uuid::Uuid::new_v4().to_string());
+        input["expectedVersion"] = json!(1);
+        input["metadata"] = json!({"title":"Fresh"});
+        expect(&app, Method::POST, path, &h, input.clone(), 200).await;
+        assert!(text_candidates(&app, "title", "数论")
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(text_candidates(&app, "title", "fresh").await.unwrap(), [id]);
+        input["requestId"] = json!(uuid::Uuid::new_v4().to_string());
+        input["expectedVersion"] = json!(2);
+        input["metadata"] = Value::Null;
+        input["withdraw"] = json!(true);
+        expect(&app, Method::POST, path, &h, input, 200).await;
+        assert!(text_candidates(&app, "title", "fresh")
+            .await
+            .unwrap()
+            .is_empty());
+        c.drop_index(SEARCH).await.unwrap();
+        assert_eq!(
+            text_candidates(&app, "title", "fresh").await.unwrap_err().1,
+            UNAVAILABLE.1
+        );
+        db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn paper_supplement_search_rejects_an_unindexed_collection() {
+        let (env, db) = mongo_fixture().await;
+        let a = Application::new(defaults(), &env).await.unwrap();
+        db.create_collection(WORKS).await.unwrap();
+        let error = identifier_candidates(&a, "10.1234/missing")
+            .await
+            .unwrap_err();
+        assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(error.1, "paper_supplement_index_unavailable");
+        db.drop().await.unwrap();
+    }
 
     #[test]
     fn paper_supplement_rejects_unusable_identifiers_dates_and_links() {
