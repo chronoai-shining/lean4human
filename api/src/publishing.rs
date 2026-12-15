@@ -1472,7 +1472,7 @@ fn migrated_tags(row: &Document) -> Result<Document> {
 
 // The original subject keys, translations and proof documents are inputs only.
 // Match the entire observed tag state so concurrent publishers or replicas cannot be overwritten.
-// verus-boundary 729f76486a28f989ebdb7e661a386d5f88f64d23391945d29a36131e50229414 Performs MongoDB conditional writes against the observed fields and rereads concurrent updates before retrying.
+// verus-boundary b83e7056ad9df64d700795bb5bbd4e247358737baff1530362316283a6dcefea Stream MongoDB rows through bounded conditional writes and sum acknowledged repairs.
 pub(crate) async fn migrate_tag_keys(
     collection: &mongodb::Collection<Document>,
 ) -> problems::CatalogResult<u64> {
@@ -1489,64 +1489,76 @@ pub(crate) async fn migrate_tag_keys(
         .iter()
         .map(|key| ((*key).to_owned(), 1.into()))
         .collect();
-    let mut cursor = collection
+    use futures_util::StreamExt;
+    let cursor = collection
         .find(pending.clone())
         .projection(projection.clone())
         .await
         .map_err(|e| CatalogFailure::mongo("migrate_tags", e))?;
+    let mut writes = cursor
+        .map_err(|e| CatalogFailure::mongo("migrate_tags", e))
+        .map_ok(|row| migrate_tag_row(collection, row, &fields, &pending, &projection))
+        .try_buffer_unordered(8);
     let mut migrated = 0;
-    while let Some(mut row) = cursor
-        .try_next()
-        .await
-        .map_err(|e| CatalogFailure::mongo("migrate_tags", e))?
-    {
-        loop {
-            let id = row
-                .get("_id")
-                .ok_or_else(|| CatalogFailure::data("migrate_tags", BAD_DATA))?;
-            let (update, repaired) = match migrated_tags(&row) {
-                Ok(tags) => (doc! {"$set": tags, "$unset":{"tagMigrationError":""}}, true),
-                Err(error) => {
-                    tracing::warn!(event = "catalog_tag_record_invalid", record_id = %id, reason = error.1);
-                    if row.get_str("tagMigrationError").ok() == Some(error.1) {
-                        break;
-                    }
-                    (doc! {"$set":{"tagMigrationError":error.1}}, false)
-                }
-            };
-            let mut observed = doc! {"_id":id};
-            for field in fields {
-                // Use $eq explicitly; old literal keys and translations may contain dollar signs.
-                observed.insert(
-                    field,
-                    row.get(field)
-                        .map_or_else(|| doc! {"$exists":false}, |value| doc! {"$eq":value}),
-                );
-            }
-            if collection
-                .update_one(observed, update)
-                .await
-                .map_err(|e| CatalogFailure::mongo("migrate_tags", e))?
-                .matched_count
-                == 1
-            {
-                migrated += u64::from(repaired);
-                break;
-            }
-            let mut stale = pending.clone();
-            stale.insert("_id", id);
-            let Some(current) = collection
-                .find_one(stale)
-                .projection(projection.clone())
-                .await
-                .map_err(|e| CatalogFailure::mongo("migrate_tags", e))?
-            else {
-                break;
-            };
-            row = current;
-        }
+    while let Some(result) = writes.next().await {
+        migrated += result?;
     }
     Ok(migrated)
+}
+
+// verus-boundary 4a3a7998eb4d806b07b6a17c904ab81cdfe75c91cfc1fe65ed8dbe8fa7f98fdc Conditionally persist a MongoDB row, reloading concurrent edits before deriving new tags.
+async fn migrate_tag_row(
+    collection: &mongodb::Collection<Document>,
+    mut row: Document,
+    fields: &[&str],
+    pending: &Document,
+    projection: &Document,
+) -> problems::CatalogResult<u64> {
+    use problems::CatalogFailure;
+    loop {
+        let id = row
+            .get("_id")
+            .ok_or_else(|| CatalogFailure::data("migrate_tags", BAD_DATA))?;
+        let (update, repaired) = match migrated_tags(&row) {
+            Ok(tags) => (doc! {"$set": tags, "$unset":{"tagMigrationError":""}}, true),
+            Err(error) => {
+                tracing::warn!(event = "catalog_tag_record_invalid", record_id = %id, reason = error.1);
+                if row.get_str("tagMigrationError").ok() == Some(error.1) {
+                    return Ok(0);
+                }
+                (doc! {"$set":{"tagMigrationError":error.1}}, false)
+            }
+        };
+        let mut observed = doc! {"_id":id};
+        for &field in fields {
+            // Use $eq explicitly; old literal keys and translations may contain dollar signs.
+            observed.insert(
+                field,
+                row.get(field)
+                    .map_or_else(|| doc! {"$exists":false}, |value| doc! {"$eq":value}),
+            );
+        }
+        if collection
+            .update_one(observed, update)
+            .await
+            .map_err(|e| CatalogFailure::mongo("migrate_tags", e))?
+            .matched_count
+            == 1
+        {
+            return Ok(u64::from(repaired));
+        }
+        let mut stale = pending.to_owned();
+        stale.insert("_id", id);
+        let Some(current) = collection
+            .find_one(stale)
+            .projection(projection.clone())
+            .await
+            .map_err(|e| CatalogFailure::mongo("migrate_tags", e))?
+        else {
+            return Ok(0);
+        };
+        row = current;
+    }
 }
 
 // verus-boundary d2f556a466958c435dd76ec2b65076afe1fe6fb702e414dd3560fa0ed8ecc83d Borrows the BSON problem identifier only after checking it through problem_ids::valid.
