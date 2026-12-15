@@ -337,6 +337,18 @@ fn supplement(round: &Value) -> Value {
         "metadata":{"title":"Additional title","doi":"10.1234/test"}})
 }
 
+async fn stored_rounds(app: &App) -> Vec<Document> {
+    app.store
+        .durable_collection("papers")
+        .find(doc! {})
+        .sort(doc! {"_id":1})
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 #[ignore = "requires isolated TEST_MONGODB_URI"]
 async fn original_receipts_survive_supplement_failure() {
@@ -344,6 +356,8 @@ async fn original_receipts_survive_supplement_failure() {
     let draft = inventory('a');
     let before = original(&app, &draft).await;
     assert_eq!(before["list"]["total"], 1);
+    let frozen = stored_rounds(&app).await;
+    let request = supplement(&before["receipt"]);
     // A conflicting non-unique index fails lazy DOI registration in this fixture only.
     app.store
         .db
@@ -351,23 +365,43 @@ async fn original_receipts_survive_supplement_failure() {
         "indexes":[{"key":{"doi":1},"name":"doi_1"}]})
         .await
         .unwrap();
-    let (status, _, body) = call(
-        &app,
-        M::POST,
-        SUPPLEMENTS,
-        agent("author"),
-        supplement(&before["receipt"]),
-    )
-    .await;
+    let (status, _, body) =
+        call(&app, M::POST, SUPPLEMENTS, agent("author"), request.clone()).await;
+    assert_eq!(stored_rounds(&app).await, frozen);
     if baseline() {
         assert_eq!(status, StatusCode::NOT_FOUND);
     } else {
-        assert!(status.is_server_error(), "{status}: {body}");
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body, json!({"error":"database_unavailable"}));
+        let lookup = format!(
+            "{SUPPLEMENTS}?requestId={}",
+            request["requestId"].as_str().unwrap()
+        );
+        expect(&app, M::GET, &lookup, &agent("author"), Value::Null, 404).await;
     }
     assert_eq!(original(&app, &draft).await, before);
     let report = ballot(&before["review"]);
     expect(&app, M::POST, CAST, &agent("another"), report.clone(), 409).await;
     expect(&app, M::POST, CAST, &agent("reviewer"), report, 200).await;
+    if !baseline() {
+        let reviewed = stored_rounds(&app).await;
+        let identities = app.store.durable_collection("paperWorkIdentities");
+        assert_eq!(identities.count_documents(doc! {}).await.unwrap(), 0);
+        identities.drop_index("doi_1").await.unwrap();
+        let recovered = expect(
+            &app,
+            M::POST,
+            SUPPLEMENTS,
+            &agent("author"),
+            request.clone(),
+            200,
+        )
+        .await;
+        assert_eq!(recovered["requestId"], request["requestId"]);
+        assert_eq!(recovered["version"], 1);
+        assert_eq!(recovered["doiRegistered"], true);
+        assert_eq!(stored_rounds(&app).await, reviewed);
+    }
     app.store.db.drop().await.unwrap();
 }
 
@@ -385,6 +419,7 @@ async fn lost_supplement_reply_and_doi_conflict_leave_the_original_intact() {
     assert_eq!(before["list"]["total"], 2);
     assert_eq!(first["review"], before["review"]);
     let request = supplement(&before["receipt"]);
+    let frozen = stored_rounds(&app).await;
     // Hold delivery after the real handler has returned. The client loses the
     // reply and can only recover by request ID, independently of the original.
     let response = call(&app, M::POST, SUPPLEMENTS, agent("author"), request.clone()).await;
@@ -395,7 +430,7 @@ async fn lost_supplement_reply_and_doi_conflict_leave_the_original_intact() {
     let (status, _, reply) = sender
         .send(response)
         .expect_err("late reply reached client");
-    assert_eq!(original(&app, &draft).await, before);
+    assert_eq!(stored_rounds(&app).await, frozen);
     if baseline() {
         assert_eq!(status, StatusCode::NOT_FOUND);
     } else {
@@ -404,6 +439,7 @@ async fn lost_supplement_reply_and_doi_conflict_leave_the_original_intact() {
             "{SUPPLEMENTS}?requestId={}",
             request["requestId"].as_str().unwrap()
         );
+        expect(&app, M::GET, &path, &agent("other"), Value::Null, 404).await;
         assert_eq!(
             expect(&app, M::GET, &path, &agent("author"), Value::Null, 200).await,
             reply
@@ -417,9 +453,10 @@ async fn lost_supplement_reply_and_doi_conflict_leave_the_original_intact() {
             409,
         )
         .await;
-        assert_eq!(conflict["error"], "doi_in_use");
-        assert_eq!(original(&app, &draft).await, before);
+        assert_eq!(conflict, json!({"error":"doi_in_use"}));
+        assert_eq!(stored_rounds(&app).await, frozen);
     }
+    assert_eq!(original(&app, &draft).await, before);
     // A supplement cannot keep its sole public source visible after withdrawal.
     let withdraw = format!(
         "{PAPERS}/{}/withdraw",
@@ -438,6 +475,88 @@ async fn lost_supplement_reply_and_doi_conflict_leave_the_original_intact() {
             list["works"][0]["id"],
             crate::auth::sha256("https://paper.example/another")
         );
+    }
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_MONGODB_URI"]
+async fn doi_search_keeps_primary_related_and_citing_works_separate() {
+    let (app, _server) = fixture().await;
+    seed(&app, 0, 1).await;
+    let linked = create(&app, "author", 'a').await;
+    let mut draft = inventory('b');
+    draft["paperIdentity"] = json!("https://paper.example/citing");
+    draft["sourceUrl"] = json!("https://paper.example/citing/v1.pdf");
+    let citing = expect(&app, M::POST, PAPERS, &agent("reader"), draft, 200).await;
+    let frozen = stored_rounds(&app).await;
+    let anon = HeaderMap::new();
+    let old = format!("{WORKS}?q=10.1234%2Fdistinct0");
+    let direct = expect(&app, M::GET, &old, &anon, Value::Null, 200).await;
+    assert_eq!(direct["total"], 1);
+    assert_eq!(direct["works"][0]["id"], work_id(0));
+    let mut registration = supplement(&linked);
+    registration["metadata"]["doi"] = json!("https://doi.org/10.1234/DISTINCT0");
+    let mut reference = supplement(&citing);
+    // A request ID belongs to one account. Reuse it deliberately on another.
+    reference["requestId"] = registration["requestId"].clone();
+    reference["metadata"] = json!({"references":[{"citation":"See also 10.1234/distinct0"}]});
+    let path = format!(
+        "{SUPPLEMENTS}?requestId={}",
+        registration["requestId"].as_str().unwrap()
+    );
+    let status = if baseline() { 404 } else { 200 };
+    for (who, request) in [("author", registration), ("reader", reference)] {
+        let receipt = expect(
+            &app,
+            M::POST,
+            SUPPLEMENTS,
+            &agent(who),
+            request.clone(),
+            status,
+        )
+        .await;
+        if !baseline() {
+            assert_eq!(receipt["roundId"], request["roundId"]);
+            assert_eq!(receipt["doiRegistered"], who == "author");
+        }
+    }
+    assert_eq!(stored_rounds(&app).await, frozen);
+    assert_eq!(
+        expect(&app, M::GET, &old, &anon, Value::Null, 200).await,
+        direct
+    );
+    if !baseline() {
+        for (who, round) in [("author", &linked), ("reader", &citing)] {
+            let receipt = expect(&app, M::GET, &path, &agent(who), Value::Null, 200).await;
+            assert_eq!(receipt["roundId"], round["id"]);
+        }
+        let related = crate::auth::sha256("https://paper.example/work");
+        let citation = crate::auth::sha256("https://paper.example/citing");
+        for query in [
+            "10.1234%2Fdistinct0",
+            "https%3A%2F%2Fdoi.org%2F10.1234%2FDISTINCT0",
+        ] {
+            let url = format!("{DISCOVERY}?q={query}");
+            let page = expect(&app, M::GET, &url, &anon, Value::Null, 200).await;
+            assert_eq!(page["total"], 3, "{page}");
+            let rows = page["works"].as_array().unwrap();
+            let matches: Vec<_> = rows
+                .iter()
+                .map(|r| json!([r["id"], r["matchKind"]]))
+                .collect();
+            assert_eq!(
+                matches,
+                vec![
+                    json!([work_id(0), "primary"]),
+                    json!([related, "related"]),
+                    json!([citation, "citation"])
+                ]
+            );
+            assert_eq!(rows[1]["metadataSource"]["roundId"], linked["id"]);
+            assert_eq!(rows[2]["metadataSource"]["roundId"], citing["id"]);
+            assert!(rows[2]["metadata"].get("doi").is_none());
+        }
     }
     app.store.db.drop().await.unwrap();
 }
