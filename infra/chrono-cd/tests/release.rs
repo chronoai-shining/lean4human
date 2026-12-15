@@ -44,8 +44,6 @@ fn both_services_use_tested_digests_and_the_selected_owner() {
                 new["env"] = json!({"MONGODB_MAX_POOL_SIZE":"8"});
                 new["addon_env"] =
                     json!({"mongodb":{"uri":"MONGODB_URI","database":"MONGODB_DATABASE"}});
-                new["otlp"] = json!({});
-                patch["otlp"] = json!({});
                 if !org.is_empty() {
                     new["env"]["NYXID_ORG_ID"] = json!(org);
                     patch["env"] = json!({"NYXID_ORG_ID":org});
