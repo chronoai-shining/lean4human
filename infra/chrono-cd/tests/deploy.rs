@@ -727,12 +727,20 @@ fn service_validation_errors_are_not_retried_with_a_different_spec() {
 fn live_otlp_settings_are_kept_on_update() {
     let f = Fixture::new("");
     let custom = json!({"note":"kept"});
+    let files =
+        json!([{"path":"/etc/app/otlp.json","content":r#"{"metric_export_interval_ms":15000}"#}]);
     let mut before = f.app.clone();
     before["generation"] = json!(2);
     before["spec"]["services"]["demo-api"]["image"] = json!("ghcr.io/org/demo-api:v1");
     before["spec"]["services"]["demo-api"]["otlp"] = custom.clone();
+    before["spec"]["services"]["demo-api"]["files"] = files.clone();
+    before["spec"]["services"]["demo-api"]["env"]["L4H_OTLP_CONFIG_PATH"] =
+        json!("/etc/app/otlp.json");
     let mut after = f.app.clone();
     after["spec"]["services"]["demo-api"]["otlp"] = custom.clone();
+    after["spec"]["services"]["demo-api"]["files"] = files.clone();
+    after["spec"]["services"]["demo-api"]["env"]["L4H_OTLP_CONFIG_PATH"] =
+        json!("/etc/app/otlp.json");
     let mut io = Mock::new(vec![
         (200, before),
         (200, after.clone()),
@@ -740,5 +748,9 @@ fn live_otlp_settings_are_kept_on_update() {
         (200, after),
     ]);
     f.run(&mut io, None).unwrap();
-    assert_eq!(io.written()[0].1["services"]["demo-api"]["otlp"], custom);
+    let written = io.written();
+    let api = &written[0].1["services"]["demo-api"];
+    assert_eq!(api["otlp"], custom);
+    assert_eq!(api["files"], files);
+    assert_eq!(api["env"]["L4H_OTLP_CONFIG_PATH"], "/etc/app/otlp.json");
 }

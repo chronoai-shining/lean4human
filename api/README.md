@@ -225,7 +225,31 @@ Accepted rounds and confirmed corrections earn paper credit. Three credits raise
 
 ## Telemetry
 
-The API exports OpenTelemetry metrics and traces over OTLP. It reads only the standard environment: `OTEL_EXPORTER_OTLP_ENDPOINT` or a per-signal `OTEL_EXPORTER_OTLP_{METRICS,TRACES}_ENDPOINT`, `OTEL_{METRICS,TRACES}_EXPORTER`, `OTEL_SDK_DISABLED`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TIMEOUT`, `OTEL_METRIC_EXPORT_INTERVAL` and the `OTEL_BSP_*` batch limits. The code contains no endpoint, header or token. Transport is HTTP with protobuf. Each signal requires a shared or signal-specific endpoint. Metrics default to OTLP when the metrics exporter list is unset. Traces require an explicit `otlp` entry in `OTEL_TRACES_EXPORTER`, even with a trace-specific endpoint. An unset, empty or `none` trace selector keeps tracing off. Without an endpoint the API behaves exactly as before: no exporter, background thread, span or extra log field. The SDK's default resource keeps the service name and every attribute from `OTEL_RESOURCE_ATTRIBUTES`. Metrics use cumulative temporality.
+The API exports OpenTelemetry metrics and traces over OTLP. Platform settings come from the standard environment variables `OTEL_EXPORTER_OTLP_ENDPOINT` or a per-signal `OTEL_EXPORTER_OTLP_{METRICS,TRACES}_ENDPOINT`, `OTEL_{METRICS,TRACES}_EXPORTER`, `OTEL_SDK_DISABLED`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TIMEOUT`, `OTEL_METRIC_EXPORT_INTERVAL` and the `OTEL_BSP_*` batch limits. The code contains no endpoint, header or token. Transport is HTTP with protobuf. Each signal requires a shared or signal-specific endpoint. Metrics default to OTLP when the metrics exporter list is unset. Traces require an explicit `otlp` entry in `OTEL_TRACES_EXPORTER`, even with a trace-specific endpoint. An unset, empty or `none` trace selector keeps tracing off. Without an endpoint the API behaves exactly as before: no exporter, background thread, span or extra log field. The SDK's default resource keeps the service name and every attribute from `OTEL_RESOURCE_ATTRIBUTES`. Metrics use cumulative temporality.
+
+### Optional tuning in Chrono-CD
+
+Use the API service's `env` for standard SDK settings. To manage timing and extra error classification together, merge the following fields into the existing service spec. Keep the service's other environment variables, files and platform-managed OTLP declaration.
+
+```json
+{
+  "env": { "L4H_OTLP_CONFIG_PATH": "/etc/app/otlp.json" },
+  "files": [
+    {
+      "path": "/etc/app/otlp.json",
+      "content": "{\"metric_export_interval_ms\":15000,\"export_timeout_ms\":3000,\"shutdown_timeout_ms\":2000,\"additional_error_routes\":[\"/api/v1/items/{id}\"]}"
+    }
+  ]
+}
+```
+
+The example route is illustrative. Use exact Axum route templates. The HTTP middleware already measures duration and status on every route it wraps. Extra templates add the existing bounded `error.type` classification for 503 and 504 responses. The three built-in list routes retain their classification. The file cannot define labels, export request data, change collector identity or grant tracing. A new business measurement still needs an instrument or a call to an existing helper.
+
+Use a regular file no larger than 16 KiB. All fields are optional. The interval must be at least 1,000 ms, the export timeout must be positive and the shutdown budget must be 1–5,000 ms. Standard interval and timeout environment variables take priority over the corresponding file values. Even an empty or malformed environment variable leaves that setting to the SDK. If the path is unset the existing defaults apply. An unreadable file, malformed JSON, an unknown field or an invalid setting produces an `invalid_otlp_config` warning and discards the whole file. Keep secrets out of plain files.
+
+The API reads this file once at startup. Roll out a new service revision after editing it and check the next export from each replica. Image updates retain the existing file and path. Remove both to revert to environment settings alone.
+
+### Instruments
 
 | Signal | Name | Attributes |
 | --- | --- | --- |

@@ -1,4 +1,4 @@
-//! OpenTelemetry metrics and traces, configured only from the standard `OTEL_*` environment.
+//! OpenTelemetry metrics and traces, with platform settings and optional file-based tuning.
 //! Logs are not exported over OTLP; they stay on stdout.
 //!
 //! Without an OTLP endpoint every signal stays disabled: no exporter, background thread or span
@@ -14,7 +14,10 @@ use opentelemetry::{
     KeyValue,
 };
 use opentelemetry_otlp::{MetricExporter, Protocol, SpanExporter, WithExportConfig};
-use opentelemetry_sdk::{metrics::SdkMeterProvider, trace::SdkTracerProvider};
+use opentelemetry_sdk::{
+    metrics::{PeriodicReader, SdkMeterProvider},
+    trace::SdkTracerProvider,
+};
 use std::{
     collections::HashMap,
     sync::{
@@ -37,6 +40,95 @@ const DURATION_BUCKETS: [f64; 14] = [
 /// Bounds the label sets that come from data the API does not choose itself.
 const MAX_COLLECTIONS: usize = 64;
 const MAX_INFLIGHT_COMMANDS: usize = 4096;
+
+// The mounted file can tune existing instrumentation, never select a destination
+// or enable a signal. Route names come from Axum, never from the request URI.
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct Tuning {
+    metric_export_interval_ms: Option<u32>,
+    export_timeout_ms: Option<u32>,
+    shutdown_timeout_ms: Option<u32>,
+    additional_error_routes: std::collections::BTreeSet<String>,
+}
+
+const MAX_TUNING_BYTES: u64 = 16 * 1024;
+static TUNING: OnceLock<Tuning> = OnceLock::new();
+
+impl Tuning {
+    // verus-boundary c909c9ed151358a867284f91f70a58d92cc06c7af883f5421adca545b3bd582d Writes a constant JSON warning without disclosing the file path or parser input.
+    fn read_or_default(env: &crate::Settings, mut log: impl std::io::Write) -> Self {
+        Self::load(env).unwrap_or_else(|_| {
+            let _ = writeln!(log, r#"{{"level":"WARN","event":"invalid_otlp_config"}}"#);
+            Self::default()
+        })
+    }
+
+    // verus-boundary 10eb5c7b61f6ee4408f3a690991985722859c1ced209659d035e168711f9a989 Reads the optional mounted JSON and validates SDK timings and Axum route templates.
+    fn load(env: &crate::Settings) -> Result<Self, ()> {
+        let Some(path) = env.get("L4H_OTLP_CONFIG_PATH") else {
+            return Ok(Self::default());
+        };
+        use std::io::Read as _;
+        let mut options = std::fs::File::options();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            // A FIFO must not block startup before we can inspect the descriptor.
+            options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+        }
+        let file = options.open(path).map_err(|_| ())?;
+        let meta = file.metadata().map_err(|_| ())?;
+        if !meta.is_file() || meta.len() > MAX_TUNING_BYTES {
+            return Err(());
+        }
+        let mut raw = Vec::new();
+        file.take(MAX_TUNING_BYTES + 1)
+            .read_to_end(&mut raw)
+            .map_err(|_| ())?;
+        if raw.len() as u64 > MAX_TUNING_BYTES {
+            return Err(());
+        }
+        let mut config: Self = serde_json::from_slice(&raw).map_err(|_| ())?;
+        if config.metric_export_interval_ms.is_some_and(|ms| ms < 1000)
+            || config.export_timeout_ms == Some(0)
+            || config
+                .shutdown_timeout_ms
+                .is_some_and(|ms| ms == 0 || u128::from(ms) > SHUTDOWN_BUDGET.as_millis())
+            || config.additional_error_routes.iter().any(|route| {
+                !route.starts_with('/')
+                    || route.contains(['?', '#'])
+                    || route.contains(char::is_whitespace)
+            })
+        {
+            return Err(());
+        }
+        if env.contains_key("OTEL_METRIC_EXPORT_INTERVAL") {
+            config.metric_export_interval_ms = None;
+        }
+        Ok(config)
+    }
+
+    // verus-boundary 585155efd4d69e9344485e3c0fdbb1f84a1913b8357feaed275f254458a80758 Gives SDK signal-specific and shared timeout variables priority over the mounted default.
+    fn timeout(&self, env: &crate::Settings, signal: &str) -> Option<Duration> {
+        if env.contains_key("OTEL_EXPORTER_OTLP_TIMEOUT")
+            || env.contains_key(&format!("OTEL_EXPORTER_OTLP_{signal}_TIMEOUT"))
+        {
+            return None;
+        }
+        self.export_timeout_ms
+            .map(|ms| Duration::from_millis(ms.into()))
+    }
+
+    // verus-boundary 0acdf1f171a8d9ed7ab5f9c24662955eb72fd1e6535b7cc7657f7f1e8270f6bb Matches only Axum route templates for bounded HTTP error classification.
+    fn detailed_errors(&self, route: &str) -> bool {
+        matches!(
+            route,
+            "/api/v1/paper-works" | "/api/v1/papers" | "/api/v1/problems"
+        ) || self.additional_error_routes.contains(route)
+    }
+}
 
 static TRACES: AtomicBool = AtomicBool::new(false);
 static METRICS: AtomicBool = AtomicBool::new(false);
@@ -83,10 +175,12 @@ pub(crate) fn signal_enabled(
         && (present(signal_endpoint) || present(endpoint))
 }
 
-/// Where exporters send data. Production leaves every exporter setting to the SDK, which reads
-/// the endpoint, headers, timeout and batch limits from the process environment.
-pub(crate) enum Export {
+/// Where exporters send data. The SDK reads
+/// the endpoint, headers and batch limits from the process environment.
+enum Export<'a> {
+    #[cfg(test)]
     Environment,
+    Tuned(&'a Tuning, &'a crate::Settings),
     #[cfg(test)]
     Fixed {
         endpoint: String,
@@ -94,12 +188,24 @@ pub(crate) enum Export {
     },
 }
 
-impl Export {
-    // verus-boundary d07764672dde6a3c1b925b7f168b9972fd08257bd4640c8a4a8f9262f6df7937 Applies the OTLP HTTP protobuf transport and, in tests only, a fixed endpoint and timeout.
+impl Export<'_> {
+    // verus-boundary c538072743bfef69f41bc37c7e610e269c8177bfec131a308f4f1d27bf74d19d Configures HTTP protobuf and the optional per-export timeout on the SDK builder.
     fn configure<B: WithExportConfig>(&self, builder: B, _path: &str) -> B {
         let builder = builder.with_protocol(Protocol::HttpBinary);
         match self {
+            #[cfg(test)]
             Export::Environment => builder,
+            Export::Tuned(config, env) => {
+                let signal = if _path == "/v1/metrics" {
+                    "METRICS"
+                } else {
+                    "TRACES"
+                };
+                match config.timeout(env, signal) {
+                    Some(timeout) => builder.with_timeout(timeout),
+                    None => builder,
+                }
+            }
             #[cfg(test)]
             Export::Fixed { endpoint, timeout } => builder
                 .with_endpoint(format!("{endpoint}{_path}"))
@@ -117,8 +223,8 @@ pub(crate) struct Telemetry {
 
 impl Telemetry {
     /// Builds the enabled providers. A signal whose exporter cannot be built stays disabled.
-    // verus-boundary 0d0ed2e05230f5aae9dab1eb1326c256c8156318b7ecccefc621ae4184199047 Builds the OTLP exporters and SDK providers for the selected signals, keeping the SDK's environment resource.
-    pub(crate) fn build(signals: Signals, export: &Export) -> Self {
+    // verus-boundary 875bb27e6e9b16d60b01fd85c7a0c68b5a04a68b213e4fc9c2f3b3de73b83637 Builds the OTLP exporters and SDK providers for the selected signals, keeping the SDK's environment resource.
+    fn build(signals: Signals, export: &Export<'_>) -> Self {
         let unavailable = |signal: &'static str| {
             tracing::warn!(event = "telemetry_exporter_unavailable", signal);
         };
@@ -127,8 +233,17 @@ impl Telemetry {
             .then(|| export.configure(MetricExporter::builder().with_http(), "/v1/metrics"))
             .and_then(|builder| builder.build().inspect_err(|_| unavailable("metrics")).ok())
             .map(|exporter| {
+                let mut reader = PeriodicReader::builder(exporter);
+                let interval = match export {
+                    Export::Tuned(config, _) => config.metric_export_interval_ms,
+                    #[cfg(test)]
+                    _ => None,
+                };
+                if let Some(ms) = interval {
+                    reader = reader.with_interval(Duration::from_millis(ms.into()));
+                }
                 SdkMeterProvider::builder()
-                    .with_periodic_exporter(exporter)
+                    .with_reader(reader.build())
                     .build()
             });
         let traces = signals
@@ -145,9 +260,10 @@ impl Telemetry {
 
     /// Starts the signals selected by the environment and adds their tracing layers to Summer.
     /// Call once, before the Summer application is built.
-    // verus-boundary cbe12b83eecb9d6328b1d77b77ea1ceab24ab89fb62067d6c9d10209634c32bb Installs the built providers as the global meter provider and as Summer tracing layers.
+    // verus-boundary f5f7346cfd7d8100f98bdb363004606fe34a0d8e7fc4435989580a6e4f1eab41 Installs the built providers as the global meter provider and as Summer tracing layers.
     pub(crate) fn start(env: &crate::Settings, portal: &mut summer::app::AppBuilder) -> Self {
-        let telemetry = Self::build(Signals::from_env(env), &Export::Environment);
+        let config = TUNING.get_or_init(|| Tuning::read_or_default(env, std::io::stdout()));
+        let telemetry = Self::build(Signals::from_env(env), &Export::Tuned(config, env));
         if let Some(provider) = &telemetry.metrics {
             opentelemetry::global::set_meter_provider(provider.clone());
             METRICS.store(true, Ordering::Relaxed);
@@ -162,9 +278,13 @@ impl Telemetry {
     /// Flushes and stops every provider so the last batch is exported before the process exits.
     /// Waits at most `SHUTDOWN_BUDGET` in total, well inside the pod's termination grace period;
     /// an export still running after that is abandoned with the process.
-    // verus-boundary fc843694d233ae0672360d8b9792be30f1af739f492f77718fad7b07b8ad970d Stops every provider within the fixed shutdown budget.
+    // verus-boundary 56a00e1b9f60f893cf9710ee5633e671e08797d29df2a535b777f2ec10a410f3 Stops every provider within the configured, capped shutdown budget.
     pub(crate) async fn shutdown(self) {
-        self.shutdown_within(SHUTDOWN_BUDGET).await;
+        let budget = TUNING
+            .get()
+            .and_then(|c| c.shutdown_timeout_ms)
+            .map_or(SHUTDOWN_BUDGET, |ms| Duration::from_millis(ms.into()));
+        self.shutdown_within(budget).await;
     }
 
     // verus-boundary 4ee9f0de22780c148b6ab440ea6ca6710b3af985b3b573991eeb02b72b583bd3 Runs the blocking SDK shutdown of each provider on a dedicated thread and stops waiting after the budget.
@@ -542,8 +662,8 @@ impl Drop for Active {
 }
 
 /// Records request duration and active requests, and opens one server span per request when
-/// traces are enabled. For list 503/504 errors, classify the typed API error without reading the body.
-// verus-boundary 8d668d7cf86b1415896f9c7221297c88e8f3b4442b886cca9f351d42fe0ac70b Converts Axum response metadata to bounded OTLP request metrics and wraps the handler in a server span.
+/// traces are enabled. For selected 503/504 errors, classify the typed API error without reading the body.
+// verus-boundary a043223f0bee30a78d07b17126e55b3669613f2eda4be703de715b65f3538b50 Converts Axum response metadata to bounded OTLP request metrics and wraps the handler in a server span.
 pub(crate) async fn http(State(http): State<Http>, request: Request, next: Next) -> Response {
     let started = Instant::now();
     let method = method_label(request.method());
@@ -581,12 +701,7 @@ pub(crate) async fn http(State(http): State<Http>, request: Request, next: Next)
     span.record("http.response.status_code", status);
     let elapsed = started.elapsed().as_secs_f64();
     let attrs = http_attributes(method, route, status);
-    if matches!(status, 503 | 504)
-        && matches!(
-            route,
-            "/api/v1/paper-works" | "/api/v1/papers" | "/api/v1/problems"
-        )
-    {
+    if matches!(status, 503 | 504) && TUNING.get_or_init(Tuning::default).detailed_errors(route) {
         let code = response.extensions().get::<crate::ApiError>().map(|e| e.1);
         let cause = match code {
             Some("origin_timeout") if status == 504 => "origin_timeout",

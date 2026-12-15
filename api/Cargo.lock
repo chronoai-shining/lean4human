@@ -767,6 +767,7 @@ dependencies = [
  "hashlink 0.12.2",
  "jsonwebtoken",
  "kameo",
+ "libc",
  "libp2p",
  "lopdf",
  "mathesis-proof-harness",

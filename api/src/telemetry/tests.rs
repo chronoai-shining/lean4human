@@ -1469,3 +1469,136 @@ async fn ingress_throttle_and_deadline_are_exported() {
         .any(|reason| reason == "private marker"));
     provider.shutdown().unwrap();
 }
+
+#[test]
+fn mounted_tuning_respects_the_platform_and_only_matches_route_templates() {
+    let dir = std::env::temp_dir().join(format!("l4h-tuning-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("otlp.json");
+    let mut env = settings(&[("L4H_OTLP_CONFIG_PATH", path.to_str().unwrap())]);
+    assert!(Tuning::load(&env).is_err());
+    std::fs::write(
+        &path,
+        r#"{"metric_export_interval_ms":15000,"export_timeout_ms":3000,
+        "shutdown_timeout_ms":2000,"additional_error_routes":["/api/v1/items/{id}"]}"#,
+    )
+    .unwrap();
+    let config = Tuning::load(&env).unwrap();
+    assert_eq!(config.metric_export_interval_ms, Some(15000));
+    assert_eq!(
+        config.timeout(&env, "METRICS"),
+        Some(Duration::from_secs(3))
+    );
+    assert_eq!(config.shutdown_timeout_ms, Some(2000));
+    assert!(config.detailed_errors("/api/v1/papers"));
+    assert!(config.detailed_errors("/api/v1/items/{id}"));
+    assert!(!config.detailed_errors("/api/v1/items/7"));
+    assert!(!config.detailed_errors("unmatched"));
+    assert_eq!(Signals::from_env(&env), Signals::default());
+    env.insert("OTEL_EXPORTER_OTLP_METRICS_TIMEOUT".into(), "2500".into());
+    env.insert("OTEL_METRIC_EXPORT_INTERVAL".into(), String::new());
+    assert!(Tuning::load(&env)
+        .unwrap()
+        .metric_export_interval_ms
+        .is_none());
+    env.insert("OTEL_METRIC_EXPORT_INTERVAL".into(), "18000".into());
+    let overridden = Tuning::load(&env).unwrap();
+    assert_eq!(overridden.metric_export_interval_ms, None);
+    assert_eq!(overridden.timeout(&env, "METRICS"), None);
+    assert_eq!(
+        overridden.timeout(&env, "TRACES"),
+        Some(Duration::from_secs(3))
+    );
+    env.insert("OTEL_EXPORTER_OTLP_TIMEOUT".into(), "4000".into());
+    assert_eq!(overridden.timeout(&env, "TRACES"), None);
+    for bad in [
+        "{",
+        r#"{"endpoint":"not-permitted"}"#,
+        r#"{"traces":true}"#,
+        r#"{"metric_export_interval_ms":0}"#,
+        r#"{"shutdown_timeout_ms":5001}"#,
+        r#"{"export_timeout_ms":0}"#,
+        r#"{"additional_error_routes":["/items?x=1"]}"#,
+    ] {
+        std::fs::write(&path, bad).unwrap();
+        assert!(Tuning::load(&env).is_err());
+    }
+    std::fs::write(
+        &path,
+        format!("{{}}{}", " ".repeat(MAX_TUNING_BYTES as usize)),
+    )
+    .unwrap();
+    assert!(Tuning::load(&env).is_err());
+    std::fs::write(&path, SECRET).unwrap();
+    let mut warning = Vec::new();
+    let fallback = Tuning::read_or_default(&env, &mut warning);
+    assert_eq!(fallback.export_timeout_ms, None);
+    assert_eq!(
+        String::from_utf8(warning).unwrap(),
+        "{\"level\":\"WARN\",\"event\":\"invalid_otlp_config\"}\n"
+    );
+    std::fs::remove_file(path).unwrap();
+    env.insert("L4H_OTLP_CONFIG_PATH".into(), dir.to_str().unwrap().into());
+    assert!(Tuning::load(&env).is_err());
+    std::fs::remove_dir(dir).unwrap();
+    let defaults = Tuning::load(&crate::Settings::new()).unwrap();
+    assert!(!defaults.detailed_errors("/api/v1/items/{id}"));
+    assert!(defaults.detailed_errors("/api/v1/paper-works"));
+}
+
+#[test]
+fn mounted_interval_reaches_the_collector_before_shutdown() {
+    const CHILD: &str = "L4H_TEST_MOUNTED_INTERVAL";
+    if std::env::var_os(CHILD).is_some() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let env = std::env::vars().collect::<crate::Settings>();
+        let mut portal = summer::App::new();
+        let sdk = Telemetry::start(&env, &mut portal);
+        assert!(sdk.traces.is_none());
+        Instruments::new(&sdk.metrics.as_ref().unwrap().meter(SCOPE))
+            .http_duration
+            .record(0.01, &http_attributes("GET", "/api/app", 200));
+        // Wait for the parent to confirm a periodic export before any shutdown flush.
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "exported");
+        return;
+    }
+    let collector = StalledCollector::start();
+    let path = std::env::temp_dir().join(format!("l4h-export-{}.json", std::process::id()));
+    let mut file = std::fs::File::create_new(&path).unwrap();
+    use std::io::Write as _;
+    file.write_all(br#"{"metric_export_interval_ms":1000,"export_timeout_ms":250}"#)
+        .unwrap();
+    drop(file);
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "telemetry::tests::mounted_interval_reaches_the_collector_before_shutdown",
+            "--quiet",
+        ])
+        .env_clear()
+        .env(CHILD, "1")
+        .env("L4H_OTLP_CONFIG_PATH", &path)
+        .env("OTEL_EXPORTER_OTLP_ENDPOINT", &collector.endpoint)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let observed = collector.paths.recv_timeout(Duration::from_secs(5));
+    let _ = child.stdin.take().unwrap().write_all(b"exported\n");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            break child.wait().unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    std::fs::remove_file(path).unwrap();
+    let _ = collector.close();
+    assert!(status.success());
+    assert_eq!(observed.unwrap(), "/v1/metrics");
+}

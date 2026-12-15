@@ -52,6 +52,9 @@ validator = { version = "0.21", features = ["derive"] }
 uuid = { version = "1", features = ["v4"] }
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
 tokio-tungstenite = "0.29"
