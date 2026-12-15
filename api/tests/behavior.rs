@@ -5948,6 +5948,8 @@ async fn organization_proxy_admin_changes_only_one_verified_service_account_gran
 
 #[path = "paper_community.rs"]
 mod paper_community;
+#[path = "works_distribution.rs"]
+mod works_distribution;
 
 #[tokio::test]
 async fn request_logs_correlate_each_response_using_only_safe_fields() {
