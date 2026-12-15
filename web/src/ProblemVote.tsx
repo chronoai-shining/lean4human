@@ -41,8 +41,8 @@ export function DetailVote({ locale, problemId, title, account }: {
     active.current = request
     setPhase(cast ? 'voting' : 'loading')
     try {
-      if (cast && subject) await voteForProblem(problemId, subject, request.signal)
-      const next = await readProblemVote(problemId, subject, request.signal)
+      const recovered = cast && subject ? await voteForProblem(problemId, subject, request.signal) : undefined
+      const next = recovered ?? await readProblemVote(problemId, subject, request.signal)
       if (request.signal.aborted) return
       setVote(next)
       setPhase('ready')

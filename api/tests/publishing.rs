@@ -298,6 +298,26 @@ async fn existing_tag_keys_are_persisted_once_with_their_aliases_and_frozen_inpu
     assert_eq!(tags(&repaired)[0].key, "algorithms");
     assert!(!repaired.contains_key("tagMigrationError"));
     assert_eq!(migrate_tag_keys(&records).await.unwrap(), 0);
+    records
+        .insert_many((0..65).map(|i| {
+            doc! {
+                "_id":format!("pending-{i}"), "subjects":["算法"], "frozen":&frozen
+            }
+        }))
+        .await
+        .unwrap();
+    let (first, second) = tokio::join!(migrate_tag_keys(&records), migrate_tag_keys(&records));
+    assert_eq!(first.unwrap() + second.unwrap(), 65);
+    assert_eq!(migrate_tag_keys(&records).await.unwrap(), 0);
+    assert_eq!(
+        records
+            .count_documents(doc! {
+                "_id":{"$regex":"^pending-"}, "frozen":&frozen, "tags.key":"algorithms"
+            })
+            .await
+            .unwrap(),
+        65
+    );
     assert_eq!(
         app.store.tag_migration_receipt(&records, 0).await.unwrap()["pendingProblems"],
         0
