@@ -13,16 +13,16 @@ const position = z.object({
 })
 const reference = z.object({problemId: z.string(), refIndex: integer, refDigest: z.string()})
 export function paperFileUrl(value: string) {
-  const local = /^\/api\/paper-files\/([a-f0-9]{24})$/.exec(value)
+  const local = /^\/api\/paper-files\/([a-f0-9]{64})$/.exec(value)
   if (local) return '/api/paper-files/' + local[1]
-  const cdn = /^https:\/\/cdn\.unidrop\.io\/([a-z0-9-]+)\/lean4human\/papers\/([a-f0-9]{24})\.pdf$/.exec(value)
+  const cdn = /^https:\/\/cdn\.unidrop\.io\/([a-z0-9-]+)\/lean4human\/papers\/([a-f0-9]{64})\.pdf$/.exec(value)
   if (cdn) return 'https://cdn.unidrop.io/' + cdn[1] + '/lean4human/papers/' + cdn[2] + '.pdf'
 }
 const file = z.object({
   uploadId: key.optional(),
   url: z.string().refine(url => paperFileUrl(url) !== undefined),
   sha256: z.string().regex(/^[0-9a-f]{64}$/), pageCount: integer.positive(),
-})
+}).refine(f => f.url.endsWith('/' + f.sha256 + '.pdf') || f.url === '/api/paper-files/' + f.sha256)
 export const privateLocations = z.object({
   treeId: key, revision: integer, node: key, locationRevision: integer,
   pdfUploadEnabled: z.boolean().default(false),
@@ -48,6 +48,36 @@ export const reading = z.object({
 })
 export type Reading = z.infer<typeof reading>
 export type ReadingLocation = Reading['locations'][number]
+const archivedFile = z.object({
+  sourceUrl: z.string().min(1), authors: z.string().min(1),
+  license: z.string().regex(/^https:\/\/creativecommons\.org\/(?:licenses\/by(?:-sa|-nd)?|publicdomain\/(?:zero|mark))\/[0-9.]+\/$/),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/), pageCount: integer.positive(),
+})
+type Work = {id:string;sourceUrl?:string|null}
+
+export function catalogUrl(base: string, work: Work) {
+  if (!/^[a-zA-Z0-9_-]/.test(work.id) ||
+      !/^https:\/\/cdn\.unidrop\.io\/[a-z0-9-]+\/lean4human\/$/.test(base)) return
+  return base + 'papers/catalog/' + work.id.charCodeAt(0)%8 + '.json'
+}
+
+export function archiveReading(base:string, work:Work, problems:(Reading['problems'][number] &
+  {sourceUrl?:string|null; locator?:string|null})[], index:unknown) {
+  if (!catalogUrl(base, work) || !index || typeof index !== 'object' || !Object.hasOwn(index,work.id)) return
+  const entries = z.array(archivedFile).safeParse((index as Record<string,unknown>)[work.id])
+  if (!entries.success) return
+  const entry = entries.data.find(file => file.sourceUrl === work.sourceUrl?.split('#')[0])
+  if (!entry) return
+  const {sha256,pageCount,sourceUrl,authors,license} = entry
+  const pdf = {sha256,pageCount,url:base+'papers/'+sha256+'.pdf'}
+  const locations = problems.flatMap(({problemId,locator,sourceUrl:url}) => {
+    if (!url || url.split('#')[0] !== sourceUrl) return []
+    const page = Number(url.match(/#page=(\d+)(?:&|$)/)?.[1])
+    if (!Number.isSafeInteger(page) || page < 1 || page > pageCount) return []
+    return [{id:problemId,problemId,locator:locator || '#'+page,pdf:[{page,rects:[]}]}]
+  })
+  return {authors,license,sourceUrl,data:{pdf,locations,problems,locationRevision:0} satisfies Reading}
+}
 export type LocationData = z.infer<typeof privateLocations>
 export type Position = z.infer<typeof position>
 export type Rect = z.infer<typeof rect>

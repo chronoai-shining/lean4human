@@ -31,7 +31,7 @@
 | 旧单篇，固定外部原件与完整清单 | 按原合同 | 核对整篇和附录，沿用原错误路径与重放回执 |
 | externalCoverage，同原件两章四节，无本站正文 | 子范围可送 | 每节核对指定页。缺第 41 至 50 页，根提示所缺范围，阻断全篇通过 |
 | nativeText，无 DOI 或 URL | 可 | 固定本站原稿，公式错误保留原文。缺失的 Point 可被指出，原始出处未证实时显示待核 |
-| 只有完整 point | 可 | 仅判所交命题与处置。样本选择待判断，未补齐证据不得建题。未知外部范围不报全篇完成 |
+| 只有完整 point | 新稿只可暂存 | 新固定版本须补正文或 PDF。历史固定版保留原核验范围，不将命题列表视为全文 |
 | 有正文或已取得固定原件，未列 Point | 可 | 必须说明确无独立条目的依据，漏列则指出原文位置并退修 |
 | ordered 纯目录或附 nativeText 作为导言 | 子修订固定且通过后可送父级 | 分别检查子版本、先后、覆盖和导言。缺子结论时指出阻塞节点 |
 | 空白正文、只有标题或孤立 DOI | 否 | 标出缺少可核验材料，不派单、不计分 |
@@ -106,6 +106,12 @@ Point 的 derive 与 cite 各按有序键数组提交。树内用同版唯一的
 
 样本只含公开标识及合成文本，归主站规格维护。保留一份紧凑输入，覆盖该合同的测试与验收迁移且核对等价后方可替换。隔离环境按运行标识分开生成，成功对账且无活跃任务后回收临时展开数据。失败材料留到对应故障复验完成，永久题号、原稿与正式回执不得随样本清理。
 
+## 原文选择
+
+同一新版本全篇只选一种原文。草稿可暂缺，冻结前必须有至少一章非空正文或指定一份 PDF。正文沿用 `edit.text` 和公式。PDF 版本在清单中设置 `pdfSha256`，与已填的固定来源摘要一致，不能同时写正文；从正文切换时显式传 `clearContent: true` 移除新版本继承的全文引用，旧版保留。反向切换时移除 PDF 摘要，写入正文。来源、题号和处置继续单独保存。只有摘要而没有可核查材料时不能通过核验。
+
+申请附件与上传时核对整版正文引用和固定摘要，正文版拒绝上传。只接受本版明确固定的 PDF 摘要，不为旧地址设置兼容路径。撤回不改题号和证明状态。
+
 ## 公开 PDF 附件
 
 本人读取章节位置时，`pdfUploadEnabled` 表示站点是否启用 PDF 上传。未启用时只保留浏览器本机预览，正文引注仍可编辑。启用后仍须单独核对作者、公开授权和文件摘要。
@@ -116,9 +122,9 @@ Point 的 derive 与 cite 各按有序键数组提交。树内用同版唯一的
 
 | 入口 | 输入和可核对结果 |
 | --- | --- |
-| `POST /api/v1/account/paper-trees/{id}/pdf` | 提交 `requestId`、`revision`、`size`、`sha256`、`authorization` 以及适用的 Agent 披露。原 JSON 仍受 1 MiB 限制。文件大小以字节计，范围为 1 至 12,582,912。返回 `uploadId`、申请号、版号、摘要和状态。作者同键同输入重放取回原记录，同键异内容或本版已有另一有效申请返回 409。 |
+| `POST /api/v1/account/paper-trees/{id}/pdf` | 提交 `requestId`、`revision`、`size`、`sha256`、`authorization` 以及适用的 Agent 披露。原 JSON 仍受 1 MiB 限制。大小以字节计，服从 chrono-cd 单对象上限，网页不另设上限。返回 `uploadId`、申请号、版号、摘要和状态。作者同键同输入重放取回原记录，同键异内容或本版已有另一有效申请返回 409。 |
 | `PUT /api/paper-files/{uploadId}` | 同一作者经网页会话提交 `application/pdf` 原始字节。授权不明、摘要不符、超限、文件打不开或加密均不能确认。仅 `ready` 表明已关联，并返回 `pdf` 中的 `uploadId`、`url`、`sha256` 和 `pageCount`。 |
 | `GET /api/v1/account/paper-trees/{id}/pdf/requests/{requestId}` | 中断后按原申请查回。状态包括等待字节 `pending`、待确认传输 `transferring`、已就绪 `ready`、已撤回 `withdrawn`。本人之外不提供申请记录。 |
 | `POST /api/v1/account/paper-trees/{id}/pdf/{uploadId}/withdraw` | 本人单独撤回附件，原稿和题目保留。[撤销根公开](../api/src/papers/tree/review.rs)也撤回该版附件。先停止新读，再处理原对象删除，未完成时可按原记录补偿。 |
 
-章节读取只提供当前获准的文件。验收本地配置时，撤回后访问旧 `GET /api/paper-files/{uploadId}` 返回 404。使用 [chrono-cd](../api/src/papers/files/cdn.rs) 时分别检查站内链接消失及 CDN 地址停止提供文件的时间，不能承诺收回缓存副本。[部署与恢复边界](../docs/architecture-paper-annotations.zh.md#本地候选的文件配置)
+章节读取只提供当前获准的文件。验收本地配置时，最后一处引用撤回后访问 `GET /api/paper-files/{sha256}` 返回 404。本环境相同字节共用 `papers/<完整 SHA-256>.pdf`。共享原件有其他引用时保留，上传回执按版次独立。使用 [chrono-cd](../api/src/papers/files/cdn.rs) 时分别检查站内链接消失及 CDN 地址停止提供文件的时间，不能承诺收回缓存副本。[部署与恢复边界](../docs/architecture-paper-annotations.zh.md#本地候选的文件配置)

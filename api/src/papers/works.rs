@@ -478,7 +478,7 @@ pub(super) async fn list(
 #[utoipa::path(get,path="/api/v1/paper-works/{id}",operation_id="readPaperWork",
 params(("id"=String,Path),("locale"=Option<String>,Query),("status"=Option<String>,Query),("problemCursor"=Option<String>,Query),("roundCursor"=Option<String>,Query),("treeCursor"=Option<String>,Query)),
 responses((status=200,description="A public work with independently pageable ready problems, submission rounds and authorized tree editions, located citations and current proof status. Includes edgeCounts on the work and an optional topology with up to 200 edges from its latest charted public round."),(status=404,description="No visible source for this work.")))]
-// verus-boundary 69f82aedb479b28ec65042b080387a16fbde5e1186f92e2ffa4bcd6e55a83c83 Decodes the public work ID and filters, then serializes the work with independent problem and round cursors.
+// verus-boundary e75499047b05002c1d6378ca3c4a02bdc48cf3ec50b7556bc2c35eb2a4da55f2 Decodes the public work ID and filters, then serializes the work with independent problem and round cursors.
 pub(super) async fn read(
     State(app): State<App>,
     Path(id): Path<String>,
@@ -526,6 +526,11 @@ pub(super) async fn read(
     let (rounds, next_r) = rows(&result, "rounds", "id", round_summary)?;
     let mut value = json!({"work":work_summary(work)?,"problems":problems,"rounds":rounds,
         "nextProblemCursor":next_p,"nextRoundCursor":next_r});
+    if !app.paper_trees_paused {
+        if let Some(storage) = &app.paper_files.cdn {
+            value["paperCdn"] = json!(storage.base_url);
+        }
+    }
     if work.contains_key("treeCount") {
         let (trees, next) = rows(&result, "trees", "id", plain_row)?;
         value["trees"] = json!(trees);
