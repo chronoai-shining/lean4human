@@ -25,6 +25,18 @@ Open the `url` from the create or update response. Run the Summary’s status co
 
 Both environments use the project and app `apps/lean4human`. The `main` branch uses `CD_ORG` for production. The `dev` branch uses `STAGING_CD_ORG` for staging. Restrict each GitHub environment to its branch and store its own scoped `CHRONO_CD_API_KEY` there. Each app starts with two web replicas, three API replicas and its own MongoDB database. For CPU autoscaling in staging and production, the web minimum is two and the API minimum is three. Each service uses the maximum replica count granted to the organization by the platform. [Production](https://lean4human.org) · [Staging](https://lean4human-lean4human-staging.apps.nyxid.ai)
 
+### NyxID environments
+
+| Lean4Human environment | NyxID for sign-in and proxy requests | Connection to verify |
+| --- | --- | --- |
+| local | Local Compose NyxID on port 13921 by default | Local test account and service |
+| staging | Production NyxID | No catalog configured today. Default to the user's staging connection. |
+| production | Production NyxID | Prefer the official catalog for `https://lean4human.org` and retain existing connections. |
+
+The official catalog is optional. Read the target site's `/api/app`. When `agentService.catalogSlug` is present, verify the catalog ID, slug and destination and prefer that route. Without a catalog, default to the user's own connection for this site. Preserve explicitly selected personal, organization and delegated connections. Stop on a site, account or service mismatch without switching credentials.
+
+Both hosted environments use issuer `https://nyx-api.chrono-ai.fun` and keys from `https://api.nyxid.ai/.well-known/jwks.json`. Verify the destination, service ID and JWT audience separately for each site. The `lean4human` catalog entry targets production. For staging use a staging connection in production NyxID. Read the target site's `/api/app`, then request `/api/v1/me` through the matching connection and compare the subject and service ID.
+
 ### From requirements to staging
 
 1. Open an issue in the responsible repository with the affected user, current behavior, requirement and observable acceptance criteria. Use a parent roadmap and GitHub sub-issues for work spanning components or dependent deliveries. Record component ownership, state and interfaces, recovery and delivery order in the roadmap. Fix a confirmed upstream defect in the owning repository and track adoption here.

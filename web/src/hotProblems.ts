@@ -83,14 +83,24 @@ export async function readProblemVote(problemId: string, subject: string | null,
 }
 
 export async function voteForProblem(problemId: string, subject: string, signal: AbortSignal, request = fetch) {
-  const response = await request(voteUrl(problemId), {
-    method: 'PUT',
-    credentials: 'same-origin',
-    headers: { Accept: 'application/json', ...expectedSubjectHeader(subject) },
-    cache: 'no-store',
-    signal,
-  })
-  if (response.status !== 204) throw await voteError(response)
+  try {
+    const response = await request(voteUrl(problemId), {
+      method: 'PUT',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', ...expectedSubjectHeader(subject) },
+      cache: 'no-store',
+      signal,
+    })
+    if (response.status !== 204) throw await voteError(response)
+  } catch (error) {
+    const uncertain = error instanceof TypeError ||
+      (error instanceof ProblemVoteError && [502, 503, 504].includes(error.status))
+    if (signal.aborted || !uncertain) throw error
+    // A transport failure can follow a committed ballot. Never replay the write.
+    const current = await readProblemVote(problemId, subject, signal, request)
+    if (signal.aborted || !current.voted) throw error
+    return current
+  }
 }
 
 // The stream owns the public ranking. Only an account-bound HTTP read or the

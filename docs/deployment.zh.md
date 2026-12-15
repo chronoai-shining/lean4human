@@ -25,6 +25,18 @@
 
 本仓的两个环境使用同一项目名和应用名（`apps/lean4human`）。`main` 使用 `CD_ORG` 发布到 production，`dev` 使用 `STAGING_CD_ORG` 发布到 staging。每个 GitHub Environment 只允许对应分支，分别保存自己的 `CHRONO_CD_API_KEY`。两套应用各有独立的 MongoDB，首次创建时运行 2 个 Web 副本和 3 个 API 副本。预发布和生产启用 CPU 自动扩缩容时，Web 下限为 2，API 下限为 3，各服务的上限取平台授予该组织的副本上限。[生产站点](https://lean4human.org) · [预发布站点](https://lean4human-lean4human-staging.apps.nyxid.ai)
 
+### NyxID 环境选择
+
+| Lean4Human 环境 | 登录和代理使用的 NyxID | 验收连接 |
+| --- | --- | --- |
+| local | 本地 Compose 启动的 NyxID，默认端口 13921 | 本地测试账号和本地服务 |
+| staging | 正式 NyxID | 当前未配置官方目录，默认使用用户自己的预发布连接 |
+| production | 正式 NyxID | 优先使用指向 `https://lean4human.org` 的官方目录，保留原有连接 |
+
+官方目录可选。先读取目标站的 `/api/app`。有 `agentService.catalogSlug` 时，核对目录 ID、名称和目标地址，匹配后优先走官方路径。没有目录时，默认走用户自己的同站点连接。保留显式选择的个人、组织和需要委托的旧路径。发现站点、账号或服务不符时停止，不自动改用其他授权。
+
+两个线上环境共用正式签发方 `https://nyx-api.chrono-ai.fun` 和公钥地址 `https://api.nyxid.ai/.well-known/jwks.json`。预发布无需登录测试版 NyxID。按站点分别核对连接目标、服务 ID 和 JWT 受众。正式目录 `lean4human` 指向生产站，不能拿它验证预发布。先读目标站的 `/api/app`，再通过对应连接请求 `/api/v1/me`，核对本人主体和服务 ID。
+
 ### 从需求到预发布
 
 1. 在负责仓的 Issue 写明谁遇到了什么问题、当前行为、目标和逐项可观察的验收结果。跨组件或有顺序依赖的工作用父路线图和 GitHub 子 Issue 关联。设计写入路线图，说明组件职责、状态和接口、失败后如何恢复，以及按什么顺序交付。已确认的上游缺陷在负责仓修复，本仓跟踪采用结果。

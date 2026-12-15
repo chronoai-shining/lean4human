@@ -95,6 +95,49 @@ test('voting and retrying send the same authenticated PUT without an identity in
   await voteForProblem(problemId, subject, signal, request)
 })
 
+test('a missing ballot receipt is reconciled once using the same voter and problem', async () => {
+  for (const status of [0, 502, 503, 504]) {
+    const signal = new AbortController().signal
+    const methods: string[] = []
+    const snapshot = await voteForProblem(problemId, subject, signal, async (url, init) => {
+      assert.equal(url, '/api/v1/problems/' + problemId + '/vote')
+      assert.equal(init?.signal, signal)
+      assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), encodeURIComponent(subject))
+      methods.push(init?.method ?? 'GET')
+      if (methods.length === 1) {
+        if (!status) throw new TypeError('connection closed')
+        return new Response(null, { status })
+      }
+      return Response.json({ voted: true, voteCount: 9 })
+    })
+    assert.deepEqual(methods, ['PUT', 'GET'])
+    assert.deepEqual(snapshot, { voted: true, voteCount: 9 })
+  }
+})
+
+test('a lost receipt cannot confirm a different voter, a missing ballot or an aborted operation', async () => {
+  for (const mode of ['changed', 'absent', 'abort', 'unavailable', 'limited']) {
+    const controller = new AbortController()
+    let requests = 0
+    await assert.rejects(voteForProblem(problemId, subject, controller.signal, async () => {
+      requests++
+      if (requests === 1) {
+        if (mode === 'abort') controller.abort()
+        if (mode === 'limited') return new Response(null, { status: 429 })
+        throw new TypeError('lost')
+      }
+      if (mode === 'changed') return Response.json({ error: 'account_changed' }, { status: 409 })
+      if (mode === 'unavailable') throw new TypeError('unavailable')
+      return Response.json({ voted: false, voteCount: 8 })
+    }), (cause: unknown) => {
+      if (mode === 'changed') return cause instanceof ProblemVoteError && cause.code === 'account_changed'
+      if (mode === 'limited') return cause instanceof ProblemVoteError && cause.status === 429
+      return cause instanceof TypeError
+    })
+    assert.equal(requests, mode === 'abort' || mode === 'limited' ? 1 : 2)
+  }
+})
+
 test('a stale problem or changed account surfaces the API failure', async () => {
   const signal = new AbortController().signal
   for (const [status, error] of [[409, 'problem_resolved'], [409, 'account_changed'], [401, 'login_required']] as const) {

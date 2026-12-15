@@ -375,6 +375,24 @@ pub fn identity_token(length: usize) -> bool {
     length <= 16384
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (bound && distinct && valid),
+))]
+pub fn catalog_override(bound: bool, distinct: bool, valid: bool) -> bool {
+    bound && distinct && valid
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (if catalog { catalog_audience } else { primary_audience }),
+))]
+pub fn service_audience(catalog: bool, catalog_audience: bool, primary_audience: bool) -> bool {
+    if catalog {
+        catalog_audience
+    } else {
+        primary_audience
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(needs => ensures needs == (write && !actor)))]
 pub fn needs_login(write: bool, actor: bool) -> bool {
     write && !actor
