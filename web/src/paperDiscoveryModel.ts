@@ -20,7 +20,8 @@ const source = origin.extend({
   supersedes: text.nullish(), contributor: text.nullish(),
 })
 const work = paperWorkDetail.shape.work.extend({
-  metadata, metadataSource: origin.nullish(), matchedProblemCount: count,
+  metadata, metadataSource: origin.nullish(), matchedProblemCount: count, matchSource:source.nullish(),
+  collectedAt:text.nullish(), progressAt:text.nullish(),
   matchedProblemIds: z.array(text), missing: z.array(text), matchKind: text, requestedVersion: text.nullish(),
 })
 const tag = z.object({ key: text, en: text, zh: text })
@@ -46,9 +47,41 @@ export function currentFacet(fields: URLSearchParams) {
 
 export function selection(route: DiscoveryRoute) {
   const params = new URLSearchParams(route.discovery)
-  for (const key of ['group','facetCursor','facetQ','panel']) params.delete(key)
+  for (const key of ['group','facetCursor','facetQ','panel','kind','day']) params.delete(key)
   if (route.q) params.set('q', route.q)
   return params
+}
+
+export const feedPage = z.object({
+  total: count, nextCursor: text.nullish(), version:count.optional(), readThrough:text.nullish(),
+  events:z.array(z.object({
+    id:text, position:text, kind:z.enum(['collected','problem','proved','disproved']), occurredAt:text.nullish(),
+    works:z.array(z.object({id:text,title:text,sourceUrl:link.nullish()})),title:text,problemId:text.nullish(),receiptId:text.nullish(),
+  })),
+})
+export const savedFilters = z.object({version:count, filters:z.array(text), readThrough:text.nullable()})
+export type SavedFilters = z.infer<typeof savedFilters>
+export type FeedPage = z.infer<typeof feedPage>
+
+export function panelRoute(route:DiscoveryRoute,panel:string): DiscoveryRoute {
+  const params=new URLSearchParams(route.discovery)
+  for (const k of ['panel','kind','day']) params.delete(k)
+  if (panel) params.set('panel',panel)
+  return {view:'works',discovery:params.toString(),q:route.q}
+}
+
+export function followFilter(route:DiscoveryRoute) {
+  return route.view==='work' ? new URLSearchParams({workId:route.workId}).toString() : selection(route).toString()
+}
+
+export function updateUrl(route:DiscoveryRoute,locale:string,ext:''|'.rss'|'.atom'='') {
+  const params=new URLSearchParams(route.discovery)
+  const mine=params.get('panel')==='following'
+  const query=mine?new URLSearchParams():selection(route)
+  if(!mine) for(const k of ['kind','day']) if(params.get(k)) query.set(k,params.get(k)!)
+  query.set('locale',locale)
+  if(!ext && route.cursor) query.set('cursor',route.cursor)
+  return (mine?'/api/v1/account/paper-follows/updates':'/api/v1/paper-discovery/updates'+ext)+'?'+query
 }
 
 export function discoveryUrl(route: DiscoveryRoute, locale: string) {

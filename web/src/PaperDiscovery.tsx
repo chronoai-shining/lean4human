@@ -39,10 +39,10 @@ export function DiscoverySearch({ route, locale, copy }: Props) {
             </label>)}
           {authors.slice(1).map((author,i)=><label key={i}>{copy.discoverauthor}<input name="author" defaultValue={author}/></label>)}
           <label>{copy.discoverdateField}<select name="dateField" defaultValue={value('dateField')}>
-            {['submitted','revised'].map(key=><option key={key} value={key}>{copy['discover'+key]}</option>)}
+            {['submitted','revised','collected','progress'].map(key=><option key={key} value={key}>{copy['discover'+key]}</option>)}
           </select></label>
           <label>{copy.discoversort}<select name="sort" defaultValue={value('sort')}>
-            {['default','submitted','revised'].map(key=><option key={key} value={key}>{copy['discover'+key]}</option>)}
+            {['default','submitted','revised','collected','progress'].map(key=><option key={key} value={key}>{copy['discover'+key]}</option>)}
           </select></label>
           <label><input name="primaryOnly" type="checkbox" value="true" defaultChecked={value('primaryOnly')==='true'}/> {copy.discoverPrimaryOnly}</label>
           <button type="submit" className="secondary-button">{copy.discoverApply}</button>
@@ -120,13 +120,16 @@ export function BibliographicRecord({ work, locale, copy, metadata:m, full=false
     ['genre',m.genre?[m.genre]:[]],['language',m.language?[m.language]:[]],
   ]
   return <div className="discovery-bib">
-    {work.requestedVersion && <p>{copy.discoverRequested.replace('{version}',work.requestedVersion)}</p>}
+    {work.requestedVersion && <p>{copy.discoverRequested.replace('{version}',work.requestedVersion)}{' '}
+      {work.matchSource?.sourceUrl && <a href={work.matchSource.sourceUrl} target="_blank" rel="noreferrer">{work.matchSource.sourceUrl}</a>}</p>}
     <div className="discovery-byline">
       {m.authors?.map(({name,orcid},i)=><a key={i} href={tagHref(orcid?'authorId':'author',orcid||name)}
         title={orcid||copy.discoverNoAuthor}>{name}</a>)}
       {m.journal && <span>{m.journal}</span>}
       {m.submittedDate && <time dateTime={m.submittedDate}>{copy.discoversubmitted} {m.submittedDate}</time>}
       {m.revisedDate && <time dateTime={m.revisedDate}>{copy.discoverrevised} {m.revisedDate}</time>}
+      {work.collectedAt && <time dateTime={work.collectedAt}>{copy.discovercollected} {work.collectedAt.slice(0,10)}</time>}
+      {work.progressAt && <time dateTime={work.progressAt}>{copy.discoverprogress} {work.progressAt.slice(0,10)}</time>}
       {m.doi && <a href={'https://doi.org/'+m.doi} rel="noreferrer" target="_blank">{m.doi} <ArrowUpRight size={14}/></a>}
     </div>
     <div className="discovery-links">{tags.map(([field,items])=>items?.map((item,i)=>
@@ -161,7 +164,8 @@ export function DiscoverySources({ data, locale, copy }: Omit<Props,'route'> & {
     {supplements.map((item,i)=><section key={i}>
       <a href={link(item)}>{copy.discoverProvided} · {item.roundId || item.treeId}</a>
       {item.metadata.title && item.metadata.title!==work.title && <h2>{item.metadata.title}</h2>}
-      <BibliographicRecord work={work} metadata={item.metadata} locale={locale} copy={copy} full/>
+      <BibliographicRecord work={{...work,sourceUrl:sources.find(s=>item.roundId ? s.roundId===item.roundId :
+        s.treeId===item.treeId && s.revision===item.revision)?.sourceUrl??null}} metadata={item.metadata} locale={locale} copy={copy} full/>
     </section>)}
     {!!sources.length && <details><summary>{copy.discoverInventory}</summary>
       <ul>{sources.map((entry,i)=><li key={i}>

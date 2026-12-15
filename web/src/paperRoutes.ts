@@ -8,7 +8,7 @@ export const workProblemStatuses = ['unproved', 'proved', 'disproved', 'unknown'
 export const discoveryFacets = ['category','workSubject','problemSubject','problemStatus','form','collection',
   'background','contribution','missing','source','genre','msc','object','method','language'] as const
 const discoveryFields = new Set<string>([...discoveryFacets, 'title','author','authorId','abstract','primaryOnly',
-  'from','to','dateField','sort','roundId','treeId','revision','facetQ','facetCursor','group','panel'])
+  'from','to','dateField','sort','workId','roundId','treeId','revision','facetQ','facetCursor','group','panel','kind','day'])
 
 function discoverySelection(params: URLSearchParams) {
   if (params.get('discover') !== '1') return {}

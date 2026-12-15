@@ -3,7 +3,18 @@ import assert from 'node:assert/strict'
 import { paperHref, paperReturnHref, parsePaperRoute, treePath, type PaperDirectoryRoute } from './paperRoutes.ts'
 import { watchPaperRefresh } from './usePaperRefresh.ts'
 import { archiveReading, catalogUrl } from './paperLocations.ts'
-import { discoveryUrl, changeFilter, discoveredWorks, referenceText } from './paperDiscoveryModel.ts'
+import { discoveryUrl, changeFilter, discoveredWorks, referenceText, updateUrl, followFilter, panelRoute } from './paperDiscoveryModel.ts'
+
+test('daily feeds contain only selected public terms and never carry reader state or a page cursor', () => {
+  const query='?discover=1&panel=updates&day=2026-12-15&kind=proved&category=math.NT&locale=zh&cursor=page&subject=private&group=source'
+  const route=parsePaperRoute('papers',query)!.directory!
+  assert.ok(route.view==='works')
+  assert.equal(updateUrl(route,'en','.atom'),'/api/v1/paper-discovery/updates.atom?category=math.NT&kind=proved&day=2026-12-15&locale=en')
+  assert.equal(followFilter(route),'category=math.NT')
+  assert.deepEqual(panelRoute(route,''),{view:'works',discovery:'category=math.NT&group=source',q:undefined})
+  assert.equal(followFilter({...route,view:'work',workId:'abc'}),'workId=abc')
+  assert.equal(updateUrl({...route,discovery:'panel=following'},'zh'),'/api/v1/account/paper-follows/updates?locale=zh&cursor=page')
+})
 
 test('a new filter resets both page cursors while detail never forwards list pagination', () => {
   const route = { view:'works', q:'A & B', discovery:'group=category&category=math.NT&facetCursor=f&facetQ=ma', cursor:'c' } as const

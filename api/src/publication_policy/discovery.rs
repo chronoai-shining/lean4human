@@ -116,3 +116,54 @@ pub(crate) fn date_matches(
 ) -> bool {
     (!lower && !upper) || (known && (!lower || after_start) && (!upper || before_end))
 }
+
+/// Replaying an edit that already holds is harmless. Other writes require
+/// the exact snapshot that the reader edited, including after cancellation.
+#[cfg_attr(verus_keep_ghost, verus_spec(next => ensures
+    (next is Some) == (!changed || (expected == current && current < i64::MAX)),
+    next matches Some(v) ==> v == current as int + (if changed { 1int } else { 0int }),
+))]
+pub(crate) fn follow_version(current: i64, expected: i64, changed: bool) -> Option<i64> {
+    if !changed {
+        Some(current)
+    } else if current != expected {
+        None
+    } else {
+        current.checked_add(1)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(advance => ensures
+    advance == (visible && newer),
+))]
+pub(crate) fn advance_read(visible: bool, newer: bool) -> bool {
+    visible && newer
+}
+
+/// An event cannot be inferred from a status tag or an unrelated receipt.
+#[cfg_attr(verus_keep_ghost, verus_spec(show => ensures
+    show == (verified && same_verdict && (proved || disproved)),
+))]
+pub(crate) fn decision_event(
+    verified: bool,
+    same_verdict: bool,
+    proved: bool,
+    disproved: bool,
+) -> bool {
+    verified && same_verdict && (proved || disproved)
+}
+
+/// Unknown dates stay out of daily results. An unfiltered list may show them.
+#[cfg_attr(verus_keep_ghost, verus_spec(show => ensures
+    show == (selected_kind && (!daily || (known && same_day))),
+))]
+pub(crate) fn event_visible(selected_kind: bool, daily: bool, known: bool, same_day: bool) -> bool {
+    selected_kind && (!daily || (known && same_day))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (!explicit || (matches && known)),
+))]
+pub(crate) fn source_scope(explicit: bool, matches: bool, known: bool) -> bool {
+    !explicit || (matches && known)
+}

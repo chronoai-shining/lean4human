@@ -93,7 +93,7 @@ pub(super) fn invalid_query(field: &str) -> JsonError {
     )
 }
 
-// verus-boundary dd574174d2890a17292ddf84499bdc0f338b83c674685d261e72b13eea67ff07 Decode typed wire values with the calendar, BSON object ID and registered system tag parsers.
+// verus-boundary 132344dda3cd239697cbb0c47b35891b229b2251f4838e22fbbe4bba562ce83a Decode typed wire values with the calendar, BSON object ID and registered system tag parsers.
 fn valid(field: &str, text: &str) -> bool {
     match field {
         "q" => text.chars().count() <= 120,
@@ -107,8 +107,11 @@ fn valid(field: &str, text: &str) -> bool {
         "form" => tags::source_form_from_key(text).is_some(),
         "missing" => GAPS.contains(&text),
         "facet" => WORK.contains(&text) || PROBLEM.contains(&text),
-        "dateField" => matches!(text, "submitted" | "revised"),
-        "sort" => matches!(text, "default" | "submitted" | "revised"),
+        "dateField" => matches!(text, "submitted" | "revised" | "collected" | "progress"),
+        "sort" => matches!(
+            text,
+            "default" | "submitted" | "revised" | "collected" | "progress"
+        ),
         "from" | "to" => {
             text.len() == 10
                 && time::Date::parse(
@@ -131,11 +134,12 @@ fn valid(field: &str, text: &str) -> bool {
 
 #[derive(Default)]
 pub(super) struct Search {
-    params: BTreeMap<String, Vec<String>>,
+    pub(super) params: BTreeMap<String, Vec<String>>,
     pub(super) locale: &'static str,
     pub(super) identity: Option<String>,
     pub(super) requested: Option<String>,
     pub(super) needle: String,
+    pub(super) events: bool,
 }
 
 impl Search {
@@ -239,11 +243,36 @@ impl Search {
     pub(super) fn has(&self, key: &str) -> bool {
         self.params.contains_key(key)
     }
-    // verus-boundary c5cfca8b322277caeb12e054904788a3706346a4af35cadc43e9a56ea917132f Map the date axis to its supplement wire field.
+    // verus-boundary e796e4f87744f2c3a0c0a60c9849fb5e466c47fa7124c8ccf32d31251287e713 Strip supported resolver and display prefixes from the literal citation search term.
+    pub(super) fn identifier_text(&self) -> &str {
+        let term = self.needle.split(['?', '#']).next().unwrap_or_default();
+        [
+            "https://doi.org/",
+            "https://dx.doi.org/",
+            "http://doi.org/",
+            "http://dx.doi.org/",
+            "doi:",
+            "arxiv:",
+        ]
+        .iter()
+        .find_map(|p| term.strip_prefix(p))
+        .unwrap_or(term)
+        .trim()
+    }
+    // verus-boundary 2e2610cc955088975c598177b55dbb870dda842073aa538e9c4c158920a19fee Map the date axis to its supplement wire field.
     pub(super) fn date(&self) -> &'static str {
-        if self.get("dateField") == "revised"
-            || (!self.has("dateField") && self.get("sort") == "revised")
-        {
+        let axis = if self.has("dateField") {
+            self.get("dateField")
+        } else {
+            self.get("sort")
+        };
+        if axis == "collected" {
+            return "collectedAt";
+        }
+        if axis == "progress" {
+            return "progressAt";
+        }
+        if axis == "revised" {
             "revisedDate"
         } else {
             "submittedDate"

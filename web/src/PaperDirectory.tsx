@@ -18,6 +18,7 @@ import { buildPaperWorkTrophySubject } from './trophyCard'
 import { WorkKnowledgeGraph } from './WorkKnowledgeGraph'
 import { workGraph } from './workKnowledgeGraphModel'
 import { usePaperRefresh } from './usePaperRefresh'
+import { PaperUpdates } from './PaperUpdates'
 import { BibliographicRecord, DiscoverySearch, DiscoverySources, FacetBrowser, ProblemSources } from './PaperDiscovery'
 import { discoveredDetail, discoveredWorks, discoveryUrl, type DiscoveryList, type DiscoveryDetail } from './paperDiscoveryModel'
 
@@ -190,14 +191,24 @@ function ProgressStrip({ locale, copy }: Props) {
   }}</PublicPage>
 }
 
-export function WorkCatalog({ route, locale, copy }: Props & { route: Route<'works'> }) {
+export function WorkCatalog({ route, locale, copy, subject }: Props & { route: Route<'works'>; subject:string|null }) {
   const params = new URLSearchParams({ locale })
   if (route.q) params.set('q', route.q)
   if (route.cursor) params.set('cursor', route.cursor)
   const advanced = route.discovery !== undefined
+  const fields = new URLSearchParams(route.discovery)
+  const panel = fields.get('panel')
+  const author = fields.get('authorId')
+  const updates = advanced && <PaperUpdates route={route} locale={locale} copy={copy} subject={subject}/>
+  if(panel==='updates' || panel==='following') return updates
   const path = advanced ? discoveryUrl(route,locale) : '/api/v1/paper-works?' + params
   return <>
-    {advanced ? <DiscoverySearch route={route} locale={locale} copy={copy}/> : <>
+    {advanced ? <>
+      <DiscoverySearch route={route} locale={locale} copy={copy}/>
+      {author ? <h2>{copy.discoverById} · <a href={'https://orcid.org/'+encodeURIComponent(author)} rel="noreferrer" target="_blank">{author}</a></h2>
+        : fields.has('author') && <h2>{copy.discoverByName} · {fields.getAll('author').join(', ')}</h2>}
+      {updates}
+    </> : <>
     <form className="work-search" role="search" action={paperHref(locale, {})}>
       <label htmlFor="work-query">{copy.searchWorks}</label>
       <div className="work-search-field"><Search aria-hidden="true" size={19} />
@@ -215,7 +226,7 @@ export function WorkCatalog({ route, locale, copy }: Props & { route: Route<'wor
         <p role="status">{copy.workTotal.replace('{count}', data.total.toLocaleString(locale))}</p>
         {route.q && !advanced && <a href={paperHref(locale, {})}>{copy.clearSearch}</a>}
       </div>
-      {!data.works.length && <p className="work-empty">{route.q ? copy.noWorks : copy.empty}</p>}
+      {!data.works.length && <p className="work-empty">{author ? copy.discoverUnconfirmed : route.q ? copy.noWorks : copy.empty}</p>}
       <ul className="work-list">{data.works.map(work => {
         const directory = { view: 'work', workId: work.id, q: route.q, cursor: route.cursor, discovery:route.discovery } as const
         const count = Object.values(work.problemCounts).reduce((sum, n) => sum + n, 0)
@@ -470,7 +481,7 @@ function WorkPdf({work, paperCdn = '', problems, locale, copy}: PaperWorkDetail 
   </>
 }
 
-export function WorkDetail({ route, locale, copy }: Props & { route: Route<'work'> }) {
+export function WorkDetail({ route, locale, copy, subject }: Props & { route: Route<'work'>; subject:string|null }) {
   const params = new URLSearchParams({ locale })
   if (route.treeCursor) params.set('treeCursor', route.treeCursor)
   if (route.status) params.set('status', route.status)
@@ -483,6 +494,7 @@ export function WorkDetail({ route, locale, copy }: Props & { route: Route<'work
     <a className="discovery-entry" href={directoryHref(locale,{view:'work',workId:route.workId,discovery:advanced?undefined:''})}>{advanced?copy.discoverBasic:copy.discoverTitle} <ArrowRight size={16}/></a>
     <PublicPage<PaperWorkDetail | DiscoveryDetail> key={path} path={path} schema={advanced?discoveredDetail:paperWorkDetail} copy={copy}>{data => <>
       <h1>{data.work.title}</h1>
+      {advanced && <PaperUpdates route={route} subject={subject} locale={locale} copy={copy}/>}
       {'supplements' in data && <DiscoverySources data={data} locale={locale} copy={copy}/>}
       <p><a href={paperHref(locale, { draft: { treeId: 'new' } })}>{copy.draftNew}</a></p>
       {!data.work.identityConfirmed && <p>{copy.sourceUnconfirmed}</p>}

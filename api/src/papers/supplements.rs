@@ -10,6 +10,31 @@ const TAKEN: ApiError = ApiError(StatusCode::CONFLICT, "doi_in_use");
 const WORKS: &str = "paperWorkIdentities";
 const HISTORY: &str = "paperSupplementReceipts";
 
+// Return only possible work keys. The caller must re-read visible() for
+// current grants and exact citation evidence before displaying a result.
+// verus-boundary 1b1f6a4369b46383cd00b54fdda5106bbc28d8c22f9563e92dde641911728858 Read possible work keys from current supplement heads and DOI fields before the public grant check.
+pub(super) async fn identifier_candidates(app: &App, raw: &str) -> Result<Vec<String>> {
+    let mut filter = doc! {"items.v.receipt.metadata.references.0":{"$exists":true}};
+    if let Some(value) = doi(raw) {
+        filter = doc! {"$or":[{"doi":value},filter]};
+    }
+    let mut cursor = app
+        .store
+        .durable_collection(WORKS)
+        .aggregate([
+            doc! {"$project":{"doi":1,"items":{"$objectToArray":"$heads"}}},
+            doc! {"$match":filter},
+            doc! {"$project":{"_id":1}},
+        ])
+        .max_time(std::time::Duration::from_secs(15))
+        .await?;
+    let mut ids = Vec::new();
+    while let Some(row) = cursor.try_next().await? {
+        ids.push(row.get_str("_id").map_err(|_| DATA)?.to_owned());
+    }
+    Ok(ids)
+}
+
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PaperAuthor {

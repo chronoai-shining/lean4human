@@ -10,6 +10,7 @@ mod corrections;
 pub(crate) mod decision;
 mod dispatch_monitor;
 pub(crate) mod files;
+mod follows;
 pub(crate) mod governance_policy;
 mod overview;
 mod settings;
@@ -1554,6 +1555,9 @@ async fn withdraw(
     paths(
         contributors::list,
         contributors::read,
+        follows::read,
+        follows::edit,
+        follows::updates,
         list,
         read,
         mine,
@@ -1580,6 +1584,9 @@ async fn withdraw(
         works::list,
         discovery::list,
         discovery::read,
+        discovery::updates::list,
+        discovery::updates::rss,
+        discovery::updates::atom,
         works::read,
         works::tree::read,
         files::prepare,
@@ -1608,6 +1615,7 @@ async fn withdraw(
         supplements::PaperAuthor,
         supplements::PaperReference,
         supplements::SupplementReceipt,
+        follows::FollowEdit,
         tree::TreeNode,
         tree::TreeWrite,
         tree::TreeMaterial,
@@ -1638,7 +1646,7 @@ pub(crate) struct PaperCatalog;
 pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
     PaperCatalog::openapi().merge_from(community::CommunityCatalog::openapi())
 }
-// verus-boundary 80aa20472b3cd5b9fc3c596311502fb4cfa04c5092e1b48c0cb7ae47eb8a16b4 Wires Paper routes including public discovery and authenticated supplement handlers to Axum.
+// verus-boundary 9d74cb147004b4c5a8f923a1ab0f29e075471619200911dee6d2ef8cf10d7a0b Wires public Paper routes and authenticated supplement and follow handlers to Axum.
 pub(crate) fn routes(paused: bool) -> Router<App> {
     let routes = Router::new()
         .route("/api/v1/admin/papers/overview", get(overview::read))
@@ -1665,6 +1673,18 @@ pub(crate) fn routes(paused: bool) -> Router<App> {
         )
         .route("/api/v1/paper-works", get(works::list))
         .route("/api/v1/paper-discovery", get(discovery::list))
+        .route(
+            "/api/v1/paper-discovery/updates",
+            get(discovery::updates::list),
+        )
+        .route(
+            "/api/v1/paper-discovery/updates.rss",
+            get(discovery::updates::rss),
+        )
+        .route(
+            "/api/v1/paper-discovery/updates.atom",
+            get(discovery::updates::atom),
+        )
         .route("/api/v1/paper-discovery/{id}", get(discovery::read))
         .route("/api/v1/paper-contributors", get(contributors::list))
         .route(
@@ -1679,6 +1699,14 @@ pub(crate) fn routes(paused: bool) -> Router<App> {
         )
         .route("/api/v1/papers/{id}", get(read))
         .route("/api/v1/account/papers", get(mine))
+        .route(
+            "/api/v1/account/paper-follows",
+            get(follows::read).post(follows::edit),
+        )
+        .route(
+            "/api/v1/account/paper-follows/updates",
+            get(follows::updates),
+        )
         .route(
             "/api/v1/account/paper-supplements",
             get(supplements::read).post(supplements::write),

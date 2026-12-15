@@ -2,6 +2,7 @@
 //! problem before deduplicating at work level, including for facet counts.
 mod catalog;
 mod query;
+pub(crate) mod updates;
 use super::*;
 use crate::papers::supplements;
 use crate::publication_policy::discovery::{self as policy, Match};
@@ -11,7 +12,43 @@ use catalog::{Problem, Work};
 use query::{folded, invalid_query, Search, PROBLEM, WORK};
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
+pub(crate) use updates::updates;
 type ResponseResult<T> = std::result::Result<T, JsonError>;
+
+// verus-boundary 67a981e56e891f3ce25c5eb91f7e087c2c44945db16a55fcc906a9860300bea2 Encodes validated Search fields as a stable URL query without locale, paging or presentation options.
+pub(in crate::papers) fn canonical_follow(raw: &str) -> Result<String> {
+    let bad = ApiError(StatusCode::BAD_REQUEST, "invalid_paper_follow");
+    let mut s = Search::parse(raw, false).map_err(|_| bad)?;
+    if ["cursor", "facet", "facetCursor", "facetQ", "locale"]
+        .iter()
+        .any(|key| s.has(key))
+    {
+        return Err(bad);
+    }
+    let sort = s.params.remove("sort");
+    let axis = s.params.remove("dateField").or(sort);
+    if s.has("from") || s.has("to") || s.values("missing").iter().any(|k| k == "date") {
+        if let Some(field) =
+            axis.filter(|v| matches!(v[0].as_str(), "revised" | "collected" | "progress"))
+        {
+            s.params.insert("dateField".into(), field);
+        }
+    }
+    if s.get("primaryOnly") == "false" {
+        s.params.remove("primaryOnly");
+    }
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    for (key, values) in s.params {
+        for v in values {
+            query.append_pair(&key, &v);
+        }
+    }
+    let out = query.finish();
+    if out.len() > 8192 {
+        return Err(bad);
+    }
+    Ok(out)
+}
 
 // verus-boundary c532cfefa8391b477c82dfaa0543793a469ea8f09724b24a7d2208404e2a6c21 Decode a JSON list with the empty representation for absent optional fields.
 fn array(value: &Value) -> &[Value] {
@@ -139,7 +176,7 @@ fn work_labels(s: &Search, record: &Value, m: &Value, gaps: &[&str]) -> Vec<Labe
     labels
 }
 
-// verus-boundary c8dd729d0ddca81cfaaa6dd840ebbcc28e001bb1a4e1eb7d4e27e7c6a757bd1d Read optional public fields and emit their missing-field keys without interpreting write privileges.
+// verus-boundary 763326255070bed4a762f2ffbd00cc0d0e5d6b94089afd810f8c690284853f77 Read optional public fields and emit their missing-field keys without interpreting write privileges.
 fn gaps(w: &Work, s: &Search) -> Vec<&'static str> {
     let has = |field: &str| {
         w.supplements.iter().any(|v| {
@@ -151,7 +188,14 @@ fn gaps(w: &Work, s: &Search) -> Vec<&'static str> {
         ("authors", !has("authors")),
         ("abstract", !has("abstract")),
         ("categories", !has("categories")),
-        ("date", !has(s.date())),
+        (
+            "date",
+            match s.date() {
+                "collectedAt" => w.collected.is_none(),
+                "progressAt" => w.progress.is_none(),
+                _ => !has(s.date()),
+            },
+        ),
         (
             "source",
             !w.records
@@ -166,11 +210,15 @@ fn gaps(w: &Work, s: &Search) -> Vec<&'static str> {
     .collect()
 }
 
-// verus-boundary e42eae811ec02e0f84f8b1b3c7f6b9abd66800add519cfe3df968fe1ca7ecfe2 Decode scoped source keys, dates and literal metadata phrases for the date_matches predicate.
-fn fields_match(s: &Search, r: &Value, m: &Value) -> bool {
+// verus-boundary c09d0b58b9d9cbf34b912a7ad05244ef05dfb1b174f5d7ce9e207da272e08698 Decode scoped source keys, dates and literal metadata phrases for the date_matches predicate.
+fn fields_match(s: &Search, w: &Work, r: &Value, m: &Value) -> bool {
     let source = &r["source"];
     for name in ["roundId", "treeId"] {
-        if s.has(name) && source[name] != s.get(name) {
+        if !policy::source_scope(
+            s.has(name),
+            source[name] == s.get(name),
+            source[name].is_string(),
+        ) {
             return false;
         }
     }
@@ -198,7 +246,13 @@ fn fields_match(s: &Search, r: &Value, m: &Value) -> bool {
     if s.has("abstract") && !folded(string(&m["abstract"])).contains(s.get("abstract")) {
         return false;
     }
-    let date = string(&m[s.date()]);
+    let date = match s.date() {
+        "collectedAt" => w.collected.as_deref().unwrap_or_default(),
+        "progressAt" => w.progress.as_deref().unwrap_or_default(),
+        _ => string(&m[s.date()]),
+    }
+    .get(..10)
+    .unwrap_or_default();
     policy::date_matches(
         !date.is_empty(),
         s.has("from"),
@@ -208,7 +262,7 @@ fn fields_match(s: &Search, r: &Value, m: &Value) -> bool {
     )
 }
 
-// verus-boundary 374dc85e5ba6022f722b0bad958e062987e39a7c909b185c144d5760ee9faad5 Normalize lookup keys and textual evidence for the verified match classifier.
+// verus-boundary f96c01de2e2f73fe3a8c39cb83c5773c5b82fc7326e6aba36799d195393bb909 Normalize lookup keys and textual evidence for the verified match classifier.
 fn classify(s: &Search, w: &Work, r: &Value, m: &Value) -> Option<Match> {
     if s.needle.is_empty() {
         return Some(Match::All);
@@ -226,19 +280,7 @@ fn classify(s: &Search, w: &Work, r: &Value, m: &Value) -> Option<Match> {
             related |=
                 work_sources::search_key(&format!("10.48550/arxiv.{arxiv}")).as_ref() == Some(id);
         }
-        needle = needle.split(['?', '#']).next().unwrap_or_default();
-        needle = [
-            "https://doi.org/",
-            "https://dx.doi.org/",
-            "http://doi.org/",
-            "http://dx.doi.org/",
-            "doi:",
-            "arxiv:",
-        ]
-        .iter()
-        .find_map(|p| needle.strip_prefix(p))
-        .unwrap_or(needle)
-        .trim();
+        needle = s.identifier_text();
     } else {
         text = [
             &r["title"],
@@ -366,7 +408,7 @@ struct Hit<'a> {
     date: &'a str,
 }
 impl Hit<'_> {
-    // verus-boundary 8b6fd8bb7918f1ea71f22b4c26cfd1831883b44cc8b4d35d901360d72496c3bd Serialize the public work, selected metadata evidence and matched problem sample.
+    // verus-boundary bf8a006fca345d9c9679be741d0ecf0a6eb2aad029f42ea7b53487c94ea804fe Serialize the public work, selected metadata evidence and matched problem sample.
     fn summary(&self, s: &Search) -> Value {
         let mut row = self.work.summary();
         row["metadata"] = if self.metadata.is_null() {
@@ -396,6 +438,9 @@ impl Hit<'_> {
         });
         row["requestedVersion"] = json!(s.requested);
         row["matchSource"] = self.record["source"].clone();
+        if s.date() == "progressAt" || s.get("sort") == "progress" {
+            row["progressAt"] = json!(self.work.progress);
+        }
         row
     }
     // verus-boundary ddc53efd5a60aa027f8930c50c5f23feb5900204bcf30fffdd27b8596da1848f Encode the ordering tuple and filter fingerprint for the work page.
@@ -420,8 +465,11 @@ fn dimension(group: &str, groups: &[&str]) -> u32 {
         .map_or(0, |i| 1 << i)
 }
 
-// verus-boundary b4cb1985f022a5fa5e9dfa00b765357535f749309a67184a123a4dee5a4eea21 Feed each record and each ready problem separately to covers, excluding and include, collecting visible facet DTOs.
+// verus-boundary 108da80ca3971c5ed0ef22ebdb98a4e4b06536e0b445b705cbe460cdb108977f Feed each record and each ready problem separately to covers, excluding and include, collecting visible facet DTOs.
 fn select<'a>(s: &Search, w: &'a Work, facets: &mut Facets) -> Result<Option<Hit<'a>>> {
+    if s.has("workId") && s.get("workId") != w.id {
+        return Ok(None);
+    }
     let work_mask = s.mask(WORK);
     let problem_mask = s.mask(PROBLEM);
     let missing = gaps(w, s);
@@ -432,7 +480,7 @@ fn select<'a>(s: &Search, w: &'a Work, facets: &mut Facets) -> Result<Option<Hit
             .iter()
             .find(|v| attached(&r["source"], v))
             .map_or(&Value::Null, |v| &v["metadata"]);
-        if !fields_match(s, r, m) {
+        if !fields_match(s, w, r, m) {
             continue;
         }
         let Some(kind) = classify(s, w, r, m) else {
@@ -443,6 +491,18 @@ fn select<'a>(s: &Search, w: &'a Work, facets: &mut Facets) -> Result<Option<Hit
         let date = match s.get("sort") {
             "submitted" => string(&m["submittedDate"]),
             "revised" => string(&m["revisedDate"]),
+            "collected" => w
+                .collected
+                .as_deref()
+                .unwrap_or_default()
+                .get(..10)
+                .unwrap_or_default(),
+            "progress" => w
+                .progress
+                .as_deref()
+                .unwrap_or_default()
+                .get(..10)
+                .unwrap_or_default(),
             _ => "",
         };
         records.push((r, m, kind, labels, mask, date));
@@ -539,19 +599,6 @@ fn browse(s: &Search, works: &[Work]) -> ResponseResult<Value> {
     Ok(json!({"total":total,"works":works,"nextCursor":next,"facets":facets.page(s)?}))
 }
 
-// verus-boundary 672dc416f17c09804a63f5f3cbd8e9e770460ee8120a25aa1b2e73195c572a41 Read public works and encode all selected IDs for downstream Paper readers.
-pub(crate) async fn work_ids(app: &App, raw_query: &str) -> Result<Vec<String>> {
-    let s = Search::parse(raw_query, false)
-        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_paper_discovery_query"))?;
-    let mut ids = Vec::new();
-    for work in catalog::load(app, &s, None).await? {
-        if select(&s, &work, &mut Facets::default())?.is_some() {
-            ids.push(work.id);
-        }
-    }
-    Ok(ids)
-}
-
 // verus-boundary d4871ac3f27c00b4d07c7234df721bf9dd7079ac3f6d75483886bd40df93049a Apply the existing retain_page cursor to sorted public round and edition DTOs.
 fn portion<'a>(
     items: &'a BTreeMap<String, Value>,
@@ -642,14 +689,19 @@ params(("locale"=Option<String>,Query),
 ("facetCursor"=Option<String>,Query)),
 responses((status=200,description="Public works, exact total, nextCursor and requested facets. Each work includes metadata, metadataSource, matchKind, matchSource, requestedVersion, missing fields, matchedProblemCount and the first five matchedProblemIds. Repeat a group for OR, repeat author for AND. One problem must satisfy all problem groups. Facet counts exclude that group's current choices."),
 (status=400,description="Invalid query field or cursor."),(status=503,description="Public records unavailable.")))]
-// verus-boundary 33c189afcd1452e93879d4ec2250f4d40372cd80aff37058f26c9edce36c364d Decode Axum query pairs and serialize the complete public discovery page.
+// verus-boundary 4e52831f3de503de11c840c7683d65d847fd02f0f269dd1c47eadbf46dac0a91 Decode public filters and serialize the discovery page with its full candidate count.
 pub(in crate::papers) async fn list(
     State(app): State<App>,
     RawQuery(raw): RawQuery,
 ) -> ResponseResult<Json<Value>> {
     let s = Search::parse(raw.as_deref().unwrap_or_default(), false)?;
-    let works = catalog::load(&app, &s, None).await?;
-    Ok(Json(browse(&s, &works)?))
+    let (candidates, total) = catalog::candidates(&app, &s).await?;
+    let works = catalog::load(&app, &s, None, candidates.as_deref()).await?;
+    let mut response = browse(&s, &works)?;
+    if let Some(n) = total {
+        response["total"] = json!(n);
+    }
+    Ok(Json(response))
 }
 
 #[utoipa::path(get,path="/api/v1/paper-discovery/{id}",operation_id="readPaperDiscovery",
@@ -689,7 +741,7 @@ params(("id"=String,Path),("locale"=Option<String>,Query),
 ("treeCursor"=Option<String>,Query)),
 responses((status=200,description="Public work, fixed sources, visible supplements and matching problems with tags and cross-work sources. Rounds, editions and matching problems are independently paged."),
 (status=400,description="Invalid query field."),(status=404,description="No matching public source."),(status=503,description="Public records unavailable.")))]
-// verus-boundary 64f30ae8aa68746be1ff237fb1b88b75135a0f935726cfd33e09df4cb079272c Decode Axum query and path extractors and render the selected public work.
+// verus-boundary 5fab6a201e4ea62cb5f8bd678b158bd6262006f54cdebfa9070c9c2512c1efc8 Decode Axum query and path extractors and render the selected public work.
 pub(in crate::papers) async fn read(
     State(app): State<App>,
     Path(id): Path<String>,
@@ -699,7 +751,7 @@ pub(in crate::papers) async fn read(
     if id.len() > 180 || (s.has("workId") && id != s.get("workId")) {
         return Err(MISSING.into());
     }
-    let works = catalog::load(&app, &s, Some(&id)).await?;
+    let works = catalog::load(&app, &s, Some(&id), None).await?;
     let work = works.first().ok_or(MISSING)?;
     let hit = select(&s, work, &mut Facets::default())?.ok_or(MISSING)?;
     Ok(Json(detail(&app, &s, hit).await?))
@@ -727,6 +779,18 @@ mod tests {
         browse(&Search::parse(q, false).unwrap(), works).unwrap()
     }
 
+    #[test]
+    fn saved_dates_keep_the_public_axis_on_replay() {
+        for axis in ["submitted", "revised", "collected", "progress"] {
+            let filter = format!("from=2026-01-01&sort={axis}");
+            let stored = canonical_follow(&filter).unwrap();
+            assert_eq!(
+                Search::parse(&stored, false).unwrap().date(),
+                Search::parse(&filter, false).unwrap().date()
+            );
+            assert_eq!(canonical_follow(&stored).unwrap(), stored);
+        }
+    }
     #[test]
     fn identifiers_keep_primary_association_and_citation_distinct() {
         let doi = "10.1234/paper";
