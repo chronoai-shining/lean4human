@@ -20,6 +20,12 @@ kubectl get pods -o json -l "$selector" >"$run/before"
 jq -e '[.items[]|select(any(.status.conditions[]; .type=="Ready" and .status=="True"))]
     | (map(.spec.nodeName)|unique|length) == 3' "$run/before"
 kubectl top pods >"$run/start"
+if [ "$1" = node ]; then
+    . infra/local/lab/storage/common.sh
+    . infra/local/lab/node.sh
+    storage_snapshot "$run/before"
+    kubectl get pods -o wide >"$run/placement"
+fi
 if [ "$1" = migration ]; then
     . infra/local/lab/storage/common.sh
     # Restore only the missing derived aliases from the original synthetic input.
@@ -79,7 +85,6 @@ exec 3<&-
 date -u +%FT%TZ >"$run/trigger"
 case "$1" in
     node)
-        . infra/local/lab/node.sh
         worker=$(jq -er '.items[0].spec.nodeName' "$run/before")
         restart_worker "$worker" >"$run/restart"
         ;;
@@ -123,8 +128,14 @@ elif [ "$1" = node ]; then
     kubectl get pods -o json -l "$selector" >"$run/recovered"
     jq -e --arg node "$worker" '
         any(.items[]; .spec.nodeName==$node and .status.containerStatuses[0].ready)' "$run/recovered"
-    jq -es '[.[]|select(.event=="window")][-3:] |
-        length==3 and all(.[]; .completed_window.counts | .sent>=144 and .good==.sent)' "$run/load.jsonl"
+    storage_snapshot "$run/after"
+    jq -es '
+        [.[]|select(.event=="window")][-3:] as $last |
+        [.[]|select(.event=="vote")]|select(length==1)|
+        {windows:[$last[].elapsed_seconds], consistent:.[0].audit.consistent,
+         recovered:(.[0].audit.exit==0 and [$last[].elapsed_seconds]==[90,100,110] and
+            all($last[]; .completed_window.counts | .sent>=144 and .good==.sent))} |
+        select(.recovered)' "$run/load.jsonl" >"$run/recovery.json"
 else
     jq -e --slurpfile old "$run/before" --arg mode "$1" '
         [.items[]|select(any(.status.conditions[]; .type=="Ready" and .status=="True"))|.metadata.uid] as $new |

@@ -36,7 +36,7 @@ docker() {
         "inspect -f {{.Id}} {{.State.Running}} {{index .Config.Labels \"k3d.cluster\"}} {{index .Config.Labels \"k3d.role\"}} $node")
             printf '%s true %s agent' "$actual" "$label" ;;
         "inspect -f {{.State.StartedAt}} $actual") printf '%s' "$restarted" ;;
-        "restart --time 10 $actual") restarted=yes; return "$status" ;;
+        "restart --timeout 10 $actual") restarted=yes; return "$status" ;;
         *) return 99 ;;
     esac
 }
