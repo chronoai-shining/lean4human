@@ -782,6 +782,7 @@ dependencies = [
  "reqwest",
  "ring",
  "rmp-serde",
+ "rustls",
  "serde",
  "serde_json",
  "summer",

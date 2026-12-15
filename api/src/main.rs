@@ -476,8 +476,11 @@ async fn load_application(env: &Settings) -> std::result::Result<App, &'static s
 }
 
 #[tokio::main]
-// verus-boundary 9e3563a335fdc080ea3a77de881f8228a593d4e91a7f028bf3d5ee13474217d2 Dispatches CLI arguments to serving or repair, validates a single problem ID with the production parser, and reports the outcome.
+// verus-boundary 8283ddb51cd54de03d0ef7486c6c639d5f9b029edfb1fc2f6c08a24a07446e17 Sets the process TLS provider, dispatches CLI arguments to serving or repair, validates a single problem ID with the production parser, and reports the outcome.
 async fn main() -> std::process::ExitCode {
+    // MongoDB and the HTTP stack enable different rustls providers. Select one
+    // before either command constructs a client, preserving any existing default.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let arguments: Vec<String> = env::args().skip(1).collect();
     let result = match arguments.as_slice() {
         [] => serve().await,
