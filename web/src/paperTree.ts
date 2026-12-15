@@ -18,6 +18,7 @@ export const heads = z.object({
 export const snapshot = receipt.extend({
   nodes: z.array(section).min(1), author: z.string().nullish(), origin: z.string().nullish(),
   paperIdentity: z.string().nullish(), source: source.nullish(), frozen: z.boolean(),
+  pdfSha256: z.string().regex(/^[a-f0-9]{64}$/).nullish(),
   material: z.object({ node: key, text: z.string().nullish() }).nullish(),
   pins: z.record(key, z.object({ revision, digest: z.string() })),
   pointPins: z.record(key, z.object({ count: z.number().int().nonnegative() })).nullish(),
@@ -36,7 +37,7 @@ const results = receipt.extend({
 })
 export type Section = z.infer<typeof section>
 export type Snapshot = z.infer<typeof snapshot>
-export type Outline = Pick<Snapshot, 'nodes' | 'author' | 'origin' | 'paperIdentity' | 'source'>
+export type Outline = Pick<Snapshot, 'nodes' | 'author' | 'origin' | 'paperIdentity' | 'source' | 'pdfSha256'>
 export type Point = z.infer<typeof point>
 export type Batch = {
   node: string; expectedRevision: number; contentLicense: 'CC-BY-4.0'; points: Point[]; requestId: string
@@ -44,10 +45,27 @@ export type Batch = {
 export type TreeWrite = Outline & {
   treeId?: string; expectedRevision: number; requestId: string; freeze: boolean
   edit?: { node: string; text?: string }; contentLicense?: 'CC-BY-4.0'
+  clearContent?: true
 }
 
-export function outlineOf({ nodes, author, origin, source, paperIdentity }: Outline): Outline {
-  return { nodes, author, origin, source, paperIdentity }
+export function outlineOf({ nodes, author, origin, source, paperIdentity, pdfSha256 }: Outline): Outline {
+  return { nodes, author, origin, source, paperIdentity, pdfSha256:pdfSha256 ?? undefined }
+}
+
+export function manuscriptEdits(head: Snapshot | undefined, texts: Map<string, string>, pdf: boolean):
+  Pick<TreeWrite, 'edit' | 'clearContent'>[] {
+  if (pdf) return [head && Object.keys(head.pins).length ? {clearContent:true} : {}]
+  if (!texts.size) return [{}]
+  return Array.from(texts, ([node, value]) => ({edit:{node, text:value || undefined}})).reverse()
+}
+
+export async function pdfDigest(file: File, expected?: string) {
+  if (file.size > 12 * 1024 * 1024) throw new Error('pdfTooLarge')
+  if (await file.slice(0,5).text() !== '%PDF-') throw new Error('pdfError')
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()))
+  const value = [...digest].map(b => b.toString(16).padStart(2, '0')).join('')
+  if (expected && value !== expected) throw new Error('pdfMismatch')
+  return value
 }
 
 export function descendants(nodes: Section[], child: string) {

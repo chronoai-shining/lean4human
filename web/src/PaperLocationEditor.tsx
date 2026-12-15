@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Highlighter, Plus, Save, Trash2, Upload } from 'lucide-react'
-import { base, pendingRequest, readChapter, rememberRequest, type Point, type Snapshot } from './paperTree'
+import { base, pdfDigest, pendingRequest, readChapter, rememberRequest, type Point, type Snapshot } from './paperTree'
 import { paperRequest } from './papers'
 import { byteRange, excerpt, fileReceipt, locationReceipt, privateLocations, type LocationData, type Rect } from './paperLocations'
 import { PaperPdf } from './PaperPdf'
@@ -8,14 +8,15 @@ import './paperReading.css'
 
 type Props = {
   node: string; head: Snapshot; text: string; rows: Point[]; subject: string
+  pdfMode: boolean; file?: File
   copy: Record<string,string>; onDirty: (dirty:boolean) => void
 }
 type Location = LocationData['locations'][number]
 
-export function PaperLocationEditor({node, head, text, rows, subject, copy, onDirty}: Props) {
+export function PaperLocationEditor({node, head, text, rows, subject, copy, onDirty, pdfMode, file}: Props) {
   const {treeId, revision} = head
   const prefix = base + '/' + treeId
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(pdfMode)
   const [data,setData] = useState<LocationData>()
   const [locations,setLocations] = useState<Location[]>([])
   const [retry,setRetry] = useState(0)
@@ -25,7 +26,7 @@ export function PaperLocationEditor({node, head, text, rows, subject, copy, onDi
   const [unknown,setUnknown] = useState('')
   const [active,setActive] = useState('')
   const [choice,setChoice] = useState(0)
-  const [file,setFile] = useState<File>()
+  const [previewed,setPreviewed] = useState<File>()
   const [grant,setGrant] = useState(false)
   const fileScope = subject + ':pdf:' + treeId + ':' + revision
   const [upload,setUpload] = useState(() => pendingRequest(fileScope) ?? '')
@@ -52,7 +53,7 @@ export function PaperLocationEditor({node, head, text, rows, subject, copy, onDi
       setData(next)
       setLocations(next.locations)
       const pending = pendingRequest(fileScope)
-      if (pending && !next.pdf && next.pdfUploadEnabled) {
+      if (pdfMode && pending && !next.pdf && next.pdfUploadEnabled) {
         paperRequest(filePath + '/requests/' + pending, subject, {signal}).then(result => {
           const receipt = fileReceipt.parse(result)
           if (signal.aborted || receipt.requestId !== pending || receipt.revision !== revision) return
@@ -69,7 +70,7 @@ export function PaperLocationEditor({node, head, text, rows, subject, copy, onDi
       setError('')
     }).catch(() => { if (!signal.aborted) setError(copy.unavailable) })
     return () => controller.abort()
-  }, [open, retry, path, node, revision, subject, treeId, filePath, fileScope, copy])
+  }, [open, retry, path, node, revision, subject, treeId, filePath, fileScope, copy, pdfMode])
 
   function update(next: Location[]) {
     setLocations(next)
@@ -148,9 +149,7 @@ export function PaperLocationEditor({node, head, text, rows, subject, copy, onDi
     const requestId = upload || crypto.randomUUID()
     let submitted = false
     try {
-      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()))
-      const sha256 = [...digest].map(b=>b.toString(16).padStart(2,'0')).join('')
-      if (head.source && head.source.sourceSha256 !== sha256) { setError(copy.pdfMismatch); return }
+      const sha256 = await pdfDigest(file, head.pdfSha256 ?? head.source?.sourceSha256)
       const operation = {requestId, revision, size:file.size, sha256, authorization:copy.pdfGrant}
       rememberRequest(fileScope,requestId,false)
       const lookup = () => paperRequest(filePath + '/requests/' + requestId,subject)
@@ -173,7 +172,6 @@ export function PaperLocationEditor({node, head, text, rows, subject, copy, onDi
       }
       if (receipt.status !== 'ready' || receipt.pdf?.sha256 !== sha256) throw Error()
       setData({...data,pdf:receipt.pdf})
-      setFile(undefined)
       setGrant(false)
       rememberRequest(fileScope,requestId,true)
       setPendingFile('')
@@ -197,7 +195,6 @@ export function PaperLocationEditor({node, head, text, rows, subject, copy, onDi
       if (upload) rememberRequest(fileScope,upload,true)
       setUpload('')
       setPendingFile('')
-      setFile(undefined)
       setGrant(false)
       setPage(1)
       setData(undefined)
@@ -210,16 +207,15 @@ export function PaperLocationEditor({node, head, text, rows, subject, copy, onDi
     const label = candidates.find(c => JSON.stringify(c.target) === JSON.stringify(l.target))?.title
     return label ?? copy.readingMissing
   }
-  const preview = file ?? data?.pdf?.url
-  return <details className="reading-location-editor" onToggle={e => { if (e.currentTarget.open) setOpen(true) }}>
+  return <details className="reading-location-editor" open={pdfMode || undefined} onToggle={e => { if (e.currentTarget.open) setOpen(true) }}>
     <summary>{copy.locationsEdit} · {copy.draftVersion} {revision}</summary>
     {!data && !error && <p role="status">{copy.loading}</p>}
     {data && <fieldset disabled={busy}>
       <fieldset disabled={Boolean(unknown)}>
         {locations.length > 0 && <ol>{locations.map(loc => <li key={loc.id}>
           <button onClick={() => choose(loc.id)} aria-pressed={active===loc.id}>{title(loc)}</button>
-          {loc.text && <q>{excerpt(text,loc.text)}</q>}
-          {loc.pdf?.length ? ' PDF ' + loc.pdf.map(p => p.page).join(', ') : null}
+          {!pdfMode && loc.text && <q>{excerpt(text,loc.text)}</q>}
+          {pdfMode && loc.pdf?.length ? ' PDF ' + loc.pdf.map(p => p.page).join(', ') : null}
           <button title={copy.locationsClear} onClick={() => {
             if (active === loc.id) choose('')
             update(locations.filter(row => row !== loc))
@@ -238,23 +234,22 @@ export function PaperLocationEditor({node, head, text, rows, subject, copy, onDi
             <button onClick={markText}><Highlighter size={16} />{copy.locationsText}</button>
           </>}
         </>}
-        {data.pdf ? <div className="draft-tools">
+        {pdfMode && data.pdf && <div className="draft-tools">
           {candidates.length > 0 && <>
             <label className="draft-license"><input type="checkbox" checked={draw} onChange={e => setDraw(e.target.checked)} />{copy.locationsDraw}</label>
             <button onClick={() => markPage(page)}>{copy.locationsPage}</button>
           </>}
           <button disabled={isDirty} onClick={withdraw}>{copy.pdfWithdraw}</button>
-        </div> : <label>{copy.pdfPreview}<input type="file" accept="application/pdf"
-          onChange={e => { setFile(e.target.files?.[0]); setPage(1); setGrant(false); setError(''); setNotice('') }} /></label>}
+        </div>}
         {pendingFile && !data.pdf && <button disabled={isDirty} onClick={withdraw}>{copy.pdfWithdraw}</button>}
-        {preview && <PaperPdf key={file ? file.name + file.lastModified : data.pdf?.url} source={data.pdf?.url} file={file}
+        {pdfMode && (data.pdf || file) && <PaperPdf key={data.pdf?.url} source={data.pdf?.url} file={data.pdf ? undefined : file} onPreview={setPreviewed}
           copy={copy} page={page} changePage={setPage} positions={locations} active={active} select={choose}
           numbers={new Map(locations.map((r,i) => [r.id,i+1]))} draw={draw ? markPage : undefined} />}
-        {file && head.frozen && data.pdfUploadEnabled && (file.size > 12*1024*1024 ? <p role="alert">{copy.pdfTooLarge}</p> : <>
+        {file && file===previewed && head.frozen && !data.pdf && data.pdfUploadEnabled && <>
           <label className="draft-license"><input type="checkbox" checked={grant}
             onChange={e => setGrant(e.target.checked)} />{copy.pdfGrant}</label>
           <button disabled={!grant || isDirty} onClick={publish}><Upload size={16}/>{upload ? copy.draftRecover : copy.pdfUpload}</button>
-        </>)}
+        </>}
       </fieldset>
       {isDirty && <div className="draft-tools">
         <button onClick={save}><Save size={16}/>{unknown ? copy.retry : copy.locationsSave}</button>

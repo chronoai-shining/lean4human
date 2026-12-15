@@ -20,7 +20,7 @@ const UNAVAILABLE: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "paper_p
 
 pub(crate) struct Storage {
     pub(super) enabled: bool,
-    cdn: Option<cdn::Storage>,
+    pub(super) cdn: Option<cdn::Storage>,
     records: OnceCell<Collection<Document>>,
     transfers: Semaphore,
 }
@@ -121,7 +121,7 @@ async fn check_public(a: &App, row: &Document) -> Result<()> {
         .store
         .durable_collection("paperTreeRevisions")
         .find_one(doc! {"owner":owner,"treeId":tree,"revision":revision,"manifest.frozen":true})
-        .projection(doc! {"manifest.source":1,"manifest.nodePins.root.reviewDigest":1})
+        .projection(doc! {"manifest.source":1,"manifest.pins":1,"manifest.pdfSha256":1,"manifest.nodePins.root.reviewDigest":1})
         .await?
         .ok_or(MISSING)?;
     let v = json!(pinned);
@@ -138,12 +138,22 @@ async fn check_public(a: &App, row: &Document) -> Result<()> {
                     .ok()
                     .is_some_and(|s| manifest["nodePins"]["root"]["reviewDigest"] == s)
         });
-    if !policy::pdf_edition(
-        same,
-        text_field(&root, "owner")? == owner,
-        manifest["source"].is_object(),
-        manifest["source"]["sourceSha256"] == text_field(row, "sha256")?,
-    ) {
+    if !policy::original(
+        manifest["pins"]
+            .as_object()
+            .is_some_and(|pins| !pins.is_empty()),
+        true,
+        true,
+    ) || manifest["pdfSha256"]
+        .as_str()
+        .is_some_and(|v| row.get_str("sha256").ok() != Some(v))
+        || !policy::pdf_edition(
+            same,
+            text_field(&root, "owner")? == owner,
+            manifest["source"].is_object(),
+            manifest["source"]["sourceSha256"] == text_field(row, "sha256")?,
+        )
+    {
         return Err(CONFLICT);
     }
     Ok(())

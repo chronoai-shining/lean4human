@@ -48,6 +48,34 @@ export const reading = z.object({
 })
 export type Reading = z.infer<typeof reading>
 export type ReadingLocation = Reading['locations'][number]
+const archivedFile = z.object({
+  sourceUrl: z.string().min(1), authors: z.string().min(1),
+  license: z.string().regex(/^https:\/\/creativecommons\.org\/(?:licenses\/by(?:-sa|-nd)?|publicdomain\/(?:zero|mark))\/[0-9.]+\/$/),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/), pageCount: integer.positive(),
+})
+type Work = {id:string;sourceUrl?:string|null}
+
+export function catalogUrl(base: string, work: Work) {
+  if (!work.sourceUrl || !/^[a-zA-Z0-9_-]/.test(work.id) ||
+      !/^https:\/\/cdn\.unidrop\.io\/[a-z0-9-]+\/lean4human\/$/.test(base)) return
+  return base + 'papers/catalog/' + work.id.charCodeAt(0)%8 + '.json'
+}
+
+export function archiveReading(base:string, work:Work, problems:(Reading['problems'][number] &
+  {sourceUrl?:string|null; locator?:string|null})[], index:unknown) {
+  if (!catalogUrl(base, work) || !index || typeof index !== 'object' || !Object.hasOwn(index,work.id)) return
+  const entry = archivedFile.safeParse((index as Record<string,unknown>)[work.id])
+  if (!entry.success || entry.data.sourceUrl !== work.sourceUrl?.split('#')[0]) return
+  const {sha256,pageCount,sourceUrl,authors,license} = entry.data
+  const pdf = {sha256,pageCount,url:base+'papers/'+sha256.slice(0,24)+'.pdf'}
+  const locations = problems.flatMap(({problemId,locator,sourceUrl:url}) => {
+    if (!url || url.split('#')[0] !== sourceUrl) return []
+    const page = Number(url.match(/#page=(\d+)(?:&|$)/)?.[1])
+    if (!Number.isSafeInteger(page) || page < 1 || page > pageCount) return []
+    return [{id:problemId,problemId,locator:locator || '#'+page,pdf:[{page,rects:[]}]}]
+  })
+  return {authors,license,data:{pdf,locations,problems,locationRevision:0} satisfies Reading}
+}
 export type LocationData = z.infer<typeof privateLocations>
 export type Position = z.infer<typeof position>
 export type Rect = z.infer<typeof rect>

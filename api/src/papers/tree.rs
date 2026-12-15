@@ -65,6 +65,12 @@ pub(super) struct TreeWrite {
     origin: Option<String>,
     paper_identity: Option<String>,
     source: Option<TreeSource>,
+    /// Pin the complete PDF across all chapters. An external citation alone is not a PDF.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pdf_sha256: Option<String>,
+    /// Explicitly discard inherited text pins in this new PDF revision only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clear_content: Option<bool>,
     /// Full ordered outline. Nodes not in this version retain their historical revisions.
     nodes: Vec<TreeNode>,
     /// Replace one node's material. Other nodes retain their pinned content.
@@ -218,6 +224,15 @@ fn build_manifest(
     };
     let keys: HashSet<_> = input.nodes.iter().map(|n| n.key.as_str()).collect();
     pins.retain(|k, _| keys.contains(k.as_str()));
+    if input.clear_content == Some(true) {
+        if input.pdf_sha256.is_none() {
+            return Err(inventory_error(
+                "/clearContent",
+                "Choose a PDF before clearing the text.",
+            ));
+        }
+        pins.clear();
+    }
     let point_pins = previous
         .and_then(|v| v.get_document("pointPins").ok())
         .cloned()
@@ -250,6 +265,19 @@ fn build_manifest(
             }
         } else {
             pins.remove(&edit.node);
+        }
+    }
+    if let Some(hash) = &input.pdf_sha256 {
+        if !sha256(hash)
+            || input
+                .source
+                .as_ref()
+                .is_some_and(|s| s.source_sha256 != *hash)
+        {
+            return Err(inventory_error(
+                "/pdfSha256",
+                "Use the SHA-256 of the exact PDF edition.",
+            ));
         }
     }
     if let Some(s) = &input.source {
@@ -307,7 +335,7 @@ fn build_manifest(
         if input.freeze
             && !policy::has_material(
                 pins.contains_key(&node.key),
-                input.source.is_some(),
+                input.pdf_sha256.is_some(),
                 point_pins.contains_key(&node.key),
                 !node.children.is_empty(),
             )
@@ -319,13 +347,22 @@ fn build_manifest(
         }
         ordered.push(node);
     }
+    if !policy::original(!pins.is_empty(), input.pdf_sha256.is_some(), input.freeze) {
+        return Err(inventory_error(
+            "/edit/text",
+            "Choose exactly one original for this edition, either text or PDF.",
+        ));
+    }
     let mut node_pins = BTreeMap::<String, Pin>::new();
     let previous_pins = previous.and_then(|v| v.get_document("nodePins").ok());
     let (mut graph_count, mut graph_bytes) = (0_i64, 0_i64);
     for node in ordered.iter().rev() {
         let children: Vec<_> = node.children.iter().map(|k| &node_pins[k]).collect();
-        let metadata = json!({"node":node,"source":input.source,"author":input.author,"origin":input.origin,
+        let mut metadata = json!({"node":node,"source":input.source,"author":input.author,"origin":input.origin,
             "paperIdentity":input.paper_identity,"contentLicense":input.content_license,"children":children});
+        if let Some(hash) = &input.pdf_sha256 {
+            metadata["pdfSha256"] = json!(hash);
+        }
         let point_pin = json!(point_pins.get(&node.key));
         graph_count += point_pin["count"].as_i64().unwrap_or_default();
         graph_bytes += point_pin["bytes"].as_i64().unwrap_or_default();
@@ -362,7 +399,7 @@ fn build_manifest(
             },
         );
     }
-    let stored = json!({"nodes":ordered,"pins":pins,"nodePins":node_pins,"paperIdentity":input.paper_identity,"source":input.source,
+    let stored = json!({"nodes":ordered,"pins":pins,"nodePins":node_pins,"paperIdentity":input.paper_identity,"source":input.source,"pdfSha256":input.pdf_sha256,
         "frozen":input.freeze,"contentLicense":input.content_license,"author":input.author,"origin":input.origin,
         "pointPins":point_pins,"citationKey":citation_key});
     serialize_to_document(&stored).map_err(|_| inventory_error("/nodes", "Unencodable outline."))
@@ -618,7 +655,7 @@ fn bind_reviews(v: &mut Value, items: &[Value]) -> std::result::Result<(), JsonE
             .iter()
             .map(|k| &reviews[k.as_str().unwrap()])
             .collect();
-        let material = json!([
+        let mut material = json!([
             v["source"],
             v["paperIdentity"],
             v["author"],
@@ -629,6 +666,9 @@ fn bind_reviews(v: &mut Value, items: &[Value]) -> std::result::Result<(), JsonE
             points.get(key),
             children
         ]);
+        if let Some(hash) = v["pdfSha256"].as_str() {
+            material.as_array_mut().unwrap().push(json!(hash));
+        }
         reviews.insert(key, material_digest(&material.to_string()));
     }
     let reviews: Vec<_> = reviews
@@ -741,6 +781,38 @@ mod tests {
     }
 
     #[test]
+    fn original_is_exclusive_across_the_entire_edition() {
+        let mut data = json!({"requestId":"test","expectedRevision":0,"nodes":[
+            {"key":"root","title":"Book","children":["chapter"]},{"key":"chapter","title":"Notes"}],
+            "edit":{"node":"chapter","text":"$x=y$"}});
+        let decode = |v: &Value| serde_json::from_value::<TreeWrite>(v.clone()).unwrap();
+        let first = build_manifest(&decode(&data), None, 1).unwrap();
+        data["pdfSha256"] = json!("a".repeat(64));
+        assert!(build_manifest(&decode(&data), Some(&first), 2).is_err());
+        data["edit"] = Value::Null;
+        assert!(build_manifest(&decode(&data), Some(&first), 2).is_err());
+        data["clearContent"] = json!(true);
+        data["freeze"] = json!(true);
+        let pdf = build_manifest(&decode(&data), Some(&first), 2).unwrap();
+        assert_eq!(json!(&pdf)["pins"], json!({}));
+        assert_eq!(json!(&pdf)["pdfSha256"], data["pdfSha256"]);
+        assert_eq!(json!(&first)["pins"]["chapter"]["revision"], 1);
+        data["source"] =
+            json!({"sourceUrl":"https://example.org/v1.pdf","sourceSha256":"b".repeat(64)});
+        assert!(build_manifest(&decode(&data), Some(&first), 2).is_err());
+        data["source"] = Value::Null;
+        data["pdfSha256"] = json!("malformed");
+        assert!(build_manifest(&decode(&data), Some(&first), 2).is_err());
+        data["pdfSha256"] = Value::Null;
+        assert!(build_manifest(&decode(&data), Some(&first), 2).is_err());
+        data["clearContent"] = Value::Null;
+        data["edit"] = json!({"node":"chapter","text":"$x=y$"});
+        let content = build_manifest(&decode(&data), Some(&pdf), 3).unwrap();
+        assert!(json!(&content)["pdfSha256"].is_null());
+        assert_eq!(json!(&content)["pins"]["chapter"]["revision"], 3);
+    }
+
+    #[test]
     fn optional_text_and_sources_are_bound_to_the_selected_revision() {
         let mut data = json!({"requestId":"test","expectedRevision":0,"nodes":[
             {"key":"root","title":"","children":["chapter"]},{"key":"chapter","title":"Chapter"}]});
@@ -778,6 +850,7 @@ mod tests {
         data["edit"] = json!({"node":"chapter"});
         data["source"] =
             json!({"sourceUrl":"https://example.org/v1.pdf","sourceSha256":"a".repeat(64)});
+        data["pdfSha256"] = json!("a".repeat(64));
         data["paperIdentity"] = json!("https://doi.org/10.1216/rmj-1985-15-2-353");
         let external = build_manifest(&decode(&data), Some(&cleared), 5).unwrap();
         assert_eq!(

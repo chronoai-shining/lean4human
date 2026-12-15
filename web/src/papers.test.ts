@@ -2,6 +2,26 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { paperHref, paperReturnHref, parsePaperRoute, treePath, type PaperDirectoryRoute } from './paperRoutes.ts'
 import { watchPaperRefresh } from './usePaperRefresh.ts'
+import { archiveReading, catalogUrl } from './paperLocations.ts'
+
+test('historical PDFs bind to the public work and exact edition, never infer missing pages', () => {
+  const base = 'https://cdn.unidrop.io/paper-stage/lean4human/'
+  const sourceUrl = 'https://arxiv.org/pdf/2408.07658v1'
+  const work = {id:'A1', sourceUrl:sourceUrl+'#page=10'}
+  const entry = {authors:'Authors',sourceUrl,sha256:'a'.repeat(64),pageCount:10,license:'https://creativecommons.org/licenses/by/4.0/'}
+  const problems = ['#page=10','#page=11','', '2#page=1'].map((hash,i) =>
+    ({problemId:'p'+i,sourceUrl:sourceUrl+hash,title:'Title',status:'unproved' as const}))
+  assert.equal(catalogUrl(base,work),base+'papers/catalog/1.json')
+  const result = archiveReading(base,work,problems,{A1:entry})!
+  assert.equal(result.data.locations.length,1)
+  assert.equal(result.data.locations[0].pdf[0].page,10)
+  assert.equal(result.data.problems.length,4)
+  assert.equal(reading.parse(result.data).pdf?.url,base+'papers/'+'a'.repeat(24)+'.pdf')
+  assert.equal(archiveReading(base,work,problems,{A2:entry}),undefined)
+  assert.equal(archiveReading(base,work,problems,{A1:{...entry,sourceUrl:sourceUrl+'2'}}),undefined)
+  assert.equal(archiveReading(base,work,problems,{A1:{...entry,license:'javascript:bad'}}),undefined)
+  assert.equal(catalogUrl('https://evil.example/',work),undefined)
+})
 import { progressChanged, reviewActivity, submissionGroup, treePage } from './papers.ts'
 import { byteRange, excerpt, fragments, privateLocations, reading, rotateRect, type ReadingLocation, type Rect } from './paperLocations.ts'
 
@@ -106,8 +126,33 @@ test('one public page preserves a long relation list and unknown coverage withou
   assert.equal(treePage.safeParse(withEvidence(lean.replace('https:', 'http:'))).success, false)
   assert.equal(treePage.safeParse(withEvidence('javascript:alert(1)')).success, false)
 })
-import { moveSection, pointBatches, requestBytes, readPoints, pendingKey, resolveResults, pendingRequest,
+import { manuscriptEdits, moveSection, outlineOf, pdfDigest, pointBatches, requestBytes, readPoints, pendingKey, resolveResults, pendingRequest, snapshot,
   rememberRequest, recover, type Point } from './paperTree.ts'
+
+test('a manuscript keeps one original across sections, edits and recovered snapshots', () => {
+  const draft = { treeId:'6b17ecd029676c97f0c62451', revision:1, requestId:crypto.randomUUID(), frozen:false,
+    nodes:[{ key:'root', title:'Book', children:['a'] }, { key:'a', title:'Intro', children:[] }],
+    pins:{a:{revision:1,digest:'saved'}}, source:{sourceUrl:'https://example.com', sourceSha256:'a'.repeat(64)} }
+  const head = snapshot.parse(draft)
+  const edits = new Map([['root', 'new text'], ['a', '']])
+  assert.deepEqual(manuscriptEdits(head, edits, true), [{clearContent:true}])
+  assert.deepEqual(manuscriptEdits(head, edits, false), [{edit:{node:'a', text:undefined}}, {edit:{node:'root',text:'new text'}}])
+  const pdf = snapshot.parse({...draft, pins:{}, pdfSha256:'a'.repeat(64)})
+  assert.equal(outlineOf(pdf).pdfSha256, pdf.pdfSha256)
+  assert.deepEqual(outlineOf(pdf).source, draft.source)
+  assert.deepEqual(manuscriptEdits(pdf, new Map(), true), [{}])
+  assert.equal(snapshot.safeParse({...pdf,pdfSha256:'bad'}).success, false)
+})
+
+test('PDF selection checks the byte limit, signature and source digest', async () => {
+  const file = new File(['%PDF-1.4\n'], 'original.pdf')
+  const sha = await pdfDigest(file)
+  assert.match(sha, /^[0-9a-f]{64}$/)
+  assert.equal(await pdfDigest(file, sha), sha)
+  await assert.rejects(pdfDigest(file, '0'.repeat(64)), /pdfMismatch/)
+  await assert.rejects(pdfDigest(new File(['html'], 'fake.pdf')), /pdfError/)
+  await assert.rejects(pdfDigest(new File([new Uint8Array(12 * 1024 * 1024 + 1)], 'large.pdf')), /pdfTooLarge/)
+})
 
 test('private draft links carry only an opaque id and a pinned revision across languages', () => {
   const id = '6b17ecd029676c97f0c62451'

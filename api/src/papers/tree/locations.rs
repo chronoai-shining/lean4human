@@ -321,7 +321,11 @@ pub(in crate::papers) async fn read(
     data["treeId"] = json!(tree);
     data["revision"] = json!(q.revision);
     data["node"] = json!(q.node);
-    data["pdfUploadEnabled"] = json!(a.paper_files.enabled && !a.paper_trees_paused);
+    data["pdfUploadEnabled"] = json!(
+        a.paper_files.enabled
+            && !a.paper_trees_paused
+            && view["pins"].as_object().is_some_and(|p| p.is_empty())
+    );
     data["references"] = json!(references(&a, &view, "en", None).await?);
     if let Some(pdf) = files::reader(&a, &owner, &tree, q.revision).await? {
         data["pdf"] = pdf;
@@ -362,7 +366,9 @@ pub(in crate::papers) async fn save(
     let points = points::leaf(&a, &owner, &tree, &view, node).await?;
     let locations = json!(&input.locations);
     let refs = references(&a, &view, "en", locations.as_array().map(Vec::as_slice)).await?;
-    let pdf = if input.locations.iter().any(|l| l.pdf.is_some()) {
+    let pdf = if input.locations.iter().any(|l| l.pdf.is_some())
+        && view["pins"].as_object().is_some_and(|p| p.is_empty())
+    {
         files::reader(&a, &owner, &tree, revision).await?
     } else {
         None
@@ -423,7 +429,11 @@ pub(in crate::papers) async fn reading(
         saved["locations"].as_array().map(Vec::as_slice),
     )
     .await?;
-    let pdf = files::reader(app, owner, tree, revision).await?;
+    let pdf = if view["pins"].as_object().is_some_and(|p| p.is_empty()) {
+        files::reader(app, owner, tree, revision).await?
+    } else {
+        None
+    };
     project(view, root, node, &saved, &refs, pdf)
 }
 

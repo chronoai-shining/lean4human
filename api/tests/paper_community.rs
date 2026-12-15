@@ -153,7 +153,7 @@ async fn tree_external_scope_is_unique_across_aliases_and_new_editions_keep_old_
         "nodes":[{"key":"root","title":"Atlas","children":["a","b"],"pages":[1,20]},
                  {"key":"a","title":"A","pages":[1,10]},
                  {"key":"b","title":"B","pages":[11,20]}],
-        "source":{"sourceUrl":"https://paper.example/edition.pdf","sourceSha256":"a".repeat(64)},
+        "source":{"sourceUrl":"https://paper.example/edition.pdf","sourceSha256":"a".repeat(64)},"pdfSha256":"a".repeat(64),
         "contentLicense":"CC-BY-4.0","freeze":true
     });
     let first = expect(&app, M::POST, base, &owner(), draft.clone(), 200).await;
@@ -209,6 +209,7 @@ async fn tree_external_scope_is_unique_across_aliases_and_new_editions_keep_old_
     draft["expectedRevision"] = json!(2);
     draft["requestId"] = json!(uuid::Uuid::new_v4().to_string());
     draft["source"]["sourceSha256"] = json!("b".repeat(64));
+    draft["pdfSha256"] = json!("b".repeat(64));
     expect(&app, M::POST, base, &owner(), draft.clone(), 200).await;
     let next = expect(&peer, M::POST, &url, &owner(), submit(3, "alias"), 200).await;
     assert_ne!(next["id"], original["id"]);
@@ -237,7 +238,7 @@ async fn tree_votes_are_account_bound_and_children_cannot_approve_an_incomplete_
             "nodes":[{"key":"root","title":"Atlas","children":["a","b"],"pages":[1,100]},
                       {"key":"a","title":"Chapter A","pages":[1,40]},
                       {"key":"b","title":"Chapter B","pages":[51,100]}],
-            "source":{"sourceUrl":"https://paper.example/atlas.pdf","sourceSha256":"a".repeat(64),
+            "pdfSha256":"a".repeat(64),"source":{"sourceUrl":"https://paper.example/atlas.pdf","sourceSha256":"a".repeat(64),
                 "edition":"first","authorization":"Open access"},
             "contentLicense":"CC-BY-4.0","freeze":true
         }),
@@ -540,6 +541,7 @@ async fn private_tree_two_thousand_points_in_order_and_recoverable_batches() {
     draft["freeze"] = json!(true);
     draft["requestId"] = json!(request());
     draft["expectedRevision"] = json!(revision);
+    draft["edit"] = json!({"node":"root","text":"A collection of exercises on natural numbers."});
     let root = expect(&b, M::POST, path, &h, draft, 200).await;
     assert_eq!(root["frozen"], true);
     assert!(!root.to_string().contains("statement"));
@@ -757,7 +759,7 @@ async fn private_tree_native_point_grant_and_revocation() {
     let user = browser(&app, "author", None);
     let anon = HeaderMap::new();
     let uuid = || uuid::Uuid::new_v4().to_string();
-    let mut draft = json!({"requestId":uuid(),"expectedRevision":0,"contentLicense":"CC-BY-4.0","nodes":[{"key":"root","title":"Native statement"}]});
+    let mut draft = json!({"requestId":uuid(),"expectedRevision":0,"contentLicense":"CC-BY-4.0","nodes":[{"key":"root","title":"Native statement"}],"edit":{"node":"root","text":"Adding zero preserves a natural number."}});
     let saved = expect(&app, M::POST, base, &user, draft.clone(), 200).await;
     let id = saved["treeId"].as_str().unwrap();
     let mut point = serde_json::from_str::<Value>(include_str!("../../spec/paper-tree-cases.json"))
@@ -790,13 +792,13 @@ async fn private_tree_native_point_grant_and_revocation() {
     assert_eq!(published["points"][0]["key"], "one");
     assert_eq!(published["metrics"]["points"]["total"], 1);
     assert!(published["metrics"]["coverage"]["total"].is_null());
-    assert!(published.get("text").is_none());
+    assert_eq!(published["text"], "Adding zero preserves a natural number.");
     let work_url = format!("/api/v1/paper-works/{work}?locale=en");
     let entry = expect(&app, M::GET, &work_url, &anon, Value::Null, 200).await;
     assert_eq!(entry["trees"].as_array().unwrap().len(), 1);
     let linked = browser(&app, "citing-author", None);
     let target = format!("{work}:{id}:3:root:one");
-    let mut cited = json!({"requestId":uuid(),"expectedRevision":0,"contentLicense":"CC-BY-4.0","nodes":[{"key":"root","title":"Notes"}]});
+    let mut cited = json!({"requestId":uuid(),"expectedRevision":0,"contentLicense":"CC-BY-4.0","nodes":[{"key":"root","title":"Notes"}],"edit":{"node":"root","text":"A note on the additive identity."}});
     let copy = expect(&app, M::POST, base, &linked, cited.clone(), 200).await;
     let copy_id = copy["treeId"].as_str().unwrap();
     let mut item = point.clone();
@@ -869,7 +871,7 @@ async fn tree_rechecks_changed_premises_and_ancestors_but_keeps_a_citing_sibling
     let base = "/api/v1/account/paper-trees";
     let owner = || agent("local-revision-owner");
     let mut draft = json!({"requestId":uuid(),"expectedRevision":0,"contentLicense":"CC-BY-4.0",
-        "nodes":[{"key":"root","title":"Atlas","children":["three","eight","eleven"]},
+        "edit":{"node":"root","text":"Three related propositions."},"nodes":[{"key":"root","title":"Atlas","children":["three","eight","eleven"]},
             {"key":"three","title":"Premise"},{"key":"eight","title":"Citation"},
             {"key":"eleven","title":"Consequence"}]});
     let created = expect(&app, M::POST, base, &owner(), draft.clone(), 200).await;
@@ -1172,7 +1174,7 @@ async fn public_edition_keeps_separate_totals_after_a_local_target_is_withdrawn(
         .unwrap();
     let key = || uuid::Uuid::new_v4().to_string();
     let mut draft = json!({"requestId":key(),"expectedRevision":0,"contentLicense":"CC-BY-4.0",
-        "source":{"sourceUrl":"https://paper.example/stats.pdf","sourceSha256":"b".repeat(64)},
+        "pdfSha256":"b".repeat(64),"source":{"sourceUrl":"https://paper.example/stats.pdf","sourceSha256":"b".repeat(64)},
         "nodes":[{"key":"root","title":"Statistics book","children":["a","b","appendix"],"pages":[1,12]},
             {"key":"a","title":"First part","pages":[1,4]},
             {"key":"b","title":"Second part","pages":[5,8]},
@@ -1369,7 +1371,7 @@ async fn tree_reviewed_leaves_reuse_an_existing_problem_without_a_parent_plan() 
         .unwrap();
     let uuid = || uuid::Uuid::new_v4().to_string();
     let mut draft = json!({"requestId":uuid(),"expectedRevision":0,"contentLicense":"CC-BY-4.0",
-       "nodes":[{"key":"root","title":"Book","children":["a","b"]},{"key":"a","title":"Chapter A"},{"key":"b","title":"Chapter B"}]});
+       "edit":{"node":"root","text":"Local exercises in two chapters."},"nodes":[{"key":"root","title":"Book","children":["a","b"]},{"key":"a","title":"Chapter A"},{"key":"b","title":"Chapter B"}]});
     let created = expect(&a, M::POST, base, &author, draft.clone(), 200).await;
     let id = created["treeId"].as_str().unwrap();
     for (i, node) in ["a", "b"].iter().enumerate() {

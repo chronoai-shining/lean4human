@@ -17,6 +17,13 @@ pub(crate) fn pdf_upload(size: u64, revision: i64, authorized: bool, valid_diges
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (!(content && pdf) && (!frozen || content || pdf)),
+))]
+pub(crate) fn original(content: bool, pdf: bool, frozen: bool) -> bool {
+    !(content && pdf) && (!frozen || content || pdf)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (public && same_owner && (matches_source || !has_source)),
 ))]
 pub(crate) fn pdf_edition(

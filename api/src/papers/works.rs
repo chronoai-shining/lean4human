@@ -526,6 +526,11 @@ pub(super) async fn read(
     let (rounds, next_r) = rows(&result, "rounds", "id", round_summary)?;
     let mut value = json!({"work":work_summary(work)?,"problems":problems,"rounds":rounds,
         "nextProblemCursor":next_p,"nextRoundCursor":next_r});
+    if !app.paper_trees_paused {
+        if let Some(storage) = &app.paper_files.cdn {
+            value["paperCdn"] = json!(storage.base_url);
+        }
+    }
     if work.contains_key("treeCount") {
         let (trees, next) = rows(&result, "trees", "id", plain_row)?;
         value["trees"] = json!(trees);

@@ -14,8 +14,8 @@ type Props = {
 export function PaperReading({ data, text, copy, locale, chapterLink }: Props) {
   const [active, setActive] = useState(() => location.hash.startsWith('#location-') ? location.hash.slice(10) : '')
   const selected = data.locations.find(row => row.id === active)
-  const [pdfMode, setPdfMode] = useState(Boolean(data.pdf && (!text || selected && !selected.text || history.state?.paperPdf)))
-  const [page, setPage] = useState<number>(history.state?.paperPage ?? selected?.pdf?.[0]?.page ?? 1)
+  const pdfMode = !text && Boolean(data.pdf)
+  const [page, setPage] = useState<number>(selected?.pdf?.[0]?.page ?? history.state?.paperPage ?? data.locations[0]?.pdf?.[0]?.page ?? 1)
   const pane = useRef<HTMLDivElement>(null)
   const [compact,setCompact] = useState(false)
   const numbers = new Map(data.locations.map((row,i) => [row.id, i+1]))
@@ -31,7 +31,6 @@ export function PaperReading({ data, text, copy, locale, chapterLink }: Props) {
     if (row.id === active) document.getElementById('source-' + row.id)?.scrollIntoView({block:'center'})
   }
   useLayoutEffect(() => {
-    if (pdfMode && !data.pdf) setPdfMode(false)
     if (data.pdf && page > data.pdf.pageCount) setPage(1)
     history.replaceState({...history.state, paperPdf:pdfMode, paperPage:page},'')
   }, [pdfMode, page, data.pdf])
@@ -91,9 +90,7 @@ export function PaperReading({ data, text, copy, locale, chapterLink }: Props) {
 
   return <div className="reading-desk">
     <div className="reading-tools">
-      {text && <button aria-pressed={!pdfMode} onClick={() => setPdfMode(false)}><BookOpenText size={16} />{copy.readingText}</button>}
-      {data.pdf && <button aria-pressed={pdfMode} onClick={() => { setPdfMode(true); if (selected?.pdf?.[0] && !selected.pdf.some(p => p.page === page)) setPage(selected.pdf[0].page) }}>
-        <FileText size={16} />PDF</button>}
+      {text ? <span><BookOpenText size={16} /> {copy.readingText}</span> : pdfMode && <span><FileText size={16} /> PDF</span>}
       <strong>{copy.readingProblems} ({new Set(visible.map(row => row.problemId)).size})</strong>
     </div>
     {active && !selected && <p role="status">{copy.readingMissing}</p>}

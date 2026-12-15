@@ -253,7 +253,7 @@ pub(in crate::papers) async fn save(
     }
     let mut write:TreeWrite=serde_json::from_value(json!({"requestId":batch.request_id,"treeId":tree,"expectedRevision":current,
         "author":v["author"],"origin":v["origin"],"paperIdentity":v["paperIdentity"],"source":v["source"],"nodes":v["nodes"],
-        "contentLicense":batch.content_license})).map_err(|_|DATA)?;
+        "pdfSha256":v["pdfSha256"],"contentLicense":batch.content_license})).map_err(|_|DATA)?;
     write.freeze = false;
     let mut previous = old.get_document("manifest").map_err(|_| DATA)?.clone();
     previous.insert(

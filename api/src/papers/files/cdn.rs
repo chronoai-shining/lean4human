@@ -4,9 +4,9 @@ use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use md5::{Digest, Md5};
 
-pub(super) struct Storage {
+pub(in crate::papers) struct Storage {
     key: reqwest::header::HeaderValue,
-    base_url: String,
+    pub(in crate::papers) base_url: String,
     org: String,
 }
 
