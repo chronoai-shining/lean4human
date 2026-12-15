@@ -174,6 +174,7 @@ export const treePage = versionRef.extend({
 export type TreePage = z.infer<typeof treePage>
 export const paperWorkDetail = z.object({
   work,
+  paperCdn: z.string().optional(),
   trees: z.array(versionRef.extend({ title: text, status: text })).optional(), nextTreeCursor: text.nullish(),
   problems: z.array(z.object({ problemId: text, title: text, status: z.enum(workProblemStatuses), locator: text.nullable(), sourceUrl: sourceLink })),
   rounds: z.array(summary), nextProblemCursor: text.nullable(), nextRoundCursor: text.nullable(),

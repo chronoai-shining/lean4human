@@ -10,6 +10,7 @@
 .reading-tools, .reading-controls, .reading-pages, .reading-status { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
 .reading-tools { border-block-end: 1px solid var(--line); margin-bottom: 1rem; font-size: .95rem; }
 .reading-tools strong { margin-inline-start: auto; width: 31%; }
+.reading-tools > span { display: inline-flex; gap: .4rem; align-items: center; padding: .6rem 0; color: var(--text-accent); }
 .reading-tools button, .reading-pages button, .reading-controls button { background: none; color: var(--muted); font: inherit; padding: .5rem;
   display: inline-flex; align-items: center; gap: .4rem; border: 0; border-bottom: 2px solid transparent; }
 .reading-tools button[aria-pressed=true], .reading-pages button[aria-pressed=true] { border-color: var(--text-accent); color: var(--text-accent); }

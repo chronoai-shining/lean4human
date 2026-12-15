@@ -1,4 +1,4 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Activity, ArrowRight, ArrowUpRight, BookOpenText, Bot, ChevronRight, RefreshCw, Search } from 'lucide-react'
 import type { ZodType } from 'zod'
 import { EdgeBreakdown } from './EdgeBreakdown'
@@ -8,6 +8,7 @@ import { contributionTermsHref, dispositions, paperHref, roundStatuses, treePath
 import { countedPaperList, paperRequest, paperWorkDetail, paperWorks, reviewActivity, treePage, type EdgeCounts, type PaperWorkDetail, type TreePage } from './papers'
 import { MathText } from './MathText'
 import { PaperReading } from './PaperReading'
+import { archiveReading, catalogUrl } from './paperLocations'
 import { PublicAlias } from './PaperHistory'
 import { PaperStatus } from './PaperProgress'
 import { problemHref } from './problems'
@@ -415,6 +416,39 @@ function TreeSection({ data, route, locale, copy }: Props & { data: TreePage; ro
     </div>
   </article>
 }
+function WorkPdf({work, paperCdn = '', problems, locale, copy}: PaperWorkDetail & Props) {
+  const url = catalogUrl(paperCdn,work)
+  const [catalog,setCatalog] = useState<{url:string;entries:unknown}>()
+  const [selected,setSelected] = useState('')
+  useEffect(() => {
+    if (!url) return
+    const controller = new AbortController()
+    fetch(url,{signal:controller.signal,credentials:'omit',referrerPolicy:'no-referrer',redirect:'error'})
+      .then(r => r.ok ? r.json() : null)
+      .then(entries => { if (!controller.signal.aborted) setCatalog({url,entries}) })
+      .catch(() => { if (!controller.signal.aborted) setCatalog(undefined) })
+    return () => controller.abort()
+  },[url])
+  if (!catalog || catalog.url !== url) return null
+  const urls = new Set([work.sourceUrl,...problems.map(p => p.sourceUrl)].map(url => url?.split('#')[0]))
+  const files = [...urls].flatMap(sourceUrl => {
+    const file = archiveReading(paperCdn,{id:work.id,sourceUrl},problems,catalog.entries)
+    return file ? [file] : []
+  })
+  const source = files.find(f => f.sourceUrl === selected) ?? files[0]
+  if (!source) return null
+  return <>
+    {files.length > 1 && <label>PDF <select value={source.sourceUrl} onChange={event => setSelected(event.target.value)}>
+      {files.map(f => <option key={f.sourceUrl} value={f.sourceUrl}>{f.sourceUrl}</option>)}
+    </select></label>}
+    <p>{source.authors} · <a href={source.sourceUrl} target="_blank" rel="noreferrer">{copy.original} ↗</a> · <a href={source.license} target="_blank" rel="noreferrer">
+      {source.license.replace('https://creativecommons.org/','CC ').replace('licenses/','').replace('publicdomain/','').replace(/\/$/,'').replace('/',' ').toUpperCase()} ↗</a>
+    </p>
+    <PaperReading key={source.data.pdf.sha256} data={source.data} copy={copy} locale={locale}
+      chapterLink={location.pathname + location.search} />
+  </>
+}
+
 export function WorkDetail({ route, locale, copy }: Props & { route: Route<'work'> }) {
   const params = new URLSearchParams({ locale })
   if (route.treeCursor) params.set('treeCursor', route.treeCursor)
@@ -429,6 +463,7 @@ export function WorkDetail({ route, locale, copy }: Props & { route: Route<'work
       <p><a href={paperHref(locale, { draft: { treeId: 'new' } })}>{copy.draftNew}</a></p>
       {!data.work.identityConfirmed && <p>{copy.sourceUnconfirmed}</p>}
       {data.work.sourceUrl && <a href={data.work.sourceUrl} target="_blank" rel="noopener noreferrer">{copy.original} ↗</a>}
+      <WorkPdf {...data} locale={locale} copy={copy} />
       <p>{copy.workCredit}{' '}<a href={contributionTermsHref(locale)}>{copy.contributionTerms}</a></p>
       {Boolean(data.trees?.length || route.treeCursor) && <section className="paper-records" id="work-trees">
         <h2>{copy.treeVersions}</h2>
