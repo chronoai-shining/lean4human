@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { BookOpenText, Check, ChevronDown, ChevronRight, ChevronUp, FilePlus2, Lock, Plus, Save, Scissors, Trash2, Undo2 } from 'lucide-react'
+import { BookOpenText, Check, ChevronDown, ChevronRight, ChevronUp, FilePlus2, FileText, FolderOpen, Lock, Plus, Save, Scissors, Trash2, Undo2 } from 'lucide-react'
 import { z } from 'zod'
 import type en from './messages/en/papers.json'
 import type { Locale } from './locale'
@@ -7,8 +7,9 @@ import { contributionTermsHref, paperHref, type PaperRoute } from './paperRoutes
 import { paperRequest } from './papers'
 import { MathText } from './MathText'
 import { PaperLocationEditor } from './PaperLocationEditor'
+import { PaperPdf } from './PaperPdf'
 import {
-  base, descendants, forms, heads, limit, moveSection, outlineOf, pendingRequest, pointBatches, readChapter,
+  base, descendants, forms, heads, limit, manuscriptEdits, moveSection, outlineOf, pdfDigest, pendingRequest, pointBatches, readChapter,
   recover, rememberRequest, requestBytes, resolveResults, snapshot, treeId,
   type Batch, type Outline, type Point, type Section, type Snapshot, type TreeWrite,
 } from './paperTree'
@@ -133,6 +134,10 @@ function Editor({ locale, subject, copy, route }: Props) {
   const pinned = Boolean(route.revision)
   const [head, setHead] = useState<Snapshot>()
   const [outline, setOutline] = useState(initial)
+  const [pdfMode, setPdfMode] = useState(false)
+  const [local, setLocal] = useState<{ file: File; sha256: string }>()
+  const [previewed, setPreviewed] = useState<File>()
+  const [page, setPage] = useState(1)
   const [active, setActive] = useState('root')
   const [original, setOriginal] = useState('')
   const [texts, setTexts] = useState(new Map<string, string>())
@@ -149,10 +154,13 @@ function Editor({ locale, subject, copy, route }: Props) {
   const [unknown, setUnknown] = useState<Write>()
   const [retry, setRetry] = useState(0)
   const body = useRef<HTMLTextAreaElement>(null)
+  const picker = useRef<HTMLInputElement>(null)
   const alive = useRef(new AbortController())
   function show(chapter: Chapter) {
     setHead(chapter.data)
     setOutline(outlineOf(chapter.data))
+    setPdfMode(Boolean(chapter.data.pdfSha256))
+    setLocal(prev => prev?.sha256 === chapter.data.pdfSha256 ? prev : undefined)
     setOriginal(chapter.data.material?.text ?? '')
     setRows(chapter.rows)
   }
@@ -176,19 +184,23 @@ function Editor({ locale, subject, copy, route }: Props) {
   const index = parent?.children.indexOf(active) ?? -1
   const blocked = descendants(nodes, active)
   const isLeaf = !node.children.length
-  const text = texts.get(active) ?? original
-  const dirty = !head || texts.size > 0 || JSON.stringify(outline) !== JSON.stringify(outlineOf(head))
+  const text = pdfMode ? '' : texts.get(active) ?? original
+  const hasText = Boolean(head && Object.keys(head.pins).length)
+  const pdfSha256 = pdfMode ? local?.sha256 ?? outline.pdfSha256 : undefined
+  const manuscript = outlineOf({ ...outline, pdfSha256 })
+  const dirty = !head || texts.size > 0 || (pdfMode && hasText)
+    || JSON.stringify(manuscript) !== JSON.stringify(outlineOf(head))
   const changed = dirty || edits.size > 0
   const hasPoints = rows.length > 0 || edits.size > 0
   const items = new Map(rows.map(row => [row.key, row]))
   for (const [key, point] of edits) items.set(key, point)
   const preview = items.get(previewKey) ?? items.values().next().value
   const saved = head?.revision ?? 0
-  const missing = !text.trim() && !outline.source && !hasPoints && isLeaf
-  const parts = Array.from(texts, ([node, value]) => ({ node, text: value || undefined })).reverse()
-  const saves: TreeWrite[] = dirty ? (parts.length ? parts : [undefined]).map((edit, i) => ({
-    ...outlineOf(outline), treeId: head?.treeId, expectedRevision: saved + i, requestId: crypto.randomUUID(),
-    freeze: false, contentLicense: licensed ? 'CC-BY-4.0' : undefined, edit,
+  const missing = !text.trim() && !(pdfMode && outline.source) && !hasPoints && isLeaf
+  const awaitingPreview = pdfMode && local && local.file !== previewed
+  const saves: TreeWrite[] = dirty ? manuscriptEdits(head, texts, pdfMode).map((part, i) => ({
+    ...manuscript, treeId: head?.treeId, expectedRevision: saved + i, requestId: crypto.randomUUID(),
+    freeze: false, contentLicense: licensed ? 'CC-BY-4.0' : undefined, ...part,
   })) : []
   let batches: Batch[] = []
   let issue = ''
@@ -197,6 +209,20 @@ function Editor({ locale, subject, copy, route }: Props) {
   if (saves.some(s => requestBytes({ ...s, treeId: s.expectedRevision > 0 ? s.treeId ?? '0'.repeat(24) : undefined }) > limit)
     || items.size > 512 || requestBytes({ node, text, points: Array.from(items.values()) }) > limit) issue = copy.draftLimit
   if (nodes.some(n => n.pages && (n.pages[0] <= 0 || n.pages[1] < n.pages[0]))) issue = copy.draftRange
+  if (pdfMode && !pdfSha256) issue = copy.draftFileNeeded
+  if (pdfSha256 && outline.source && outline.source.sourceSha256 !== pdfSha256) issue = copy.pdfMismatch
+
+  async function selectFile(file: File) {
+    setBusy(true)
+    setMessage('')
+    setError('')
+    try {
+      const sha256 = await pdfDigest(file, outline.source?.sourceSha256)
+      setPage(1)
+      setLocal({ file, sha256 })
+    } catch (err) { setError(diagnostic(copy, err)) }
+    finally { setBusy(false) }
+  }
 
   useEffect(() => {
     if ((!changed && !editingLocations) || pinned || (!head && outline === initial && !texts.size && !edits.size)) return
@@ -248,6 +274,7 @@ function Editor({ locale, subject, copy, route }: Props) {
   }
   async function save(freeze: boolean, resume?: Write, replay = false) {
     if (busy) return
+    if (!resume && pdfMode && (hasText || texts.size) && !window.confirm(copy.draftReplaceText)) return
     setBusy(true)
     setError('')
     setMessage('')
@@ -256,7 +283,7 @@ function Editor({ locale, subject, copy, route }: Props) {
     const signal = alive.current.signal
     try {
       const operations: Write[] = resume ? [resume] : freeze ? [{
-        ...outlineOf(outline), treeId: head?.treeId, expectedRevision: saved, requestId: crypto.randomUUID(),
+        ...manuscript, treeId: head?.treeId, expectedRevision: saved, requestId: crypto.randomUUID(),
         freeze: true, contentLicense: 'CC-BY-4.0',
       }] : [...saves, ...batches]
       const confirmed = new Map(rows.map(row => [row.key, row]))
@@ -285,9 +312,17 @@ function Editor({ locale, subject, copy, route }: Props) {
           setRejected(new Map(failures))
         } else {
           const next = snapshot.parse(data)
-          if (next.requestId !== request.requestId || (latest && latest.treeId !== next.treeId)) throw new Error('pending')
+          if (next.requestId !== request.requestId || (latest && latest.treeId !== next.treeId)
+            || (next.pdfSha256 ?? undefined) !== request.pdfSha256) throw new Error('pending')
           latest = next
           setOutline(outlineOf(next))
+          if (next.pdfSha256) {
+            setTexts(new Map())
+            setOriginal('')
+          } else {
+            setLocal(undefined)
+            setPreviewed(undefined)
+          }
           const edit = request.edit
           if (edit) {
             setTexts(prev => { const values = new Map(prev); values.delete(edit.node); return values })
@@ -382,14 +417,39 @@ function Editor({ locale, subject, copy, route }: Props) {
             </label>)}
             {head?.source && head.source.sourceSha256 !== outline.source?.sourceSha256 && <p role="status">{copy.draftSourceChanged}</p>}
           </details>
-          {(!pinned || text) && <label>{isLeaf ? copy.draftBody : copy.draftIntro}
+          <div className="draft-original">
+            <strong>{copy.draftOriginal}</strong>
+            <div role="group" aria-label={copy.draftOriginal}>
+              <button aria-pressed={!pdfMode} onClick={() => { setPdfMode(false); setError(''); setMessage('') }}>
+                <BookOpenText size={16} />{copy.readingText}</button>
+              <button aria-pressed={pdfMode} onClick={() => { setPdfMode(true); setError(''); setMessage('') }}>
+                <FileText size={16} />PDF</button>
+            </div>
+          </div>
+          {pdfMode ? <>
+            {!pinned && <div className="draft-tools">
+              <button onClick={() => picker.current?.click()}><FolderOpen size={16} />{copy.pdfPreview}</button>
+              <input ref={picker} hidden type="file" accept="application/pdf,.pdf" onChange={e => {
+                const file = e.target.files?.[0]
+                e.target.value = ''
+                if (file) void selectFile(file)
+              }} />
+              {local && <strong>{local.file.name}</strong>}
+            </div>}
+            {pdfSha256 && <small><span>SHA‑256</span><code>{pdfSha256}</code></small>}
+            {!pinned && (changed || !head?.frozen) && <small>{copy.draftPdfLocal}</small>}
+          </> : (!pinned || text) && <label>{isLeaf ? copy.draftBody : copy.draftIntro}
             <textarea ref={body} rows={8} value={text} onChange={e => setTexts(new Map(texts).set(active, e.target.value))} />
           </label>}
           {!pinned && !hasPoints && text && <button onClick={() => add(body.current?.selectionStart ?? text.length)}>
             <Scissors size={15} />{copy.draftSplit}</button>}
         </fieldset>
+        {pdfMode && local && (changed || !head?.frozen) && <PaperPdf key={local.sha256} file={local.file} onPreview={setPreviewed}
+          copy={copy} page={page} changePage={setPage} positions={[]} active="" select={() => {}} numbers={new Map()} />}
         {!pinned && head && (changed ? <small>{copy.locationsReady}</small>
-          : <PaperLocationEditor key={head.revision + ':' + active} node={active} head={head} rows={rows}
+          : (pdfMode ? head.frozen && head.pdfSha256 : Boolean(text)) && <PaperLocationEditor
+            key={head.revision + ':' + active + ':' + pdfMode + ':' + local?.sha256}
+            node={active} head={head} rows={rows} pdfMode={pdfMode} file={pdfMode ? local?.file : undefined}
             subject={subject} copy={copy} text={text} onDirty={setEditingLocations} />)}
         <section className="draft-preview">
           <h2>{copy.draftPreview}</h2>
@@ -409,7 +469,7 @@ function Editor({ locale, subject, copy, route }: Props) {
           </>}
           {!isLeaf && <ol>{node.children.map(key => <li key={key}><button onClick={() => select(key)}>
             {nodes.find(n => n.key === key)?.title || copy.draftUntitled}</button></li>)}</ol>}
-          {missing && <p>{copy.draftNoMaterial}</p>}
+          {missing && <p>{pdfMode ? copy.draftPdfReview : copy.draftNoMaterial}</p>}
         </section>
         {isLeaf && <fieldset disabled={pinned || editingLocations}>
           <h2>{copy.draftPoints} · {items.size}/512</h2>
@@ -434,11 +494,12 @@ function Editor({ locale, subject, copy, route }: Props) {
             {' · '}{b.points.length} · {requestBytes(b)} {copy.draftBytes}</small>)}
           {issue && <p role="alert">{issue}</p>}
           <div className="draft-tools">
-            <button className="primary-button" disabled={!changed || Boolean(issue) || (edits.size > 0 && !licensed)} onClick={() => save(false)}>
+            <button className="primary-button" disabled={!changed || awaitingPreview || Boolean(issue) || (edits.size > 0 && !licensed)} onClick={() => save(false)}>
               <Save size={16} />{copy.draftSave}</button>
-            <button disabled={changed || editingLocations || !licensed || Boolean(head?.frozen)} onClick={() => save(true)}>
+            <button disabled={changed || awaitingPreview || editingLocations || !licensed || Boolean(issue) || (!pdfSha256 && !hasText) || Boolean(head?.frozen)} onClick={() => save(true)}>
               <Lock size={16} />{copy.draftFreeze}</button>
           </div>
+          {!changed && !head?.frozen && !pdfSha256 && !hasText && <small>{copy.draftMissingOriginal}</small>}
         </div>}
         {head?.frozen && !changed && <Review key={active + ':' + saved} node={active} version={head}
           subject={subject} copy={copy} locale={locale} />}
@@ -466,7 +527,7 @@ function Editor({ locale, subject, copy, route }: Props) {
           setRemote(undefined)
           setError('')
         }}>{copy.draftReload}</button>
-        {texts.size > 0 && !edits.size && Array.from(texts.keys()).every(key => remote.data.nodes.some(n => n.key === key))
+        {texts.size > 0 && !pdfMode && !remote.data.pdfSha256 && !edits.size && Array.from(texts.keys()).every(key => remote.data.nodes.some(n => n.key === key))
           && <button onClick={() => { show(remote); setRemote(undefined); setError('') }}>{copy.draftAdopt}</button>}
       </div>
     </section>}

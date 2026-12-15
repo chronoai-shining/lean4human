@@ -7,13 +7,14 @@ type Props = {
   source?: string; file?: File; copy: Record<string, string>; page: number; changePage: (n: number) => void
   positions: Position[]; active: string; numbers: Map<string,number>; select: (id: string) => void
   draw?: (page: number, box: Rect) => void
+  onPreview?: (file: File) => void
 }
 
 function style([x,y,r,b]: Rect) {
   return {left: x*100 + '%', top: y*100 + '%', width: (r-x)*100 + '%', height: (b-y)*100 + '%'}
 }
 
-export function PaperPdf({source, file, copy, page, changePage, positions, active, numbers, select, draw}: Props) {
+export function PaperPdf({source, file, copy, page, changePage, positions, active, numbers, select, draw, onPreview}: Props) {
   const [doc, setDoc] = useState<PDFDocumentProxy>()
   const [failed, setFailed] = useState(false)
   const [ready, setReady] = useState(false)
@@ -68,11 +69,15 @@ export function PaperPdf({source, file, copy, page, changePage, positions, activ
       node.height = Math.floor(viewport.height)
       task = sheet.render({ canvas:node, viewport })
       await task.promise
-      if (!disposed) { setRotation(rotation); setReady(true) }
+      if (!disposed) {
+        setRotation(rotation)
+        setReady(true)
+        if (file) onPreview?.(file)
+      }
     }
     render(doc).catch(() => { if (!disposed) setFailed(true) })
     return () => { disposed = true; task?.cancel() }
-  }, [doc, page, turn, scale])
+  }, [doc, page, turn, scale, file, onPreview])
   function coords(e: PointerEvent<HTMLCanvasElement>): [number, number] {
     const b = e.currentTarget.getBoundingClientRect()
     const fit = (n: number) => Math.max(0, Math.min(1,n))
