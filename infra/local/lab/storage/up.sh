@@ -25,7 +25,10 @@ update=$(printf '%s\n' "$config" | jq -ec '
     else .version+=1 | .settings.electionTimeoutMillis=3000 | .settings.heartbeatIntervalMillis=500 |
         {replSetReconfig:.,maxTimeMS:20000} end')
 if [ "$update" != '"configured"' ]; then
-    confirmed=$(mongo_command "$mongo_uri" admin "$update")
+    confirmed=$(mongo_command "$mongo_uri" admin "EJSON.deserialize($update)") || {
+        printf '%s\n' "$confirmed" >&2
+        exit 1
+    }
     printf '%s\n' "$confirmed" | jq -e '.ok==1'
     mongo_command "$mongo_uri" admin '{"replSetGetConfig":1}' |
         jq -e '.config.settings | .electionTimeoutMillis==3000 and .heartbeatIntervalMillis==500'
