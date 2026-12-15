@@ -1,0 +1,47 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  generateName: contracts-
+  labels:
+    app.kubernetes.io/name: contracts
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 1200
+  automountServiceAccountToken: false
+  nodeSelector: {lab-role: worker}
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 999
+    runAsGroup: 999
+    fsGroup: 999
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: mongo
+      image: mongo:7.0.34@sha256:c1a84ab5d0c17deed1e0dba1d24bd7c76e5c7b281145fe536911939b1551754c
+      command: [mongod, --bind_ip, 127.0.0.1, --wiredTigerCacheSizeGB, "0.25"]
+      securityContext: &safe
+        allowPrivilegeEscalation: false
+        capabilities: {drop: [ALL]}
+      resources:
+        requests: {cpu: 500m, memory: 512Mi}
+        limits: {cpu: "2", memory: 1Gi}
+      env: [{name: HOME, value: /tmp}]
+      readinessProbe:
+        exec: {command: [mongosh, --quiet, --norc, --eval, 'db.adminCommand({ping:1}).ok']}
+        timeoutSeconds: 5
+        periodSeconds: 10
+      volumeMounts: [{name: mongo, mountPath: /data/db}]
+    - name: redis
+      image: redis:8.6.2-alpine@sha256:c5e375abb885e6b2021c0377879e4890bf76f9065b8922ffc113f2b226b9fc17
+      # replay::tests expects a persistent primary with no replica to ACK WAITAOF.
+      command: [redis-server, --bind, 127.0.0.1, --appendonly, "yes", --appendfsync, always, --maxmemory-policy, noeviction]
+      securityContext: *safe
+      resources:
+        requests: {cpu: 250m, memory: 64Mi}
+        limits: {cpu: "1", memory: 256Mi}
+      readinessProbe:
+        exec: {command: [redis-cli, -e, ping]}
+      volumeMounts: [{name: redis, mountPath: /data}]
+  volumes:
+    - {name: mongo, emptyDir: {sizeLimit: 2Gi}}
+    - {name: redis, emptyDir: {sizeLimit: 256Mi}}

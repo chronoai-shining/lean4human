@@ -2,6 +2,16 @@
 set -eu
 umask 077
 common=$(git rev-parse --path-format=absolute --git-common-dir)
+case ${1:-up} in
+    lab-selftest)
+        sh infra/local/lab/test.sh
+        sh infra/local/lab/identity/test.sh
+        sh infra/local/lab/network/test.sh
+        exec sh infra/local/lab/storage/test.sh ;;
+    lab-*)
+        mkdir -p "$common/lean4human/reliability"
+        exec lockf -t 0 "$common/lean4human/reliability/run.lock" sh infra/local/lab/lab.sh "${1#lab-}" ;;
+esac
 export L4H_STATE="$common/lean4human/dev-cluster/docker"
 export COMPOSE_FILE="$PWD/infra/local/compose.yaml" COMPOSE_PROJECT_NAME=lean4human-local
 mkdir -p "$L4H_STATE/keys"

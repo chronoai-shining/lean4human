@@ -2,6 +2,8 @@
   "schema_version": 2,
   "status": "active",
   "owners": [
+    "lab-load",
+    "lab-load-tests",
     "host",
     "web",
     "web-tests",
@@ -472,6 +474,62 @@
       "test_groups": {
         "api-tests": "execute",
         "rust-contract-inventory": "rust_contract_inventory"
+      }
+    },
+    {
+      "id": "lab-load",
+      "kind": "production",
+      "root": "infra/local/lab/load",
+      "language": "rust",
+      "test_project": "lab-load-tests",
+      "actions": {
+        "build": {
+          "operation": "build.lab-load",
+          "tool": "rustup",
+          "argv": [
+            "run", "--install", "1.97.0", "cargo", "build", "--locked",
+            "--manifest-path", "infra/local/lab/load/Cargo.toml",
+            "--target-dir", ".chrono-harness/state/lab-load/cargo"
+          ]
+        },
+        "rust_contracts": {
+          "operation": "validate.lab-load-rust-contracts",
+          "tool": "chrono-judge-registration",
+          "argv": ["rust-contracts", ".chrono-harness/config.json", "lab-load"]
+        },
+        "verify_policy": {
+          "operation": "verify.lab-load",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib", "--no-cheating", "--no-external-by-default",
+            "--num-threads", "2", "--output-json", "--compile",
+            "--emit=link=.chrono-harness/state/verify.lab-load.rlib,dep-info=.chrono-harness/state/verify.lab-load.rlib.d",
+            "infra/local/lab/load/src/policy.rs",
+            "-o", ".chrono-harness/state/verify.lab-load.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.04.24.f8e1704",
+            "commit": "f8e17045c4ac17a02e566b8997070f2eecc255be"
+          }
+        }
+      }
+    },
+    {
+      "id": "lab-load-tests",
+      "kind": "test",
+      "language": "rust",
+      "tests_for": "lab-load",
+      "actions": {
+        "execute": {
+          "operation": "test.lab-load",
+          "tool": "rustup",
+          "argv": [
+            "run", "--install", "1.97.0", "cargo", "test", "--locked",
+            "--manifest-path", "infra/local/lab/load/Cargo.toml",
+            "--target-dir", ".chrono-harness/state/lab-load/cargo"
+          ]
+        }
       }
     },
     {

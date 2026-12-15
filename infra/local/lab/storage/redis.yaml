@@ -1,0 +1,250 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: redis
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: redis}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: redis}
+      ports: [{port: 6379}, {port: 26379}]
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: redis-router}
+      ports: [{port: 6379}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-nodes
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: {app.kubernetes.io/name: redis}
+  ports:
+    - {name: redis, port: 6379}
+    - {name: sentinel, port: 26379}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis
+spec:
+  serviceName: redis-nodes
+  replicas: 3
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels: {app.kubernetes.io/name: redis}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: redis}
+    spec:
+      serviceAccountName: lab-storage
+      nodeSelector: {lab-role: worker}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels: {app.kubernetes.io/name: redis}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        fsGroup: 999
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: redis
+          image: &image redis:8.6.2-alpine@sha256:c5e375abb885e6b2021c0377879e4890bf76f9065b8922ffc113f2b226b9fc17
+          securityContext: &security
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          volumeMounts: &volumes [{name: data, mountPath: /data}]
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          ports: [{containerPort: 6379}]
+          # Sentinel rewrites both configs on promotion. Reuse them across restarts.
+          command: [sh, -ec]
+          args:
+            - |
+              cd /data
+              if [ ! -s redis.conf ]; then
+                {
+                  echo "replica-announce-ip $HOSTNAME.redis-nodes.l4h-lab.svc.cluster.local"
+                  if [ "$HOSTNAME" != redis-0 ]; then
+                    echo "replicaof redis-0.redis-nodes.l4h-lab.svc.cluster.local 6379"
+                  fi
+                } >redis.new
+                mv redis.new redis.conf
+              fi
+              exec redis-server /data/redis.conf --bind 0.0.0.0 --protected-mode no \
+                --appendonly yes --appendfsync always --maxmemory-policy noeviction \
+                --maxmemory 512mb --min-replicas-to-write 1 --min-replicas-max-lag 3
+          livenessProbe:
+            tcpSocket: {port: 6379}
+            periodSeconds: 10
+            failureThreshold: 9
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -ec
+                - |
+                  state=$(redis-cli -e --raw info replication)
+                  case "$state" in
+                    *role:master*) echo "$state" | grep -q '^connected_slaves:2' ;;
+                    *role:slave*) echo "$state" | grep -q '^master_link_status:up' ;;
+                    *) exit 1 ;;
+                  esac
+            periodSeconds: 3
+            timeoutSeconds: 2
+            failureThreshold: 1
+        - name: sentinel
+          image: *image
+          securityContext: *security
+          volumeMounts: *volumes
+          resources:
+            requests: {cpu: 25m, memory: 32Mi}
+            limits: {cpu: 300m, memory: 96Mi}
+          ports: [{containerPort: 26379}]
+          command: [sh, -ec]
+          args:
+            - |
+              cd /data
+              if [ ! -s sentinel.conf ]; then
+                printf '%s\n' \
+                  'port 26379' 'bind 0.0.0.0' 'protected-mode no' \
+                  'sentinel resolve-hostnames yes' 'sentinel announce-hostnames yes' \
+                  "sentinel announce-ip $HOSTNAME.redis-nodes.l4h-lab.svc.cluster.local" \
+                  'sentinel monitor lab redis-0.redis-nodes.l4h-lab.svc.cluster.local 6379 2' \
+                  'sentinel down-after-milliseconds lab 5000' \
+                  'sentinel failover-timeout lab 30000' >sentinel.new
+                mv sentinel.new sentinel.conf
+              fi
+              exec redis-server /data/sentinel.conf --sentinel
+          livenessProbe:
+            tcpSocket: {port: 26379}
+            periodSeconds: 10
+          readinessProbe:
+            exec:
+              command: [redis-cli, -e, -p, "26379", SENTINEL, CKQUORUM, lab]
+            periodSeconds: 3
+            timeoutSeconds: 2
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        storageClassName: local-path
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: {storage: 2Gi}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: redis-router
+data:
+  haproxy.cfg: |
+    global
+      maxconn 4096
+    defaults
+      mode tcp
+      timeout connect 2s
+      timeout client 1h
+      timeout server 1h
+      timeout check 1s
+    resolvers service_dns
+      parse-resolv-conf
+      hold valid 5s
+    frontend redis
+      bind :6379
+      tcp-request connection reject unless { nbsrv(writer) eq 1 }
+      default_backend writer
+    frontend health
+      mode http
+      bind :8080
+      monitor-uri /ready
+      monitor fail unless { nbsrv(writer) eq 1 }
+    backend writer
+      option tcp-check
+      tcp-check connect
+      tcp-check send INFO\ replication\r\n
+      tcp-check expect string role:master
+      tcp-check expect rstring connected_slaves:[12]
+      tcp-check send QUIT\r\n
+      tcp-check expect string +OK
+      default-server check inter 1s fall 2 rise 4 on-marked-down shutdown-sessions resolvers service_dns init-addr libc,none
+      server r0 redis-0.redis-nodes.l4h-lab.svc.cluster.local:6379
+      server r1 redis-1.redis-nodes.l4h-lab.svc.cluster.local:6379
+      server r2 redis-2.redis-nodes.l4h-lab.svc.cluster.local:6379
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: redis-router
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: redis-router}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - {key: app.kubernetes.io/name, operator: In, values: [api, redis, lab-overload]}
+      ports: [{port: 6379}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+spec:
+  selector: {app.kubernetes.io/name: redis-router}
+  ports: [{name: redis, port: 6379}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis-router
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app.kubernetes.io/name: redis-router}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: redis-router}
+    spec:
+      serviceAccountName: lab-storage
+      nodeSelector: {lab-role: worker}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels: {app.kubernetes.io/name: redis-router}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 99
+        seccompProfile: {type: RuntimeDefault}
+      volumes:
+        - name: config
+          configMap: {name: redis-router}
+      containers:
+        - name: proxy
+          image: haproxy:3.2.5-alpine@sha256:8007effce89a08af0236b9529a0daab5b8b36fa939f4162f28201f1bf8731dbf
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: config, mountPath: /usr/local/etc/haproxy, readOnly: true}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          ports: [{containerPort: 6379}, {containerPort: 8080}]
+          readinessProbe:
+            httpGet: {path: /ready, port: 8080}
+            periodSeconds: 2
+          livenessProbe:
+            tcpSocket: {port: 6379}
+            periodSeconds: 10

@@ -35,6 +35,8 @@ mise trust
 mise run app-dev
 ```
 
+For isolated multi-node load and recovery exercises on Apple Silicon, see the [local reliability lab](docs/reliability-lab.zh.md).
+
 Open <http://localhost:5173>. The task builds a development image and sets up [local NyxID](http://localhost:3000), two accounts and an OAuth client. Vite distributes HTTP requests and WebSocket connections across ports 3001, 3002 and 3003. Rerun after Rust changes. `mise run app-dev check` starts the cluster, checks both accounts, runs concurrent requests and stops and restores replica B. `mise run app-dev down` stops the project and keeps its data.
 
 Run one worktree at a time. Docker volumes keep databases and signing keys. The OAuth settings and test accounts live under `$(git rev-parse --path-format=absolute --git-common-dir)/lean4human/dev-cluster/docker`. Keep the initial NyxID administrator (`keys/account.json`) and regular user (`keys/second.json`) private. An optional `context` file in that directory selects the local Docker context. [Local cluster checks](docs/deployment.md#local-cluster-checks)

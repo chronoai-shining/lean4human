@@ -3,8 +3,19 @@
 set +x
 set -eu
 umask 077
+nyx=http://localhost:13921
+site=http://localhost:5173
+transfer() { curl -q --noproxy '*' "$@"; }
+case ${1:-compose} in
+    compose) ;;
+    lab)
+        . infra/local/lab/identity/https.sh
+        transfer() { lab_curl "$@"; }
+        ;;
+    *) exit 2 ;;
+esac
 cd "${L4H_STATE:?missing cluster state}"
-base=http://localhost:13921/api/v1
+base=$nyx/api/v1
 work=$(mktemp -d ./setup.XXXXXX)
 trap 'rm -rf "$work"' EXIT
 trap 'exit 130' HUP INT TERM
@@ -12,12 +23,12 @@ trap 'exit 130' HUP INT TERM
 post() {
     path=$1
     shift
-    curl -q --noproxy '*' -fsS --max-time 15 -H 'Content-Type: application/json' "$@" "$base/$path"
+    transfer -fsS --max-time 15 -H 'Content-Type: application/json' "$@" "$base/$path"
 }
 
 account() {
     if [ -s "keys/$1.json" ]; then
-        status=$(curl -q --noproxy '*' -sS --max-time 15 -H 'Content-Type: application/json' \
+        status=$(transfer -sS --max-time 15 -H 'Content-Type: application/json' \
             --data-binary "@keys/$1.json" -o "$work/login" -w '%{http_code}' "$base/auth/login")
         case $status in
             200) return ;;
@@ -41,11 +52,12 @@ account() {
 account account
 jq -er '.access_token | select(length>0) | "Authorization: Bearer " + .' "$work/login" >"$work/header"
 account second
-post developer/oauth-clients -H "@$work/header" -o "$work/client" --data '{
+jq -n --arg callback "$site/api/auth/nyxid/callback" '{
   "name":"Lean4Human local", "client_type":"confidential", "allowed_scopes":["openid","profile"],
-  "redirect_uris":["http://localhost:5173/api/auth/nyxid/callback"],
+  "redirect_uris":[$callback],
   "delegation_scopes":"", "broker_capability_enabled":false
-}'
+}' >"$work/config"
+post developer/oauth-clients -H "@$work/header" -o "$work/client" --data-binary "@$work/config"
 openssl rand -base64 32 >"$work/session"
 jq -er --rawfile session "$work/session" '
     select(.id and .client_secret) |

@@ -44,6 +44,10 @@
         ],
         "report_path": ".chrono-harness/state/web/check.json"
       },
+      "lab-load": {
+        "tests": ["test:lab-load-tests"],
+        "report_path": ".chrono-harness/state/lab-load/check.json"
+      },
       "deploy-spec": {
         "tests": [
           "test:deploy-spec-tests"

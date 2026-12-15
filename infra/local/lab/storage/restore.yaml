@@ -1,0 +1,37 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  generateName: mongo-restore-
+  labels: {app.kubernetes.io/name: mongo-restore}
+spec:
+  serviceAccountName: lab-storage
+  nodeSelector: {lab-role: worker}
+  restartPolicy: Never
+  activeDeadlineSeconds: 240
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 999
+    fsGroup: 999
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: restore
+      image: mongo:7.0.34@sha256:c1a84ab5d0c17deed1e0dba1d24bd7c76e5c7b281145fe536911939b1551754c
+      command: [mongod, --bind_ip, 127.0.0.1, --wiredTigerCacheSizeGB, "0.25"]
+      env:
+        - {name: HOME, value: /tmp}
+        - {name: MONGOSH_DISABLE_TELEMETRY, value: "1"}
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: {drop: [ALL]}
+      resources:
+        requests: {cpu: 100m, memory: 512Mi}
+        limits: {cpu: "1", memory: 1200Mi}
+      readinessProbe:
+        exec:
+          command: [mongosh, --quiet, --norc, --eval, "db.adminCommand({ping:1})"]
+        periodSeconds: 10
+        timeoutSeconds: 8
+      volumeMounts: [{name: restore, mountPath: /data/db}]
+  volumes:
+    - name: restore
+      emptyDir: {sizeLimit: 1Gi}
