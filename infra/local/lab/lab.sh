@@ -77,6 +77,7 @@ start_cluster() {
     kubectl get nodes -o json | jq -e '
         (.items|length)==4 and ([.items[]|select(.metadata.labels["lab-role"]=="worker")]|length)==3'
     kubectl rollout status -n kube-system deploy/metrics-server --timeout=180s
+    kubectl wait --for=condition=Available apiservice/v1beta1.metrics.k8s.io --timeout=120s
     kubectl wait -n kube-system deploy/traefik --for=create --timeout=180s
     kubectl rollout status -n kube-system deploy/traefik --timeout=180s
     kubectl top nodes
@@ -90,7 +91,8 @@ check_context() {
 
 check_namespace() {
     uid=$(cat "$LAB_STATE/uid")
-    [ -n "$uid" ] && [ "$(kubectl get ns l4h-lab -o jsonpath='{.metadata.uid}:{.metadata.labels.lab}')" = "$uid:lean4human" ] ||
+    current=$(kubectl get ns l4h-lab -o jsonpath='{.metadata.uid}:{.metadata.labels.lab}') || fail 'cannot verify namespace'
+    [ -n "$uid" ] && [ "$current" = "$uid:lean4human" ] ||
         fail 'namespace changed'
 }
 
