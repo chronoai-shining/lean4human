@@ -184,9 +184,7 @@ pub(crate) fn personal_pause(remaining_zero: bool, now: u64, reset: u64) -> bool
 ))]
 pub(crate) fn remember_personal_pause(status: u16, exhausted: bool, primary: bool) -> bool {
     exhausted
-        && ((200 <= status && status < 300)
-            || status == 304
-            || ((status == 403 || status == 429) && primary))
+        && (status / 100 == 2 || status == 304 || ((status == 403 || status == 429) && primary))
 }
 
 #[derive(Clone, Copy)]
