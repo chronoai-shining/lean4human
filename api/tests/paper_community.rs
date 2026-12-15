@@ -3,6 +3,8 @@ use crate::papers::assignment_io::{commit, inspect, Commit, Inspect, Inspection,
 use crate::test_http::{call, expect};
 use mongodb::bson::{doc, DateTime, Document};
 
+#[path = "paper_quality.rs"]
+mod paper_quality;
 #[path = "paper_review_pilot.rs"]
 mod paper_review_pilot;
 

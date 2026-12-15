@@ -1,0 +1,401 @@
+//! Paper A2/D1. Both routes use the same database, canonical IDs and HTTP client.
+//! Run the ignored paper_quality tests with TEST_MONGODB_URI. WORKS_BATCHES=3
+//! selects the full #1505 matrix. Only set PAPER_QUALITY_BASELINE=1 against
+//! the pre-extension build, where both new routes must return 404.
+use super::*;
+use futures_util::{future::join_all, TryStreamExt};
+use std::time::{Duration, Instant};
+
+const WORKS: &str = "/api/v1/paper-works";
+const DISCOVERY: &str = "/api/v1/paper-discovery";
+const SUPPLEMENTS: &str = "/api/v1/account/paper-supplements";
+
+// A baseline build has neither extension route. Never silently downgrade a failed comparison.
+fn baseline() -> bool {
+    match std::env::var_os("PAPER_QUALITY_BASELINE") {
+        None => false,
+        Some(v) if v == "1" => true,
+        _ => panic!("PAPER_QUALITY_BASELINE must be 1 or unset"),
+    }
+}
+
+fn work_id(i: usize) -> String {
+    crate::auth::sha256(&format!("doi:10.1234/distinct{i}"))
+}
+
+// Keep the #1505 DOI distribution. Compute expectations independently of the source writer.
+async fn seed(app: &App, start: usize, rows: usize) {
+    let problems = app
+        .public_problems
+        .evidence_collection(&app.store)
+        .await
+        .unwrap();
+    for begin in (start..rows).step_by(500) {
+        problems
+            .insert_many((begin..rows.min(begin + 500)).map(|i| {
+                let label = if i % 10 == 0 { "Geometry" } else { "Algebra" };
+                let mut row = doc! {
+                    "problemId":format!("L4H-20261211-145831-{i:04X}-DistinctArticle"),
+                    "stage":"ready","title":"Question","revision":1,
+                    "publicEvidence":{"status":"unproved","version":1_i64},
+                    "tags":[{"category":"source","key":"research-paper"}],
+                    "references":[{"role":"open-as-of","citation":format!("{label} {i}"),
+                        "url":format!("https://doi.org/10.1234/distinct{i}")}]
+                };
+                crate::papers::work_sources::write_problem_sources(&mut row);
+                row
+            }))
+            .await
+            .unwrap();
+    }
+}
+
+struct Page<'a> {
+    url: Url,
+    expected: &'a [String],
+    offset: usize,
+}
+
+impl Page<'_> {
+    async fn read(&self, client: &reqwest::Client) -> std::result::Result<(u128, usize), String> {
+        let start = Instant::now();
+        let response = client
+            .get(self.url.clone())
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let status = response.status();
+        let bytes = response.bytes().await.map_err(|e| e.to_string())?;
+        let elapsed = start.elapsed().as_micros();
+        if status != StatusCode::OK {
+            return Err(format!("{status} {bytes:?}"));
+        }
+        let body: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        let end = self.expected.len().min(self.offset + 20);
+        let cursor = (end < self.expected.len()).then(|| &self.expected[end - 1]);
+        let rows = body["works"].as_array().ok_or("missing works")?;
+        if body["total"] != self.expected.len()
+            || (self.url.path() == DISCOVERY
+                && rows.iter().any(|row| {
+                    row["metadata"] != json!({}) || row.get("metadataSource") != Some(&Value::Null)
+                }))
+            || (self.url.query_pairs().any(|(key, _)| key == "facet")
+                && !body["facets"]["problemSubject"]["options"].is_array())
+            || body.get("nextCursor") != Some(&json!(cursor))
+            || rows.len() != end - self.offset
+            || rows
+                .iter()
+                .zip(&self.expected[self.offset..end])
+                .any(|(row, id)| row["id"] != *id || row["problemCounts"]["unproved"] != 1)
+        {
+            return Err(format!("wrong total, order, counts or cursor: {body}"));
+        }
+        Ok((elapsed, bytes.len()))
+    }
+
+    async fn profile(&self, client: &reqwest::Client, db: &mongodb::Database, rows: usize) {
+        // Only this fixture owns the database. Include all reads, not just the old $facet.
+        let profile = db.collection::<Document>("system.profile");
+        profile.drop().await.unwrap();
+        db.run_command(doc! {"profile":2,"filter":{"$or":[
+            {"command.aggregate":{"$exists":true}},{"command.find":{"$exists":true}},
+            {"command.getMore":{"$exists":true}},{"command.count":{"$exists":true}},
+            {"command.distinct":{"$exists":true}}
+        ]}})
+        .await
+        .unwrap();
+        let result = self.read(client).await;
+        db.run_command(doc! {"profile":0}).await.unwrap();
+        result.unwrap();
+        let reads: Vec<Document> = profile
+            .find(doc! {})
+            .projection(doc! {
+                "ns":1,"op":1,"keysExamined":1,"docsExamined":1,"planSummary":1,
+                "hasSortStage":1,"usedDisk":1,"millis":1
+            })
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        assert!(
+            !reads.is_empty(),
+            "no database reads observed for {}",
+            self.url
+        );
+        println!(
+            "paper_plan {}",
+            json!({"rows":rows,"url":self.url.as_str(),"reads":reads})
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires isolated TEST_MONGODB_URI with profiling"]
+async fn directory_cost_and_visibility() {
+    let full = std::env::var("WORKS_BATCHES").ok();
+    let batches = full.as_ref().map_or(1, |v| v.parse::<usize>().unwrap());
+    assert!((1..=100).contains(&batches));
+    let (env, db) = mongo_fixture().await;
+    let app = Application::new(defaults(), &env).await.unwrap();
+    app.store.initialize_catalog_indexes().await.unwrap();
+    let server = MockServer::start(crate::router(app.clone()).await.unwrap()).await;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap();
+    let old_only = baseline();
+    if old_only {
+        assert_eq!(
+            client
+                .get(server.url.join(DISCOVERY).unwrap())
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    let mut window = DateTime::now();
+    let mut ids = Vec::new();
+    for rows in [350, 2500, 5000, 10000] {
+        if rows > 350 && full.is_none() {
+            break;
+        }
+        seed(&app, ids.len(), rows).await;
+        ids.extend((ids.len()..rows).map(work_id));
+        ids.sort_unstable();
+        let mut search: Vec<_> = (0..rows).step_by(10).map(work_id).collect();
+        search.sort_unstable();
+        let exact = [work_id(0)];
+        let mut cases = vec![("default", 4)];
+        if rows >= 5000 {
+            cases.push(("default", 8));
+        }
+        if rows == 5000 {
+            cases.push(("refresh", 8));
+        }
+        if rows == 10000 {
+            cases.push(("default", 16));
+        }
+        if rows == 10000 || full.is_none() {
+            let width = if rows == 10000 { 8 } else { 1 };
+            cases.extend(
+                ["search", "last", "exact", "empty", "filters", "facet"].map(|name| (name, width)),
+            );
+        }
+        for (case, concurrency) in cases {
+            let (query, expected, offset) = match case {
+                "search" => ("&q=Geometry", search.as_slice(), 0),
+                "last" => ("", ids.as_slice(), rows - 20),
+                "exact" => ("&q=10.1234%2Fdistinct0", exact.as_slice(), 0),
+                "empty" => ("&q=AbsentArticle", &[][..], 0),
+                "filters" => ("&source=doi&problemStatus=unproved", ids.as_slice(), 0),
+                "facet" => (
+                    "&problemStatus=unproved&facet=problemSubject",
+                    ids.as_slice(),
+                    0,
+                ),
+                _ => ("", ids.as_slice(), 0),
+            };
+            for path in [WORKS, DISCOVERY] {
+                if (old_only && path == DISCOVERY)
+                    || (path == WORKS && matches!(case, "filters" | "facet"))
+                {
+                    continue;
+                }
+                let mut url = server
+                    .url
+                    .join(&format!("{path}?locale=zh{query}"))
+                    .unwrap();
+                if offset > 0 {
+                    url.query_pairs_mut()
+                        .append_pair("cursor", &ids[offset - 1]);
+                }
+                let page = Page {
+                    url,
+                    expected,
+                    offset,
+                };
+                page.read(&client).await.unwrap();
+                let mut times = Vec::new();
+                let mut sizes = Vec::new();
+                let mut errors = Vec::new();
+                let mut refresh_us = Vec::new();
+                let start = DateTime::now().timestamp_millis();
+                for _ in 0..batches {
+                    let group = join_all((0..concurrency).map(|_| page.read(&client)));
+                    let samples = if case == "refresh" {
+                        window = next_snapshot_window(window);
+                        let refresh = async {
+                            let tick = Instant::now();
+                            let (ledger, board) = tokio::join!(
+                                app.catalog_overview.refresh(window),
+                                app.leaderboard.ask(snapshots::RefreshAt(window)).send()
+                            );
+                            ledger.unwrap();
+                            board.unwrap();
+                            refresh_us.push(tick.elapsed().as_micros());
+                        };
+                        tokio::join!(group, refresh).0
+                    } else {
+                        group.await
+                    };
+                    for sample in samples {
+                        match sample {
+                            Ok((us, bytes)) => {
+                                times.push(us);
+                                sizes.push(bytes);
+                            }
+                            Err(e) => errors.push(e),
+                        }
+                    }
+                }
+                let n = times.len() + errors.len();
+                times.sort_unstable();
+                let quantile =
+                    |q: usize| times.get((q * times.len()).div_ceil(100).saturating_sub(1));
+                println!(
+                    "paper_sample {}",
+                    json!({"rows":rows,"url":page.url.as_str(),"case":case,
+                    "start_ms":start,"end_ms":DateTime::now().timestamp_millis(),"concurrency":concurrency,
+                    "n":n,"total":expected.len(),"errors":errors.len(),"error_rate":errors.len() as f64/n as f64,
+                    "p50_us":quantile(50),"p95_us":quantile(95),"times_us":times,"bytes":sizes,"refresh_us":refresh_us})
+                );
+                assert!(errors.is_empty(), "{case} {path} {:?}", errors.first());
+                if case != "refresh" && (case != "default" || concurrency == 4) {
+                    page.profile(&client, &db, rows).await;
+                }
+            }
+        }
+    }
+    drop(server);
+    db.drop().await.unwrap();
+    app.store.db.client().clone().shutdown().await;
+    db.client().clone().shutdown().await;
+}
+
+async fn original(app: &App, draft: &Value) -> Value {
+    let mut invalid = draft.clone();
+    invalid["sourceSha256"] = json!("invalid");
+    let error = expect(app, M::POST, PAPERS, &agent("author"), invalid, 400).await;
+    assert_eq!(error["path"], "/sourceSha256");
+    let receipt = expect(app, M::POST, PAPERS, &agent("author"), draft.clone(), 200).await;
+    let review = claim(app, "reviewer").await;
+    assert_eq!(review["paper"]["id"], receipt["id"]);
+    let list = expect(app, M::GET, WORKS, &HeaderMap::new(), Value::Null, 200).await;
+    let balance = personal_balance(app, "reviewer").await;
+    json!({"error":error,"receipt":receipt,"review":review,"list":list,"balance":balance})
+}
+
+fn supplement(round: &Value) -> Value {
+    json!({"requestId":uuid::Uuid::new_v4().to_string(),"expectedVersion":0,
+        "roundId":round["id"],"sourceSha256":round["sourceSha256"],
+        "metadata":{"title":"Additional title","doi":"10.1234/test"}})
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_MONGODB_URI"]
+async fn original_receipts_survive_supplement_failure() {
+    let (app, _server) = fixture().await;
+    let draft = inventory('a');
+    let before = original(&app, &draft).await;
+    assert_eq!(before["list"]["total"], 1);
+    // A conflicting non-unique index fails lazy DOI registration in this fixture only.
+    app.store
+        .db
+        .run_command(doc! {"createIndexes":"paperWorkIdentities",
+        "indexes":[{"key":{"doi":1},"name":"doi_1"}]})
+        .await
+        .unwrap();
+    let (status, _, body) = call(
+        &app,
+        M::POST,
+        SUPPLEMENTS,
+        agent("author"),
+        supplement(&before["receipt"]),
+    )
+    .await;
+    if baseline() {
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    } else {
+        assert!(status.is_server_error(), "{status}: {body}");
+    }
+    assert_eq!(original(&app, &draft).await, before);
+    let report = ballot(&before["review"]);
+    expect(&app, M::POST, CAST, &agent("another"), report.clone(), 409).await;
+    expect(&app, M::POST, CAST, &agent("reviewer"), report, 200).await;
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_MONGODB_URI"]
+async fn lost_supplement_reply_and_doi_conflict_leave_the_original_intact() {
+    let (app, _server) = fixture().await;
+    let draft = inventory('a');
+    let first = original(&app, &draft).await;
+    let mut second = inventory('b');
+    second["paperIdentity"] = json!("https://paper.example/another");
+    second["sourceUrl"] = json!("https://paper.example/another/v1.pdf");
+    let other = expect(&app, M::POST, PAPERS, &agent("other"), second, 200).await;
+    let before = original(&app, &draft).await;
+    assert_eq!(before["list"]["total"], 2);
+    assert_eq!(first["review"], before["review"]);
+    let request = supplement(&before["receipt"]);
+    // Hold delivery after the real handler has returned. The client loses the
+    // reply and can only recover by request ID, independently of the original.
+    let response = call(&app, M::POST, SUPPLEMENTS, agent("author"), request.clone()).await;
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    assert!(tokio::time::timeout(Duration::ZERO, receiver)
+        .await
+        .is_err());
+    let (status, _, reply) = sender
+        .send(response)
+        .expect_err("late reply reached client");
+    assert_eq!(original(&app, &draft).await, before);
+    if baseline() {
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    } else {
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        let path = format!(
+            "{SUPPLEMENTS}?requestId={}",
+            request["requestId"].as_str().unwrap()
+        );
+        assert_eq!(
+            expect(&app, M::GET, &path, &agent("author"), Value::Null, 200).await,
+            reply
+        );
+        let conflict = expect(
+            &app,
+            M::POST,
+            SUPPLEMENTS,
+            &agent("other"),
+            supplement(&other),
+            409,
+        )
+        .await;
+        assert_eq!(conflict["error"], "doi_in_use");
+        assert_eq!(original(&app, &draft).await, before);
+    }
+    // A supplement cannot keep its sole public source visible after withdrawal.
+    let withdraw = format!(
+        "{PAPERS}/{}/withdraw",
+        before["receipt"]["id"].as_str().unwrap()
+    );
+    expect(&app, M::POST, &withdraw, &agent("author"), Value::Null, 200).await;
+    for path in [WORKS, DISCOVERY] {
+        if baseline() && path == DISCOVERY {
+            continue;
+        }
+        let list = expect(&app, M::GET, path, &HeaderMap::new(), Value::Null, 200).await;
+        assert_eq!(list["total"], 1);
+        assert_eq!(list["works"].as_array().unwrap().len(), 1);
+        assert_ne!(list["works"][0]["id"], first["list"]["works"][0]["id"]);
+        assert_eq!(
+            list["works"][0]["id"],
+            crate::auth::sha256("https://paper.example/another")
+        );
+    }
+    app.store.db.drop().await.unwrap();
+}
