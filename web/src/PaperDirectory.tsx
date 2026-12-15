@@ -4,7 +4,7 @@ import type { ZodType, infer as Infer } from 'zod'
 import { EdgeBreakdown } from './EdgeBreakdown'
 import { countText, edgeTotal, shownEdges } from './knowledgeEdges'
 import { messages } from './messages'
-import { contributionTermsHref, dispositions, paperHref, roundStatuses, treePath, workProblemStatuses, type PaperDirectoryRoute, type PaperTreeRoute } from './paperRoutes'
+import { contributionTermsHref, dispositions, paperHref, roundStatuses, treePath, workProblemStatuses, workStatusHref, type PaperDirectoryRoute, type PaperTreeRoute } from './paperRoutes'
 import { countedPaperList, paperRequest, paperWorkDetail, paperWorks, reviewActivity, treePage, type EdgeCounts, type PaperWorkDetail, type TreePage } from './papers'
 import { MathText } from './MathText'
 import { PaperReading } from './PaperReading'
@@ -251,18 +251,20 @@ export function WorkCatalog({ route, locale, copy, subject }: Props & { route: R
               {!work.identityConfirmed && <span className="work-unconfirmed">{copy.sourceUnconfirmed}</span>}
             </div>
             {work.edgeCounts && <EdgeBreakdown counts={work.edgeCounts} locale={locale} variant="pills" />}
+            {'metadata' in work && work.matchedProblemIds.length > 0 && <div className="discovery-problems">
+              {work.matchedProblemIds.map(id =>
+                <a key={id} href={problemHref(locale, id)} onClick={() => rememberRow('work-' + work.id)}>{id}</a>)}
+            </div>}
           </div>
-          {count > 0 && !advanced && <div className="work-evidence">{workProblemStatuses.filter(status => work.problemCounts[status] > 0).map(status => {
+          {count > 0 && <div className="work-evidence">{workProblemStatuses.filter(status => work.problemCounts[status] > 0).map(status => {
             const labelId = work.id + '-' + status
-            return <a key={status} href={directoryHref(locale, { ...directory, status }) + '#work-problems'}
+            return <a key={status} data-proof={status} href={workStatusHref(locale, directory, status)}
               onClick={() => rememberRow('work-' + work.id)}
               aria-labelledby={labelId + ' work-' + work.id}>
               <span id={labelId}><strong>{work.problemCounts[status]}</strong> {copy['proof-' + status]}</span>
               <ChevronRight size={15} aria-hidden="true" />
             </a>
           })}</div>}
-          {'metadata' in work && <div className="work-evidence">{work.matchedProblemIds.map(id=>
-            <a key={id} href={problemHref(locale,id)} onClick={()=>rememberRow('work-'+work.id)}>{id}</a>)}</div>}
         </li>
       })}</ul>
       <PageLinks first={route.cursor && directoryHref(locale, { ...route, cursor: undefined })}
