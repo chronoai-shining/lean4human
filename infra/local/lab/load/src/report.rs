@@ -24,6 +24,18 @@ struct Diagnostic {
     category: Failure,
 }
 
+#[derive(Clone, Copy, Serialize)]
+pub struct Miss {
+    pub slot: u64,
+    pub pending: usize,
+    pub prepare_ns: u128,
+    pub wake_lag_ns: u128,
+    pub queue_ns: u128,
+    pub lag_ns: u128,
+}
+
+pub type Delivery = Result<(Route, Duration, Result<(u16, bool), Failure>), Miss>;
+
 #[derive(Default, Serialize)]
 pub struct Counters {
     pub sent: u64,
@@ -41,18 +53,25 @@ pub struct Report {
     // Rounded up to milliseconds. The request timeout bounds histogram size.
     latency: BTreeMap<u64, u64>,
     first_error: Option<Diagnostic>,
+    first_miss: Option<Miss>,
     pub late: u64,
     pub saturated: u64,
 }
 
 impl Report {
-    // verus-boundary 8b719ac4dd13632de0ebf431b023822f3d122b5a0d4cc10a1a8beb934807af9e Record capacity's classification in both counters without counting an arrival as sent.
-    pub fn missed(stage: &mut Self, window: &mut Self, pending: usize) {
+    // verus-boundary 328dce7be2a9f6104151091c14cdb2b809a66ec25f5e7e62348467f01f957956 Record transport outcomes and the first missed arrival in both reports using capacity for saturation.
+    pub fn finish(stage: &mut Self, window: &mut Self, delivery: Delivery) {
         for report in [stage, window] {
-            if policy::capacity(0, pending) {
-                report.late += 1;
-            } else {
-                report.saturated += 1;
+            match delivery {
+                Ok((route, time, response)) => report.record(route, time, response),
+                Err(miss) => {
+                    report.first_miss.get_or_insert(miss);
+                    if policy::capacity(0, miss.pending) {
+                        report.late += 1;
+                    } else {
+                        report.saturated += 1;
+                    }
+                }
             }
         }
     }
@@ -120,12 +139,13 @@ impl Report {
         policy::verdict(planned, c.sent, c.completed, c.good, false)
     }
 
-    // verus-boundary 40dde89c444bac22ffee940214704194bd2424890dbbae19e1cc424c5ce72eb5 Serialize timing, route counters, quantiles and the first non-sensitive diagnostic.
+    // verus-boundary 8fed47a74fe6c7b18203e767c8aff4e51e61d8596d3302b9d982046198f9eb19 Serialize timing, route counters, quantiles and first error and scheduling diagnostics.
     pub fn summary(&self, elapsed: Duration) -> Value {
         json!({
             "elapsed_ms":elapsed.as_millis(),
             "counts":self.all,
             "first_error":self.first_error,
+            "first_miss":self.first_miss,
             "routes":self.routes,
             "late":self.late,
             "saturated":self.saturated,
