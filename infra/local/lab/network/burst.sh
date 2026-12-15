@@ -6,13 +6,13 @@ endpoint="$base/v1/problems?limit=1&q=L4H-20261207-120000-ABCD-Arithmetic"
 case "$1" in
     baseline|recovered)
         exec curl -q --noproxy '*' -fsS --max-time 3 "$endpoint" ;;
-    rate) count=192 ;;
-    busy) count=48; endpoint="$base/v1/problems?limit=1" ;;
+    rate) count=192; concurrency=24 ;;
+    busy) count=48; concurrency=48; endpoint="$base/v1/problems?limit=1" ;;
     *) exit 2 ;;
 esac
 # The URL fragment selects output files without changing the server query.
 mkfifo /samples/replies
-curl -q --noproxy '*' -sS --no-buffer --max-time 27 --parallel --parallel-immediate --parallel-max 48 \
+curl -q --noproxy '*' -sS --no-buffer --max-time 27 --parallel --parallel-immediate --parallel-max "$concurrency" \
     -o '/samples/r#1' -w '%{filename_effective} %{http_code} %{time_total} %header{retry-after}\n' \
     "$endpoint#[1-$count]" >/samples/replies &
 requests=$!
