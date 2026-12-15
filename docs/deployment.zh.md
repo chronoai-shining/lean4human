@@ -30,8 +30,10 @@
 | Lean4Human 环境 | 登录和代理使用的 NyxID | 验收连接 |
 | --- | --- | --- |
 | local | 本地 Compose 启动的 NyxID，默认端口 13921 | 本地测试账号和本地服务 |
-| staging | 正式 NyxID | 指向预发布站点的组织服务或个人连接 |
-| production | 正式 NyxID | 指向 `https://lean4human.org` 的官方目录和原有连接 |
+| staging | 正式 NyxID | 当前未配置官方目录，默认使用用户自己的预发布连接 |
+| production | 正式 NyxID | 优先使用指向 `https://lean4human.org` 的官方目录，保留原有连接 |
+
+官方目录可选。先读取目标站的 `/api/app`。有 `agentService.catalogSlug` 时，核对目录 ID、名称和目标地址，匹配后优先走官方路径。没有目录时，默认走用户自己的同站点连接。保留显式选择的个人、组织和需要委托的旧路径。发现站点、账号或服务不符时停止，不自动改用其他授权。
 
 两个线上环境共用正式签发方 `https://nyx-api.chrono-ai.fun` 和公钥地址 `https://api.nyxid.ai/.well-known/jwks.json`。预发布无需登录测试版 NyxID。按站点分别核对连接目标、服务 ID 和 JWT 受众。正式目录 `lean4human` 指向生产站，不能拿它验证预发布。先读目标站的 `/api/app`，再通过对应连接请求 `/api/v1/me`，核对本人主体和服务 ID。
 
