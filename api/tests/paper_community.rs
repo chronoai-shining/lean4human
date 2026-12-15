@@ -7,6 +7,8 @@ use mongodb::bson::{doc, DateTime, Document};
 mod paper_quality;
 #[path = "paper_review_pilot.rs"]
 mod paper_review_pilot;
+#[path = "paper_supplements.rs"]
+mod paper_supplements;
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]

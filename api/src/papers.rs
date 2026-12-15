@@ -13,6 +13,7 @@ pub(crate) mod files;
 pub(crate) mod governance_policy;
 mod overview;
 mod settings;
+mod supplements;
 mod tree;
 pub(crate) mod work_sources;
 mod works;
@@ -1556,6 +1557,8 @@ async fn withdraw(
         list,
         read,
         mine,
+        supplements::read,
+        supplements::write,
         submit,
         withdraw,
         activity::assignments,
@@ -1600,6 +1603,11 @@ async fn withdraw(
     ),
     components(schemas(
         Inventory,
+        supplements::SupplementWrite,
+        supplements::PaperMetadata,
+        supplements::PaperAuthor,
+        supplements::PaperReference,
+        supplements::SupplementReceipt,
         tree::TreeNode,
         tree::TreeWrite,
         tree::TreeMaterial,
@@ -1630,7 +1638,7 @@ pub(crate) struct PaperCatalog;
 pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
     PaperCatalog::openapi().merge_from(community::CommunityCatalog::openapi())
 }
-// verus-boundary ddd498937896549855b7aeaf8f41288f7838bb9e823de6f5ecb1feda76b6f247 Wires the existing application routes and independent discovery GET handlers to Axum.
+// verus-boundary 80aa20472b3cd5b9fc3c596311502fb4cfa04c5092e1b48c0cb7ae47eb8a16b4 Wires Paper routes including public discovery and authenticated supplement handlers to Axum.
 pub(crate) fn routes(paused: bool) -> Router<App> {
     let routes = Router::new()
         .route("/api/v1/admin/papers/overview", get(overview::read))
@@ -1671,6 +1679,10 @@ pub(crate) fn routes(paused: bool) -> Router<App> {
         )
         .route("/api/v1/papers/{id}", get(read))
         .route("/api/v1/account/papers", get(mine))
+        .route(
+            "/api/v1/account/paper-supplements",
+            get(supplements::read).post(supplements::write),
+        )
         .route(
             "/api/v1/account/paper-assignments",
             get(activity::assignments),
