@@ -26,7 +26,7 @@ export function DiscoverySearch({ route, locale, copy }: Props) {
         <input key={i} type="hidden" name={key} value={v} />)}
       <div className="work-search"><label htmlFor="discovery-q">{copy.searchWorks}</label>
         <div className="work-search-field"><Search size={18} aria-hidden="true"/>
-          <input id="discovery-q" type="search" name="q" defaultValue={route.q} placeholder={copy.searchHint} maxLength={120}/>
+          <input id="discovery-q" type="search" name="q" defaultValue={route.q} placeholder={copy.discoverTerms} maxLength={120}/>
           <button type="submit" className="primary-button">{copy.searchButton}</button>
         </div>
       </div>
@@ -35,7 +35,8 @@ export function DiscoverySearch({ route, locale, copy }: Props) {
         <div className="discovery-grid">
           {['title','abstract','author','authorId','from','to'].map(key=>
             <label key={key}>{copy['discover'+key]}
-              <input name={key} type={['from','to'].includes(key) ? 'date':'search'} defaultValue={value(key)}/>
+              <input name={key} type={['from','to'].includes(key) ? 'date':'search'} defaultValue={value(key)}
+                placeholder={key==='title'?copy.discoverTitleTerms:undefined}/>
             </label>)}
           {authors.slice(1).map((author,i)=><label key={i}>{copy.discoverauthor}<input name="author" defaultValue={author}/></label>)}
           <label>{copy.discoverdateField}<select name="dateField" defaultValue={value('dateField')}>

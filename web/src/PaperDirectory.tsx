@@ -20,7 +20,7 @@ import { workGraph } from './workKnowledgeGraphModel'
 import { usePaperRefresh } from './usePaperRefresh'
 import { PaperUpdates } from './PaperUpdates'
 import { BibliographicRecord, DiscoverySearch, DiscoverySources, FacetBrowser, ProblemSources } from './PaperDiscovery'
-import { discoveredDetail, discoveredWorks, discoveryUrl, type DiscoveryList, type DiscoveryDetail } from './paperDiscoveryModel'
+import { discoveredDetail, discoveredWorks, discoveryError, discoveryUrl, type DiscoveryList, type DiscoveryDetail } from './paperDiscoveryModel'
 
 type Props = { locale: Locale; copy: Record<string, string> }
 type Round = { id: string; title: string; status: string; pointCount: number; edgeCounts?: EdgeCounts }
@@ -68,7 +68,7 @@ function PublicPage<T>({ path, schema, copy, children, intervalMs = 0, restore =
   if (!result) return <p role="status">{intervalMs ? copy.progressLoading : copy.loading}</p>
   if ('error' in result) return <p role="alert">
     <span id={errorId}>{result.error === 'not_found' ? copy.workUnavailable
-      : result.error === 'missing_data' ? copy.dataIncomplete : intervalMs ? copy.progressUnavailable : copy.unavailable}</span>{' '}
+      : result.error === 'missing_data' ? copy.dataIncomplete : intervalMs ? copy.progressUnavailable : discoveryError(result.error,copy)}</span>{' '}
     <button className="secondary-button" aria-describedby={errorId} onClick={retry}>
       <RefreshCw size={16} aria-hidden="true" />{copy.retry}
     </button>

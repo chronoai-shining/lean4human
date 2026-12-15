@@ -3,7 +3,18 @@ import assert from 'node:assert/strict'
 import { paperHref, paperReturnHref, parsePaperRoute, treePath, type PaperDirectoryRoute } from './paperRoutes.ts'
 import { watchPaperRefresh } from './usePaperRefresh.ts'
 import { archiveReading, catalogUrl } from './paperLocations.ts'
-import { discoveryUrl, changeFilter, discoveredWorks, referenceText, updateUrl, followFilter, panelRoute } from './paperDiscoveryModel.ts'
+import { discoveryUrl, changeFilter, discoveredWorks, referenceText, updateUrl, followFilter, panelRoute, discoveryError } from './paperDiscoveryModel.ts'
+
+test('an unavailable text index is distinct from an invalid query or an empty page', () => {
+  const copy = {discoverIndexUnavailable:'index', discoverInvalid:'invalid', unavailable:'retry'}
+  for (const error of ['paper_search_index_unavailable','paper_supplement_index_unavailable']) {
+    assert.equal(discoveryError(error, copy), 'index')
+  }
+  for (const error of ['invalid_paper_discovery_query','invalid_paper_update_query']) {
+    assert.equal(discoveryError(error, copy), 'invalid')
+  }
+  assert.equal(discoveryError('database_unavailable', copy), 'retry')
+})
 
 test('daily feeds contain only selected public terms and never carry reader state or a page cursor', () => {
   const query='?discover=1&panel=updates&day=2026-12-15&kind=proved&category=math.NT&locale=zh&cursor=page&subject=private&group=source'

@@ -4,7 +4,7 @@ import { pageHref, type Locale } from './locale'
 import { problemHref } from './problems'
 import { paperHref } from './paperRoutes'
 import { paperRequest } from './papers'
-import { feedPage, followFilter, panelRoute, savedFilters, updateUrl, type DiscoveryRoute, type FeedPage, type SavedFilters } from './paperDiscoveryModel'
+import { discoveryError, feedPage, followFilter, panelRoute, savedFilters, updateUrl, type DiscoveryRoute, type FeedPage, type SavedFilters } from './paperDiscoveryModel'
 
 type Props = { route:DiscoveryRoute, subject:string|null, locale:Locale, copy:Record<string,string> }
 const base='/api/v1/account/paper-follows'
@@ -33,7 +33,11 @@ function Updates({route,locale,copy,subject}:Props) {
   useEffect(()=>{
     const abort=new AbortController()
     const signal=abort.signal
-    const failed=()=>{if(!signal.aborted)setError(copy.unavailable)}
+    const failed=(e:unknown)=>{
+      if(signal.aborted)return
+      const code=e instanceof Error?e.message:''
+      setError(discoveryError(code,copy))
+    }
     if(subject) void paperRequest(base,subject,{signal}).then(value=>{
       if(!signal.aborted) setSaved(savedFilters.parse(value))
     }).catch(failed)
@@ -61,7 +65,7 @@ function Updates({route,locale,copy,subject}:Props) {
     } catch(e) {
       setSaved(undefined)
       if(mine)setPage(undefined)
-      setError((e as {status?:number}).status===409?copy.discoverConflict:copy.unavailable)
+      setError((e as {status?:number}).status===409?copy.discoverConflict:discoveryError(e instanceof Error?e.message:'',copy))
     } finally { setBusy(false) }
   }
   const stale=mine && saved && page && page.version!==saved.version

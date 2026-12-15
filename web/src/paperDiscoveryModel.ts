@@ -41,6 +41,12 @@ export type DiscoveryDetail = z.infer<typeof discoveredDetail>
 export type DiscoveryWork = z.infer<typeof work>
 export type DiscoveryRoute = Exclude<PaperDirectoryRoute, {view:'rounds'}>
 
+export function discoveryError(code:string, copy:Record<string,string>) {
+  if (code==='paper_search_index_unavailable' || code==='paper_supplement_index_unavailable') return copy.discoverIndexUnavailable
+  if (code==='invalid_paper_discovery_query' || code==='invalid_paper_update_query') return copy.discoverInvalid
+  return copy.unavailable
+}
+
 export function currentFacet(fields: URLSearchParams) {
   return discoveryFacets.find(key => key === fields.get('group')) ?? 'category'
 }
