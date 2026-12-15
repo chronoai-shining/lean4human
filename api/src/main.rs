@@ -122,10 +122,13 @@ impl From<ApiError> for JsonError {
     }
 }
 impl IntoResponse for ApiError {
-    // verus-boundary c6435aa38a8751ed4e5952e1e7bfa2949a3eb2995db5b6a751fd59c52045902e Serializes JsonError through Axum and attaches the typed 503 to response extensions for telemetry.
+    // verus-boundary e096748dcb22a65f35d96ce621e26546d863475df8baf65b4dc4d6fdcc8a712d Serializes JsonError through Axum and attaches typed 503 and 504 errors to response extensions for telemetry.
     fn into_response(self) -> Response {
         let mut response = JsonError::from(self).into_response();
-        if self.0 == StatusCode::SERVICE_UNAVAILABLE {
+        if matches!(
+            self.0,
+            StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT
+        ) {
             response.extensions_mut().insert(self);
         }
         response

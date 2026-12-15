@@ -110,14 +110,25 @@ impl Wake {
     }
 }
 
-// verus-boundary 4eb28034f0962225b90b0dfaf748b09db84fcaf850aee253e018534c9cd5b3f0 Read the MongoDB-backed source corresponding to the requested shared feed.
+// verus-boundary a474138c1ac33829b3989e723c2075cf0b64392dc5fee437895c4bd72c2b7730 Read the MongoDB-backed source corresponding to the requested shared feed.
 async fn build(app: &App, kind: FeedKind, votes: Option<(&[u8], &[String])>) -> Result<Vec<u8>> {
-    match kind {
+    // Full invalidations and calibration share a queue. Only a vote batch
+    // identifies the trigger after coalescing.
+    let mut job = match kind {
+        FeedKind::Hot if votes.is_some() => crate::telemetry::job("hot", "event"),
+        FeedKind::Hot => crate::telemetry::job("hot", "unknown"),
+        FeedKind::Honors => crate::telemetry::job("honors", "unknown"),
+        FeedKind::Ledger => crate::telemetry::job("ledger", "unknown"),
+        FeedKind::Taxonomy => unreachable!("taxonomy is local"),
+    };
+    let result = match kind {
         FeedKind::Hot => votes::build_shared(app, votes).await,
         FeedKind::Honors => leaderboard::build_shared(app).await,
         FeedKind::Ledger => app.catalog_overview.build_shared().await,
         FeedKind::Taxonomy => unreachable!("taxonomy is local"),
-    }
+    };
+    job.finish(result.is_ok());
+    result
 }
 
 // verus-boundary 6daeb3c459f92269a6739a215974a26549ad2edffc763f02b59779eab63189ce Apply the Redis payload to its Kameo actor or the ledger WebSocket feed.
@@ -270,7 +281,7 @@ impl Replica {
     }
 }
 
-// verus-boundary 5d0d7b785e3ab56c75e245451a9e2ece5ffb4be52b36e4a3791ffd26fdf956b8 Merge Tokio notifications and schedule lease or error recovery for this replica and feed.
+// verus-boundary 320c8e68add87cadecf210aaeb7acf7cb2c4c74ddc08dd0e09027858906167b1 Merge Tokio notifications and schedule lease or error recovery for this replica and feed.
 async fn worker(app: &App, redis: &SiteRedis, kind: FeedKind, wake: &Wake) {
     let mut state = Replica::default();
     let mut retry = None;
@@ -291,7 +302,10 @@ async fn worker(app: &App, redis: &SiteRedis, kind: FeedKind, wake: &Wake) {
             let _ = redis.invalidate(kind).await;
         }
         let result = if !catalog_policy::shared_stats_payload(kind) {
-            problems::refresh_taxonomy(app).await.map(|_| None)
+            let mut job = crate::telemetry::job("taxonomy", "unknown");
+            let refresh = problems::refresh_taxonomy(app).await;
+            job.finish(refresh.is_ok());
+            refresh.map(|_| None)
         } else {
             state.sync(app, redis, kind).await
         };

@@ -178,18 +178,24 @@ impl HonorsProjection {
         result
     }
 
-    // verus-boundary 35f6c32126cba98800d7ee6d1525ac6af0544c55aabbb3cf86da4341d7a63e3e Request a fresh full MongoDB reconciliation even if one ran earlier this window.
+    // verus-boundary 0963fd60be70377aa8e776a89f00f0ace40bb1be8bf8255d8e19eb7632add4da Request a fresh full MongoDB reconciliation even if one ran earlier this window.
     pub(crate) async fn rebuild(&self, store: &store::Store) -> Result<usize> {
         let revision = start_rebuild(store, false).await?.ok_or(UNAVAILABLE)?;
-        self.backfill(store, revision).await
+        let mut job = crate::telemetry::job("honors", "event");
+        let result = self.backfill(store, revision).await;
+        job.finish(result.is_ok());
+        result
     }
 
-    // verus-boundary e4fd421e07d23670fb91518e6eabc5422172578a98bf249ac87da6972369b8c9 Run the scheduled MongoDB backfill on the replica that acquired this UTC window.
+    // verus-boundary 3ca8ee6922e4535abb6f993a570ae196716084d0401863c277ad64efa64924aa Run the scheduled MongoDB backfill on the replica that acquired this UTC window.
     pub(crate) async fn reconcile_window(&self, store: &store::Store) -> Result<Option<usize>> {
-        match start_rebuild(store, true).await? {
-            Some(revision) => self.backfill(store, revision).await.map(Some),
-            None => Ok(None),
-        }
+        let Some(revision) = start_rebuild(store, true).await? else {
+            return Ok(None);
+        };
+        let mut job = crate::telemetry::job("honors", "periodic");
+        let result = self.backfill(store, revision).await;
+        job.finish(result.is_ok());
+        result.map(Some)
     }
 
     // verus-boundary cf33d10082933072b7e6e622d2a6c1cbec61137a5648bdb0c2ec33a415a72a1c Read the canonical MongoDB source and write the complete projection at the claimed revision.
