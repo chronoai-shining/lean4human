@@ -585,7 +585,21 @@ async fn directory_tail_contention() {
             }
         };
         for path in [WORKS, DISCOVERY] {
-            page(path, 0).read(&client).await.unwrap();
+            let home = page(path, 0);
+            if full && path == WORKS && rows == 100_000 {
+                let dictionary = db.collection::<Document>("paperWorkOrder");
+                dictionary.drop().await.unwrap();
+                let (result, reads) = profiled(&db, home.read(&client)).await;
+                let elapsed = result.unwrap().0;
+                let keys = dictionary.count_documents(doc! {}).await.unwrap();
+                assert_eq!(keys, rows as u64);
+                println!(
+                    "paper_cold {}",
+                    json!({"rows":rows,"elapsed_us":elapsed,"index_keys":keys,"reads":reads})
+                );
+            } else {
+                home.read(&client).await.unwrap();
+            }
         }
         if rows == 50_000 || rows == 40 {
             continue;
@@ -690,6 +704,8 @@ async fn directory_index_recovers_without_republishing_hidden_works() {
     let read = |path| expect(&app, M::GET, path, &headers, Value::Null, 200);
     let initial = join_all(paths.map(read)).await;
     assert_eq!(order.count_documents(doc! {}).await.unwrap(), 45);
+    let dates = order.distinct("createdAt", doc! {}).await.unwrap();
+    assert!(dates.len() > 1);
     let indexes: Vec<_> = order
         .list_indexes()
         .await
