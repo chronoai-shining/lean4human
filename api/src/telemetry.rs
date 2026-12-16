@@ -370,6 +370,39 @@ pub(crate) fn traces_enabled() -> bool {
     TRACES.load(Ordering::Relaxed)
 }
 
+struct CacheLookups(Counter<u64>);
+
+impl CacheLookups {
+    // verus-boundary 22c01de1049a954fc80ff372af4aed7105199bf3d1be825d1c8ae917678c5fa6 Creates the fixed GitHub cache lookup counter from the supplied meter.
+    fn new(meter: &Meter) -> Self {
+        Self(
+            meter
+                .u64_counter("lean4human.cache.lookups")
+                .with_unit("{lookup}")
+                .build(),
+        )
+    }
+
+    // verus-boundary 8b1415d8dd8546ec7ef0fe5793b09fdbd7c6f5fac339242d68a37aa3f87f302e Records a fixed set of cache and outcome labels on the supplied meter.
+    fn record(&self, cache: &'static str, outcome: &'static str) {
+        self.0.add(
+            1,
+            &[
+                KeyValue::new("cache", cache),
+                KeyValue::new("outcome", outcome),
+            ],
+        );
+    }
+}
+
+// verus-boundary 381e4f9840fd1b11b3b5671fdda4bf4b9584d0d726579fd1ed38c7a81896e26a Uses one process-wide counter for pinned files and commit ancestry.
+pub(crate) fn cache_lookup(cache: &'static str, outcome: &'static str) {
+    static LOOKUPS: OnceLock<CacheLookups> = OnceLock::new();
+    LOOKUPS
+        .get_or_init(|| CacheLookups::new(&opentelemetry::global::meter(SCOPE)))
+        .record(cache, outcome);
+}
+
 pub(crate) struct Instruments {
     http_duration: Histogram<f64>,
     http_active: UpDownCounter<i64>,
@@ -377,11 +410,10 @@ pub(crate) struct Instruments {
     phase_duration: Histogram<f64>,
     job_duration: Histogram<f64>,
     jobs_active: UpDownCounter<i64>,
-    cache_reads: Counter<u64>,
 }
 
 impl Instruments {
-    // verus-boundary 62299778aac2833b128207a7cbc404eed94b973590a3f3a07cecc409190e6940 Creates the OpenTelemetry instruments on the supplied meter.
+    // verus-boundary 8830fa3eef01225971e87668937a646ca8de9e2559e6397b6282edcb2224e62e Creates the OpenTelemetry instruments on the supplied meter.
     pub(crate) fn new(meter: &Meter) -> Self {
         let histogram = |name: &'static str, description: &'static str| {
             meter
@@ -403,10 +435,6 @@ impl Instruments {
             jobs_active: meter
                 .i64_up_down_counter("lean4human.job.active")
                 .with_unit("{job}")
-                .build(),
-            cache_reads: meter
-                .u64_counter("lean4human.cache.lookups")
-                .with_unit("{lookup}")
                 .build(),
             http_duration: histogram(
                 "http.server.request.duration",
@@ -505,24 +533,6 @@ impl Drop for Job {
                 self.labels[0].clone(),
                 self.labels[1].clone(),
                 KeyValue::new("outcome", self.outcome),
-            ],
-        );
-    }
-}
-
-// verus-boundary 8d61110a977cfe5d4524385f77bdd683f452f795131bace505b3f1ebe7df5a85 Counts only explicit application cache outcomes with fixed labels.
-pub(crate) fn cache_lookup(cache: &'static str, outcome: &'static str) {
-    instruments().cache_lookup(cache, outcome);
-}
-
-impl Instruments {
-    // verus-boundary a49ec4d1c5650c654f71ba4c7ab9a2d7e852890d6ba2179340faa5dbb8e54462 Records a fixed set of operation labels on the supplied meter.
-    fn cache_lookup(&self, cache: &'static str, outcome: &'static str) {
-        self.cache_reads.add(
-            1,
-            &[
-                KeyValue::new("cache", cache),
-                KeyValue::new("outcome", outcome),
             ],
         );
     }
