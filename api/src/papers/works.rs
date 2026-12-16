@@ -6,6 +6,87 @@ use super::*;
 use bson::Bson;
 use std::time::Duration;
 
+const ORDER: &str = "paperWorkOrder";
+
+// The dictionary stores only opaque keys. Membership always comes from this
+// request's authorized sources, including when an old key remains indexed.
+pub(super) async fn ordered_keys(
+    app: &App,
+    keys: &[String],
+    after: Option<&str>,
+    limit: usize,
+) -> Result<Vec<String>> {
+    use std::collections::HashSet;
+    let ordered = app.store.durable_collection(ORDER);
+    let mut pending: HashSet<&str> = keys
+        .iter()
+        .map(String::as_str)
+        .filter(|id| after.is_none_or(|cursor| *id > cursor))
+        .collect();
+    if pending.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut bounds = doc! {};
+    if let Some(after) = after {
+        bounds.insert("$gt", after);
+    }
+    // Large sets need not fit in one BSON command.
+    if pending.len() <= 4096 {
+        bounds.insert("$in", pending.iter().copied().collect::<Vec<_>>());
+    }
+    let filter = if bounds.is_empty() {
+        doc! {}
+    } else {
+        doc! {"_id":bounds}
+    };
+    for attempt in 0..2 {
+        let mut cursor = ordered
+            .find(filter.clone())
+            .hint(mongodb::options::Hint::Keys(doc! {"_id":1}))
+            .sort(doc! {"_id":1})
+            .projection(doc! {"_id":1})
+            .max_time(Duration::from_secs(15))
+            .await?;
+        let mut page = Vec::new();
+        while let Some(row) = cursor.try_next().await? {
+            let id = text_field(&row, "_id")?;
+            if pending.remove(id) && (limit == 0 || page.len() < limit) {
+                page.push(id.to_owned());
+            }
+            if pending.is_empty() {
+                return Ok(page);
+            }
+        }
+        if attempt == 1 {
+            return Err(ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "paper_work_order_unavailable",
+            ));
+        }
+        // Concurrent readers may populate the same missing keys. Verify the
+        // whole set via the index again before returning any page.
+        for batch in pending.iter().copied().collect::<Vec<_>>().chunks(1000) {
+            if let Err(err) = ordered
+                .insert_many(batch.iter().map(|id| doc! {"_id":*id}))
+                .ordered(false)
+                .await
+            {
+                if !matches!(err.kind.as_ref(), mongodb::error::ErrorKind::InsertMany(e)
+                    if e.write_concern_error.is_none() && e.write_errors.as_ref().is_some_and(|v| !v.is_empty() && v.iter().all(|w| w.code == 11000)))
+                {
+                    return Err(err.into());
+                }
+            }
+        }
+        pending.extend(
+            keys.iter()
+                .map(String::as_str)
+                .filter(|id| after.is_none_or(|cursor| *id > cursor)),
+        );
+    }
+    Err(DATA)
+}
+
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Browse {
