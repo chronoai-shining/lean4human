@@ -75,10 +75,9 @@ function HonorsProblem({ result, copy, locale, retry }: {
   </div>
 }
 
-// lead puts the first count on its own row, so seven counts still fill a 3-column grid.
-function Counts({ items, locale, lead }: { items: readonly (readonly [string, number])[]; locale: Locale; lead?: boolean }) {
+function Counts({ items, locale }: { items: readonly (readonly [string, number])[]; locale: Locale }) {
   const number = new Intl.NumberFormat(locale)
-  return <dl className="honors-counts" data-lead={lead || undefined}>
+  return <dl className="honors-counts">
     {items.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{number.format(value)}</dd></div>)}
   </dl>
 }
@@ -110,7 +109,7 @@ function ProofCard({ proofs, githubIdentity, locale, copy }: {
   return <article className="honors-card" aria-labelledby="proof-honors-heading">
     <h4 id="proof-honors-heading"><BookCheck size={17} aria-hidden="true" />{copy.proofHonorsTitle}</h4>
     {!proofs.linked ? <p className="honors-card-note">{copy.proofNotLinked}</p> : <>
-      <Counts locale={locale} lead items={[
+      <Counts locale={locale} items={[
         [copy.proofVerifiedPrs, proofs.verifiedPullRequests],
         [board.totalAccepted, proofs.acceptedSolutions],
         [board.formalizations, proofs.formalizations],
