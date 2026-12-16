@@ -66,13 +66,20 @@ fn editions(locale: &str, work: Option<&str>) -> Vec<Document> {
     stages
 }
 
-// verus-boundary 54e492ff51a7373ceb4365452474688678daf463190a3336d3012c50a508817e Project public sources, ready problems and optional frozen receipt coordinates in MongoDB, respecting tree_access.
+#[derive(Clone, Copy)]
+enum View {
+    Full,
+    Labels,
+    Progress,
+}
+
+// verus-boundary c88d9d4c3d50a6c0214cc8132e3c940f99678e13f718f3997c87b2dafed0ee77 Project public sources, ready problems and optional frozen receipt coordinates in MongoDB, respecting tree_access.
 fn pipeline(
     s: &Search,
     paused: bool,
     detail: Option<&str>,
     candidates: Option<&[String]>,
-    filters_only: bool,
+    view: View,
     decisions: bool,
 ) -> Vec<Document> {
     let id = detail.or_else(|| s.has("workId").then(|| s.get("workId")));
@@ -87,21 +94,23 @@ fn pipeline(
     if let Some(keys) = candidates {
         receipts.insert(0, doc! {"$match":{"workSource.id":{"$in":keys}}});
     }
-    let mut fields = doc! {"status":{"$ifNull":["$publicEvidence.status","unknown"]},
-    "title":problems::translated(s.locale,"title","$title")};
+    let mut fields = doc! {"status":{"$ifNull":["$publicEvidence.status","unknown"]}};
+    if !matches!(view, View::Progress) {
+        fields.insert("title", problems::translated(s.locale, "title", "$title"));
+        fields.insert("publishedAt", problems::publication_time());
+    }
     let labels = s.events
         || detail.is_some()
         || s.mask(PROBLEM) != 0
         || s.values("facet")
             .iter()
             .any(|g| PROBLEM.contains(&g.as_str()));
-    if labels {
+    if labels && !matches!(view, View::Progress) {
         fields.extend(doc!{"tags":{"$cond":["$tagMigrationError",[],{"$ifNull":["$tags",[]]}]},
             "aliases":{"$cond":["$tagMigrationError",[],{"$ifNull":["$tagKeyAliases",[]]}]},
             "roles":{"$ifNull":["$references.role",[]]},"contribution":"$publicEvidence.verifiedContribution.kind"});
     }
     let mut ready = vec![doc! {"$match":problems::ready()}];
-    fields.insert("publishedAt", problems::publication_time());
     if decisions {
         let mut binding = proofs::catalog_binding();
         binding.insert("proofDecision", "$proofDecision");
@@ -112,7 +121,7 @@ fn pipeline(
         );
     }
     let mut rows = direct_projection(s.locale, id, doc! {"ready":&fields});
-    if filters_only {
+    if matches!(view, View::Labels) {
         let requested = |key: &str| s.has(key) || s.values("facet").iter().any(|v| v == key);
         let mut projection = doc! {"work":1,"key":1,"kind":1,"citationKey":1,"url":1,
         "ready.status":1,"directFilter":{"$literal":true}};
@@ -150,6 +159,23 @@ fn pipeline(
         doc! {"$set":{"ready":{"$first":"$ready"}}},
     ]);
     rows.push(doc! {"$unionWith":{"coll":"papers","pipeline":receipts}});
+    if matches!(view, View::Progress) {
+        // ObjectId timestamps increase with the verified UTC day. Keep one
+        // upper bound per work, but never publish it without the receipt.
+        rows.extend([
+            doc!{"$group":{"_id":"$work","statuses":{"$addToSet":"$ready.status"},
+                "legacy":{"$max":{"$and":[
+                    {"$eq":[{"$type":"$ready.binding"},"object"]},
+                    {"$eq":[{"$type":"$ready.binding.proofDecision"},"missing"]}
+                ]}},
+                "latest":{"$max":{"$cond":[
+                    {"$eq":[{"$type":"$ready.binding.proofDecision"},"objectId"]},
+                    {"id":"$ready.binding.proofDecision","key":"$key","ready":"$ready"},
+                    Bson::Null
+                ]}}}},
+            doc!{"$project":{"statuses":1,"legacy":1,"key":{"$ifNull":["$latest.key",""]},"ready":"$latest.ready"}}
+        ]);
+    }
     rows
 }
 
@@ -373,7 +399,7 @@ pub(super) async fn load(
     read_catalog(app, s, detail, candidates, false).await
 }
 
-// verus-boundary 709c30d24d343bf9f66095aad4a54e26d06fba949a1eda2bac867f572f4f2060 Stream public MongoDB rows, batch requested decision reads and authorize supplements at their fixed coordinates.
+// verus-boundary 6097df022458ba2b876556ff31bae0765f66d95755bb47e9add8fa6f04ea2e0c Stream public MongoDB rows, batch requested decision reads and authorize supplements at their fixed coordinates.
 async fn read_catalog(
     app: &App,
     s: &Search,
@@ -396,7 +422,11 @@ async fn read_catalog(
             app.paper_trees_paused,
             detail,
             candidates,
-            filters_only,
+            if filters_only {
+                View::Labels
+            } else {
+                View::Full
+            },
             decisions,
         ))
         .read_concern(concern.clone())
@@ -463,6 +493,129 @@ async fn read_catalog(
         }
     }
     Ok(works.into_values().collect())
+}
+
+// No other predicate affects membership in this view. If the greatest
+// pointer is stale, a lower one might still provide a valid date.
+// verus-boundary 95d19aa965645a5e1dd86957ac1d67e379ccacb55c03664f0c29a3822c16862e Read grouped status and receipt candidates from MongoDB and recheck the indexed page with decision_event and current source grants.
+pub(super) async fn progress_page(app: &App, s: &Search) -> ResponseResult<Option<Value>> {
+    if !policy::progress_view(
+        s.get("sort") == "progress",
+        s.params.keys().all(|name| {
+            matches!(
+                name.as_str(),
+                "sort" | "locale" | "cursor" | "problemStatus" | "facet" | "facetCursor" | "facetQ"
+            )
+        }),
+        s.values("facet")
+            .iter()
+            .all(|group| group == "problemStatus"),
+    ) {
+        return Ok(None);
+    }
+    let concern = work_sources::prepare(app).await?;
+    let mut batches = app
+        .store
+        .durable_collection("proofProblems")
+        .aggregate(pipeline(
+            s,
+            app.paper_trees_paused,
+            None,
+            None,
+            View::Progress,
+            true,
+        ))
+        .read_concern(concern.clone())
+        .max_time(Duration::from_secs(15))
+        .await
+        .map_err(ApiError::from)?
+        .try_chunks(512);
+    let mut facets = Facets::default();
+    let mut keys = Vec::new();
+    let mut after = None;
+    while let Some(rows) = batches
+        .try_next()
+        .await
+        .map_err(|err| ApiError::from(err.1))?
+    {
+        let mut matching = Vec::new();
+        for row in rows {
+            let statuses = row.get_array("statuses").map_err(|_| DATA)?;
+            let mut selected = !s.has("problemStatus");
+            let mut seen = BTreeSet::new();
+            for status in statuses
+                .iter()
+                .filter_map(Bson::as_str)
+                .filter(|_| s.has("facet") || s.has("problemStatus"))
+            {
+                let labels = labels(&json!({"status":status}));
+                for label in labels.iter().filter(|l| l.group == "problemStatus") {
+                    selected |= label.selected(s);
+                    if s.has("facet") {
+                        facets.add(label, &mut seen)?;
+                    }
+                }
+            }
+            if selected {
+                if row.get_bool("legacy").map_err(|_| DATA)? {
+                    return Ok(None);
+                }
+                matching.push(row);
+            }
+        }
+        attach_decisions(app, &mut matching, &concern).await?;
+        for row in matching {
+            let id = text_field(&row, "_id")?;
+            let date = if let Ok(ready) = row.get_document("ready") {
+                let Ok(decision) = ready.get_document("decision") else {
+                    return Ok(None);
+                };
+                let status = text_field(ready, "status")?;
+                if !policy::decision_event(
+                    true,
+                    text_field(decision, "verdict")? == status,
+                    status == "proved",
+                    status == "disproved",
+                ) {
+                    return Ok(None);
+                }
+                let receipt = ObjectId::parse_str(text_field(decision, "id")?).map_err(|_| DATA)?;
+                proofs::verified_at(receipt)
+            } else {
+                String::new()
+            };
+            let day = date.get(..10).unwrap_or_default();
+            let key = order_key(id, day, true)?;
+            if s.get("cursor").ends_with(id)
+                && s.cursor("works", id, &format!("{:?}{day}", Match::All)) == s.get("cursor")
+            {
+                after = Some(key.clone());
+            }
+            keys.push(key);
+        }
+    }
+    if s.has("cursor") && after.is_none() {
+        return Err(invalid_query("cursor"));
+    }
+    let page = ordered_keys(app, &keys, after.as_deref(), PAGE + 1).await?;
+    let ids = page
+        .iter()
+        .map(|key| key.split_once(':').map(|(_, id)| id.to_owned()).ok_or(DATA))
+        .collect::<Result<Vec<_>>>()?;
+    let works = load(app, s, None, Some(&ids)).await?;
+    let (matches, _) = hits_and_facets(s, &works)?;
+    let mut selected = std::collections::HashMap::new();
+    for hit in matches {
+        selected.insert(order_key(&hit.work.id, hit.date, true)?, hit);
+    }
+    let Some(hits) = page
+        .iter()
+        .map(|key| selected.remove(key))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(None);
+    };
+    Ok(Some(render(app, s, keys.len() as u64, hits, facets).await?))
 }
 
 // Only visible references reach this point. Key historical decisions by the

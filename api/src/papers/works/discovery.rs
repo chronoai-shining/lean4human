@@ -596,17 +596,17 @@ fn hits_and_facets<'a>(s: &Search, works: &'a [Work]) -> Result<(Vec<Hit<'a>>, F
 
 // A work can match different fixed sources in two searches. Index their distinct
 // public days, never a user's query, grants or cursor.
-// verus-boundary 462a09405b336df53bb69152b86327e4df72de203ca22c04c42a0171762a3ca6 Encode the verified reverse_day and visible work ID as one MongoDB order key.
-fn order_key(hit: &Hit<'_>, dated: bool) -> Result<String> {
+// verus-boundary 15b98faaee112156266618a4245a8137b1cf9c151f0a0fc00d9fcdd9d22246b3 Encode the verified reverse_day and visible work ID as one MongoDB order key.
+fn order_key(id: &str, date: &str, dated: bool) -> Result<String> {
     if !dated {
-        return Ok(hit.work.id.clone());
+        return Ok(id.to_owned());
     }
-    let day = if hit.date.is_empty() {
+    let day = if date.is_empty() {
         0
     } else {
-        hit.date.replace('-', "").parse::<u32>().map_err(|_| DATA)?
+        date.replace('-', "").parse::<u32>().map_err(|_| DATA)?
     };
-    Ok(format!("~{:08x}:{}", policy::reverse_day(day), hit.work.id))
+    Ok(format!("~{:08x}:{id}", policy::reverse_day(day)))
 }
 
 // verus-boundary 70f6de03d0db2f746781e5556d4e61987dbaa87f8aa65b71139a122f68ad8a11 Pass the matched public rows and facets to the indexed MongoDB reader.
@@ -615,7 +615,7 @@ async fn browse(app: &App, s: &Search, works: &[Work]) -> ResponseResult<Value> 
     discovery_page(app, s, matches.len() as u64, matches, facets).await
 }
 
-// verus-boundary c60fb7f6e1b4555aa5c44d31514502a791716de3588b7ac37fe9b113d6074ae1 Read each match class via ordered_keys with the validated cursor and one lookahead row.
+// verus-boundary 9f65b7c6866197d2b6340282b8af264df12ec494a6fe51ee34cac5b1855650da Read each match class via ordered_keys with the validated cursor and one lookahead row.
 async fn discovery_page(
     app: &App,
     s: &Search,
@@ -629,7 +629,7 @@ async fn discovery_page(
     let old = s.old_order();
     let mut anchor = None;
     for hit in matches {
-        let key = order_key(&hit, s.has("sort"))?;
+        let key = order_key(&hit.work.id, hit.date, s.has("sort"))?;
         if !old && cursor.ends_with(&hit.work.id) && hit.cursor(s) == cursor {
             anchor = Some((hit.kind, key.clone()));
         }
@@ -763,12 +763,15 @@ params(("locale"=Option<String>,Query),
 ("facetCursor"=Option<String>,Query)),
 responses((status=200,description="Public works, exact total, nextCursor and requested facets. Each work includes metadata, metadataSource, matchKind, matchSource, requestedVersion, missing fields, matchedProblemCount and the first five matchedProblemIds. Repeat a group for OR, repeat author for AND. One problem must satisfy all problem groups. Facet counts exclude that group's current choices."),
 (status=400,description="Invalid query field or cursor."),(status=503,description="Public records unavailable.")))]
-// verus-boundary 91b7a1cf6b609bcf4e3d2aba765a170b61a9677cc2d9a24dd4b754181a266acb Decode public filters and serialize the discovery page with its full candidate count.
+// verus-boundary 99d8a316c35f4e65348beb0c10477250e755cc278e46964394792183bbce5727 Decode public filters and serialize the discovery page with its full candidate count.
 pub(in crate::papers) async fn list(
     State(app): State<App>,
     RawQuery(raw): RawQuery,
 ) -> ResponseResult<Json<Value>> {
     let s = Search::parse(raw.as_deref().unwrap_or_default(), false)?;
+    if let Some(page) = catalog::progress_page(&app, &s).await? {
+        return Ok(Json(page));
+    }
     let (candidates, total) = catalog::candidates(&app, &s).await?;
     Ok(Json(listed(&app, &s, candidates.as_deref(), total).await?))
 }
@@ -1165,6 +1168,23 @@ mod tests {
                 .unwrap(),
             1
         );
+        let mut raw = String::from("sort=progress&facet=problemStatus&problemStatus=unproved");
+        for _ in 0..3 {
+            let s = Search::parse(&raw, false).unwrap();
+            let expected = listed(&app, &s, None, None).await.unwrap();
+            let actual = catalog::progress_page(&app, &s).await.unwrap().unwrap();
+            assert_eq!(expected, actual);
+            let Some(cursor) = actual["nextCursor"].as_str() else {
+                break;
+            };
+            raw =
+                format!("sort=progress&facet=problemStatus&problemStatus=unproved&cursor={cursor}");
+        }
+        let unrelated = Search::parse("sort=progress&from=2025-05-01", false).unwrap();
+        assert!(catalog::progress_page(&app, &unrelated)
+            .await
+            .unwrap()
+            .is_none());
         for axis in ["submitted", "revised", "collected", "progress"] {
             let mut anchor = String::new();
             let mut first = BTreeSet::new();
