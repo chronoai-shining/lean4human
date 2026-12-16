@@ -37,12 +37,29 @@ fn rolling_restart_preserves_receipt_epoch_and_monotonic_sequence() {
 fn missed_arrivals_are_visible_in_both_the_window_and_stage() {
     let mut stage = Report::default();
     let mut window = Report::default();
-    Report::missed(&mut stage, &mut window, 1);
-    Report::missed(&mut stage, &mut window, 512);
+    let late = Miss {
+        slot: 202,
+        pending: 1,
+        prepare_ns: 100,
+        wake_lag_ns: 0,
+        queue_ns: 25_000_001,
+        lag_ns: 25_000_002,
+    };
+    Report::finish(&mut stage, &mut window, Err(late));
+    Report::finish(
+        &mut stage,
+        &mut window,
+        Err(Miss {
+            pending: 512,
+            ..late
+        }),
+    );
     for report in [&stage, &window] {
         let summary = report.summary(Duration::from_secs(10));
         assert_eq!(summary["late"], 1);
         assert_eq!(summary["saturated"], 1);
+        assert_eq!(summary["first_miss"]["pending"], 1);
+        assert_eq!(summary["first_miss"], json!(late));
         assert_eq!(summary["counts"]["sent"], 0);
         assert_eq!(report.status(2), 2);
     }
