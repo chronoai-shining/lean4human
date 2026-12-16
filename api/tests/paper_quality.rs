@@ -1006,7 +1006,8 @@ async fn unfiltered_works_page_keeps_only_selected_keys_and_current_visibility()
             "tags":[{"category":"source","key":"research-paper"}],
             "references":[
                 {"role":"open-as-of","citation":"WorkFixture provisional"},
-                {"role":"open-as-of","citation":"WorkFixture DOI","url":"https://doi.org/10.1234/common"},
+                {"role":"open-as-of","citation":"WorkFixture later","url":"https://doi.org/10.1234/common","locator":"B"},
+                {"role":"open-as-of","citation":"WorkFixture DOI","url":"https://doi.org/10.1234/common","locator":"A"},
             ]
         };
         crate::papers::work_sources::write_problem_sources(&mut row);
@@ -1015,6 +1016,8 @@ async fn unfiltered_works_page_keeps_only_selected_keys_and_current_visibility()
     problems.insert_many(docs).await.unwrap();
     let anon = HeaderMap::new();
     let mut path = format!("{WORKS}?locale=en");
+    let common = crate::auth::sha256("doi:10.1234/common");
+    let mut seen = 0;
     for size in [20, 4, 0] {
         let actual = expect(&app, M::GET, &path, &anon, Value::Null, 200).await;
         let reference = expect(
@@ -1030,10 +1033,16 @@ async fn unfiltered_works_page_keeps_only_selected_keys_and_current_visibility()
         assert_eq!(actual["total"], 24);
         let rows = actual["works"].as_array().unwrap();
         assert_eq!(rows.len(), size);
+        for row in rows.iter().filter(|r| r["id"] == common) {
+            assert_eq!(row["title"], "WorkFixture DOI");
+            assert_eq!(row["problemCounts"]["unproved"], 23);
+            seen += 1;
+        }
         if let Some(last) = rows.last() {
             path = format!("{WORKS}?locale=en&cursor={}", last["id"].as_str().unwrap());
         }
     }
+    assert_eq!(seen, 1);
     problems
         .update_many(doc! {}, doc! {"$set":{"stage":"draft"}})
         .await
