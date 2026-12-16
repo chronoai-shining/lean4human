@@ -94,7 +94,7 @@ async fn contributor_profile_burst_after_invalidation() {
         );
         if let Some(loads) = loads {
             if matches!(phase, "cold" | "invalidated") {
-                assert!((1..=readers).contains(&loads));
+                assert_eq!(loads, 1, "{phase} shared by {readers} readers");
             } else {
                 assert_eq!(loads, 0);
             }
