@@ -66,7 +66,7 @@ fn editions(locale: &str, work: Option<&str>) -> Vec<Document> {
     stages
 }
 
-// verus-boundary f5f91e171f6b670819fec9dcf1e8bf84402c1ba4e2cc504c47500ed6d4a310f5 Project public sources, ready problems and optional frozen receipt coordinates in MongoDB, respecting tree_access.
+// verus-boundary 54e492ff51a7373ceb4365452474688678daf463190a3336d3012c50a508817e Project public sources, ready problems and optional frozen receipt coordinates in MongoDB, respecting tree_access.
 fn pipeline(
     s: &Search,
     paused: bool,
@@ -150,7 +150,6 @@ fn pipeline(
         doc! {"$set":{"ready":{"$first":"$ready"}}},
     ]);
     rows.push(doc! {"$unionWith":{"coll":"papers","pipeline":receipts}});
-    rows.push(doc! {"$sort":{"work":1,"kind":1,"key":1,"url":1,"locator":1,"roundId":1}});
     rows
 }
 
@@ -316,12 +315,19 @@ impl Work {
         Ok(())
     }
 
-    // verus-boundary eb9b8c63dcb0cd7c82cf418cfeba4fa69bb4a189aaa8d43aff5e3edf21025068 Serialize counts from distinct problem keys and the public round and edition maps into the existing work format.
+    // verus-boundary 55b2c396a747d26ff2cb1e4d49348b33f1382b510bca7023c61f7485d64bc902 Serialize counts from distinct problem keys and the public round and edition maps into the existing work format.
     pub(super) fn summary(&self) -> Value {
         let head = self
             .records
             .iter()
-            .min_by_key(|row| std::cmp::Reverse(row["kind"].as_str()))
+            .min_by_key(|row| {
+                (
+                    std::cmp::Reverse(row["kind"].as_str()),
+                    string(&row["key"]),
+                    string(&row["url"]),
+                    string(&row["source"]["locator"]),
+                )
+            })
             .expect("visible work");
         let mut counts = json!({"proved":0,"disproved":0,"unproved":0,"unknown":0});
         for p in self.problems.values() {
@@ -343,7 +349,12 @@ impl Work {
                 }
             }
         }
-        if let Some(record) = self.records.iter().rev().find(|r| r["charted"] == true) {
+        if let Some(record) = self
+            .records
+            .iter()
+            .filter(|r| r["charted"] == true)
+            .max_by_key(|r| string(&r["key"]))
+        {
             if let Some(counts) = self.rounds[record["key"].as_str().unwrap()].get("edgeCounts") {
                 work["edgeCounts"] = counts.clone();
             }
@@ -558,7 +569,7 @@ async fn attach_decisions(
     Ok(())
 }
 
-// verus-boundary 30a1e3b18f815b2bf088cd58e8a83989c031dc5accebafc36ad298ff9da3476a Batch the visible reference and receipt lookups for a page of ready problem IDs.
+// verus-boundary 8ae56ec6f46b588ea80eef6472266bad955633829b48d031cfa1a1736a14d807 Batch the visible reference and receipt lookups for a page of ready problem IDs.
 pub(super) async fn cross_sources(
     app: &App,
     s: &Search,
@@ -583,7 +594,6 @@ pub(super) async fn cross_sources(
     rows.push(doc! {"$match":{"work":{"$ne":id},"kind":"problem","key":{"$in":&ids}}});
     rows.push(doc!{"$project":{"_id":0,"workId":"$work","key":1,"sourceUrl":{"$ifNull":["$sourceUrl","$url",Bson::Null]},
         "locator":{"$ifNull":["$locator",Bson::Null]},"roundId":1,"treeId":1,"revision":1,"node":1}});
-    rows.push(doc! {"$sort":{"workId":1,"key":1,"roundId":1,"locator":1}});
     let mut cursor = app
         .store
         .durable_collection("proofProblems")
@@ -653,7 +663,7 @@ pub(super) struct Counted {
     pub(super) facets: Option<Facets>,
 }
 
-// verus-boundary 13a7f2126ea601da94423d1eb1017c916e5c9a10f97ef0296af6142437f2b20f Select the MongoDB page or exact identifier plan from the decoded filter and cursor fields.
+// verus-boundary 01021283fab1cff09dd0dac0e350a46d722e1bd3f1b63c47e07f99798abeaa28 Select the MongoDB page or exact identifier plan from the decoded filter and cursor fields.
 pub(super) async fn candidates(
     app: &App,
     s: &Search,
@@ -703,22 +713,15 @@ pub(super) async fn candidates(
         let works = read_catalog(app, s, None, None, true).await?;
         let (matches, facets) = hits_and_facets(s, &works)?;
         let total = matches.len() as u64;
-        // In default order every match has the same kind and date. The
-        // catalog's work ID order therefore matches the rendered order.
-        let (after, anchor) = if s.old_order() {
-            (s.get("cursor"), false)
-        } else if let Some((_, id)) = s.get("cursor").split_once(':') {
-            (id, true)
-        } else {
-            ("", false)
-        };
-        let ids: Vec<_> = matches
-            .into_iter()
-            .map(|hit| &hit.work.id)
-            .filter(|key| key.as_str() > after || (anchor && key.as_str() == after))
-            .take(PAGE + 1 + usize::from(anchor))
-            .cloned()
-            .collect();
+        let anchor = (!s.old_order())
+            .then(|| s.get("cursor").split_once(':').map(|(_, id)| id))
+            .flatten();
+        let keys: Vec<_> = matches.into_iter().map(|hit| hit.work.id.clone()).collect();
+        let after = anchor.or_else(|| s.has("cursor").then(|| s.get("cursor")));
+        let mut ids = ordered_keys(app, &keys, after, PAGE + 1).await?;
+        if let Some(id) = anchor.filter(|id| keys.iter().any(|key| key == id)) {
+            ids.insert(0, id.to_owned());
+        }
         let page_len = ids.len();
         return Ok((
             Some(ids),

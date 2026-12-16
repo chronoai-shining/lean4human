@@ -140,6 +140,15 @@ pub(crate) fn advance_read(visible: bool, newer: bool) -> bool {
     visible && newer
 }
 
+/// Fixed-width YYYYMMDD values sort newest first. Zero denotes an unknown day.
+#[cfg_attr(verus_keep_ghost, verus_spec(key => ensures
+    key as int + day as int == u32::MAX as int,
+    (key == u32::MAX) == (day == 0),
+))]
+pub(crate) fn reverse_day(day: u32) -> u32 {
+    u32::MAX - day
+}
+
 /// A receipt with a problem scope must name this problem, even for a shared target.
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
     allowed == (same_target && (!scoped || same_problem)),
