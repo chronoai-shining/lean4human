@@ -24,6 +24,10 @@ if [ "$1" = node ]; then
     . infra/local/lab/storage/common.sh
     . infra/local/lab/node.sh
     storage_snapshot "$run/before"
+    kubectl get pods -n kube-system -l svccontroller.k3s.cattle.io/svcname=traefik \
+        -o json >"$run/listeners"
+    jq -e '(.items | length)==1 and .items[0].spec.nodeName=="k3d-l4h-lab-server-0"
+        and all(.items[0].status.containerStatuses[]; .ready)' "$run/listeners"
     kubectl get pods -o wide >"$run/placement"
 fi
 if [ "$1" = migration ]; then

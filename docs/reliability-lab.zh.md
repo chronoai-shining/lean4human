@@ -65,4 +65,4 @@ mise run app-dev lab-up
 
 实验控制节点承载 CoreDNS、Metrics Server、Traefik 和 API 入口 HAProxy，工作节点退出时仍可解析副本地址、采集指标和路由。代理检查就绪副本，连接建立失败时最多另选两次。仅健康、题库列表、论文列表、讨论列表及两个公开订阅的 GET 允许在上游断开且未返回响应时重试，HAProxy 最多另选两次，Traefik 连接代理失败可再试一次。投票、授权回调、派单不重放。控制节点与网关故障不在本轮覆盖范围内。
 
-对照 ingress.log 的入口与上游状态码、router.log 的连接结果和 election.log 的选主及可写时间。这些原件仅在本机保留。检查 recovery.json 和全程退出码，最后三个完整窗口与票数恢复正常仍须报告中断期间的错误。
+K3s ServiceLB 仅在控制节点监听 HTTPS，防止 k3d 把已建立的客户端连接放在故障节点。演练前从 listeners 核对监听位置。对照 ingress.log 的入口与上游状态码、router.log 的连接结果和 election.log 的选主及可写时间。这些原件仅在本机保留。检查 recovery.json 和全程退出码，最后三个完整窗口与票数恢复正常仍须报告中断期间的错误。
