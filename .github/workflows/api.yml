@@ -2,6 +2,9 @@ name: API checks
 on:
   workflow_call:
     inputs:
+      image:
+        type: boolean
+        required: true
       release:
         type: boolean
         default: false
@@ -68,6 +71,7 @@ jobs:
           cargo test --locked "$dispatch" -- --ignored --exact --show-output
           cargo test --locked -- --ignored --skip "$scale" --skip "$catalog" --skip "$claims" --skip "$dispatch"
   check-image:
+    if: inputs.image
     outputs:
       artifact: ${{ steps.archive.outputs.artifact-id }}
       digest: ${{ steps.build.outputs.digest }}

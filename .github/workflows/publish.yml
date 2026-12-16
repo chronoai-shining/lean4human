@@ -56,6 +56,7 @@ jobs:
       staged-api: ${{ steps.receipt.outputs.api }}
       web: ${{ steps.delta.outputs.web }}
       api: ${{ steps.delta.outputs.api }}
+      api-image: ${{ steps.delta.outputs.api-image }}
       spec: ${{ steps.delta.outputs.spec }}
       publish: ${{ steps.delta.outputs.publish }}
       environment: ${{ steps.delta.outputs.environment }}
@@ -118,6 +119,7 @@ jobs:
         run: |
           web=true
           api=true
+          api_tests=false
           spec=true
           publish=false
           environment=''
@@ -153,6 +155,7 @@ jobs:
               selected=$(bash .chrono-harness/ci/app-jobs.sh "$base" "$GITHUB_SHA")
               web=$(jq -r .web <<< "$selected")
               api=$(jq -r .api <<< "$selected")
+              api_tests=$(jq -r '.apiTests | if type == "boolean" then . else error("missing API test selection") end' <<< "$selected")
               spec=$(jq -r .spec <<< "$selected")
             fi
           fi
@@ -182,6 +185,9 @@ jobs:
                 ;;
             esac
           fi
+          # Keep release inputs separate from test selection, including batch promotion.
+          echo "api-image=$api" >> "$GITHUB_OUTPUT"
+          if [[ "$api_tests" == true && -z "$environment" ]]; then api=true; fi
           {
             printf 'org=%s\nenvironment=%s\npublish=%s\n' "$CD_ORG" "$environment" "$publish"
             printf 'web=%s\napi=%s\nspec=%s\n' "$web" "$api" "$spec"
@@ -199,6 +205,7 @@ jobs:
     if: needs.select.outputs.api == 'true'
     uses: ./.github/workflows/api.yml
     with:
+      image: ${{ needs.select.outputs.api-image == 'true' }}
       release: ${{ needs.select.outputs.publish == 'true' }}
   spec:
     needs: select
@@ -339,7 +346,7 @@ jobs:
             for revision in $later; do
               base=$(git rev-parse "$revision^1")
               selected=$(bash .chrono-harness/ci/app-jobs.sh "$base" "$revision")
-              if jq -e 'any(.[]; . == true)' <<< "$selected" >/dev/null; then
+              if jq -e '.web or .api or .spec' <<< "$selected" >/dev/null; then
                 echo 'Deployment skipped. A later release branch commit changed release inputs.' >> "$GITHUB_STEP_SUMMARY"
                 exit 0
               fi
