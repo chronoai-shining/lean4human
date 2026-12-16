@@ -99,7 +99,7 @@ async fn seed(app: &App, start: usize, rows: usize) {
             .insert_many((begin..rows.min(begin + 500)).map(|i| {
                 let label = if i % 10 == 0 { "Geometry" } else { "Algebra" };
                 let mut row = doc! {
-                    "problemId":format!("L4H-20261211-145831-{i:04X}-DistinctArticle"),
+                    "problemId":format!("L4H-20261211-145831-{i:06X}-DistinctArticle"),
                     "stage":"ready","title":"Question","revision":1,
                     "publicEvidence":{"status":"unproved","version":1_i64},
                     "tags":[{"category":"source","key":"research-paper"}],
@@ -528,6 +528,216 @@ async fn directory_cost_and_visibility() {
     assert!(failures.is_empty(), "{failures:?}");
 }
 
+// R43. Set WORKS_100K=1 for one independent Release run. Keep shared CI small.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires isolated TEST_MONGODB_URI with profiling"]
+async fn directory_tail_contention() {
+    use mongodb::event::{cmap::CmapEvent, EventHandler};
+    use std::sync::{Arc, Mutex};
+
+    let full = std::env::var("WORKS_100K").as_deref() == Ok("1");
+    let (env, db) = mongo_fixture().await;
+    let mut app = Application::new(defaults(), &env).await.unwrap();
+    // Observe terminal checkout events on the directory's real read pool.
+    let waits = Arc::new(Mutex::new(Vec::new()));
+    let observed = waits.clone();
+    let mut options = crate::store::client_options(&env).await.unwrap();
+    options.cmap_event_handler = Some(EventHandler::callback(move |event| {
+        if let CmapEvent::ConnectionCheckedOut(event) = event {
+            observed.lock().unwrap().push(event.duration.as_micros());
+        }
+    }));
+    let mut store = crate::store::Store::new(&env).await.unwrap();
+    store.db = mongodb::Client::with_options(options)
+        .unwrap()
+        .database(db.name());
+    Arc::get_mut(&mut app).unwrap().store = Arc::new(store);
+    app.store.initialize_catalog_indexes().await.unwrap();
+    let server = MockServer::start(crate::router(app.clone()).await.unwrap()).await;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(80))
+        .build()
+        .unwrap();
+    let mut ids = Vec::new();
+    let mut failures = Vec::new();
+    for rows in if full { [50_000, 100_000] } else { [40, 60] } {
+        seed(&app, ids.len(), rows).await;
+        ids.extend((ids.len()..rows).map(work_id));
+        ids.sort_unstable();
+        assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
+        if rows == 100_000 {
+            assert_eq!(
+                ids[rows - 21],
+                "zzAghsGknshRgF_IE29zZn9XYt_F5-IL2Epjb0oI_xQ"
+            );
+        }
+        let page = |path: &str, offset: usize| {
+            let mut url = server.url.join(&format!("{path}?locale=zh")).unwrap();
+            if offset > 0 {
+                url.query_pairs_mut()
+                    .append_pair("cursor", &ids[offset - 1]);
+            }
+            Page {
+                url,
+                expected: &ids,
+                offset,
+            }
+        };
+        for path in [WORKS, DISCOVERY] {
+            let home = page(path, 0);
+            if full && path == WORKS && rows == 100_000 {
+                let dictionary = db.collection::<Document>("paperWorkOrder");
+                dictionary.drop().await.unwrap();
+                let (result, reads) = profiled(&db, home.read(&client)).await;
+                let elapsed = result.unwrap().0;
+                let keys = dictionary.count_documents(doc! {}).await.unwrap();
+                assert_eq!(keys, rows as u64);
+                println!(
+                    "paper_cold {}",
+                    json!({"rows":rows,"elapsed_us":elapsed,"index_keys":keys,"reads":reads})
+                );
+            } else {
+                home.read(&client).await.unwrap();
+            }
+        }
+        if rows == 50_000 || rows == 40 {
+            continue;
+        }
+        for offset in [rows - 20, 0] {
+            for &width in if full { &[8, 16, 32][..] } else { &[2][..] } {
+                for path in [DISCOVERY, WORKS] {
+                    let page = page(path, offset);
+                    waits.lock().unwrap().clear();
+                    let results = join_all((0..width).map(|_| page.read(&client))).await;
+                    let mut pool = std::mem::take(&mut *waits.lock().unwrap());
+                    pool.sort_unstable();
+                    let mut times = Vec::new();
+                    for result in results {
+                        match result {
+                            Ok((us, _, _)) => times.push(us),
+                            Err(e) => failures.push(format!("{path} {offset} {width}: {e}")),
+                        }
+                    }
+                    times.sort_unstable();
+                    let q = |v: &[u128], p: usize| {
+                        v.get((v.len() * p).div_ceil(100).saturating_sub(1))
+                            .copied()
+                    };
+                    println!(
+                        "paper_tail {}",
+                        json!({"path":path,"offset":offset,"rows":rows,"n":width,
+                        "errors":width-times.len(),"p50_us":q(&times,50),"p95_us":q(&times,95),
+                        "times_us":times,"checkouts":pool.len(),"pool_p50_us":q(&pool,50),"pool_p95_us":q(&pool,95),"pool_us":pool})
+                    );
+                }
+            }
+            for path in [DISCOVERY, WORKS] {
+                let p = page(path, offset);
+                p.profile(&client, &db, rows).await.unwrap();
+                let profile = db.collection::<Document>("system.profile");
+                let order = profile
+                    .find_one(doc! {"command.find":"paperWorkOrder"})
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let cmd = order.get_document("command").unwrap();
+                let mut find = doc! {"find":"paperWorkOrder"};
+                for key in ["filter", "hint", "sort", "projection", "limit"] {
+                    find.insert(key, cmd.get(key).unwrap().clone());
+                }
+                let plan = db
+                    .run_command(doc! {"explain":find,"verbosity":"executionStats"})
+                    .await
+                    .unwrap();
+                let winning = plan
+                    .get_document("queryPlanner")
+                    .unwrap()
+                    .get_document("winningPlan")
+                    .unwrap();
+                let rendered = serde_json::to_string(winning).unwrap();
+                assert!(rendered.contains("\"indexName\":\"_id_\""), "{rendered}");
+                assert!(!rendered.contains("\"stage\":\"SORT\""), "{rendered}");
+                println!(
+                    "paper_order {}",
+                    json!({"path":path,"offset":offset,"plan":plan})
+                );
+                if full {
+                    let filter = doc! {
+                        "command.aggregate":"proofProblems",
+                        "command.pipeline.$facet":{"$exists":true}
+                    };
+                    let command = profile.find_one(filter).await.unwrap().unwrap();
+                    let pipeline = command
+                        .get_document("command")
+                        .unwrap()
+                        .get_array("pipeline")
+                        .unwrap();
+                    let explain = doc! {
+                        "explain":{"aggregate":"proofProblems","pipeline":pipeline.clone(),"cursor":{}},
+                        "verbosity":"executionStats"
+                    };
+                    let plan = db.run_command(explain).await.unwrap();
+                    println!(
+                        "tail_plan {}",
+                        json!({"path":path,"offset":offset,"plan":plan})
+                    );
+                }
+            }
+        }
+    }
+    drop(server);
+    db.drop().await.unwrap();
+    app.store.db.client().clone().shutdown().await;
+    db.client().clone().shutdown().await;
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_MONGODB_URI"]
+async fn directory_index_recovers_without_republishing_hidden_works() {
+    let (app, _server) = fixture_on(mongo_settings()).await;
+    seed(&app, 0, 45).await;
+    let order = app.store.durable_collection("paperWorkOrder");
+    let paths = [WORKS, DISCOVERY];
+    let headers = HeaderMap::new();
+    let read = |path| expect(&app, M::GET, path, &headers, Value::Null, 200);
+    let initial = join_all(paths.map(read)).await;
+    assert_eq!(order.count_documents(doc! {}).await.unwrap(), 45);
+    let dates = order.distinct("createdAt", doc! {}).await.unwrap();
+    assert!(dates.len() > 1);
+    let indexes: Vec<_> = order
+        .list_indexes()
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    assert!(indexes.iter().any(|idx| idx.keys == doc! {"createdAt":1}
+        && idx.options.as_ref().unwrap().expire_after == Some(Duration::from_secs(86400))));
+    order.drop().await.unwrap();
+    assert_eq!(join_all(paths.map(read)).await, initial);
+    assert_eq!(order.count_documents(doc! {}).await.unwrap(), 45);
+    let hidden = initial[0]["works"][0]["id"].as_str().unwrap();
+    app.store
+        .durable_collection("proofProblems")
+        .update_one(
+            doc! {"workSources.id":hidden},
+            doc! {"$set":{"stage":"draft"}},
+        )
+        .await
+        .unwrap();
+    let visible = join_all(paths.map(read)).await;
+    let mut ids = (0..45).map(work_id).collect::<Vec<_>>();
+    ids.sort_unstable();
+    for body in visible {
+        assert_eq!(body["total"], 44);
+        assert_eq!(body["works"][0]["id"], initial[0]["works"][1]["id"]);
+        assert_eq!(body["nextCursor"], ids[20]);
+    }
+    app.store.db.drop().await.unwrap();
+}
+
 async fn original(app: &App, draft: &Value) -> Value {
     let mut invalid = draft.clone();
     invalid["sourceSha256"] = json!("invalid");
@@ -773,5 +983,72 @@ async fn doi_search_keeps_primary_related_and_citing_works_separate() {
             assert!(rows[2]["metadata"].get("doi").is_none());
         }
     }
+    app.store.db.drop().await.unwrap();
+}
+
+// One indexed base key can yield provisional IDs on both sides of a cursor.
+// Compare against the full search aggregation, which matches this entire fixture.
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn unfiltered_works_page_keeps_only_selected_keys_and_current_visibility() {
+    let (app, _server) = fixture_on(mongo_settings()).await;
+    let problems = app
+        .public_problems
+        .evidence_collection(&app.store)
+        .await
+        .unwrap();
+    let mut docs = Vec::new();
+    for i in 0..23 {
+        let mut row = doc! {
+            "problemId":format!("L4H-20261211-145831-{i:04X}-SharedArticle"),
+            "stage":"ready","title":"Question","revision":1,
+            "publicEvidence":{"status":"unproved","version":1_i64},
+            "tags":[{"category":"source","key":"research-paper"}],
+            "references":[
+                {"role":"open-as-of","citation":"WorkFixture provisional"},
+                {"role":"open-as-of","citation":"WorkFixture later","url":"https://doi.org/10.1234/common","locator":"B"},
+                {"role":"open-as-of","citation":"WorkFixture DOI","url":"https://doi.org/10.1234/common","locator":"A"},
+            ]
+        };
+        crate::papers::work_sources::write_problem_sources(&mut row);
+        docs.push(row);
+    }
+    problems.insert_many(docs).await.unwrap();
+    let anon = HeaderMap::new();
+    let mut path = format!("{WORKS}?locale=en");
+    let common = crate::auth::sha256("doi:10.1234/common");
+    let mut seen = 0;
+    for size in [20, 4, 0] {
+        let actual = expect(&app, M::GET, &path, &anon, Value::Null, 200).await;
+        let reference = expect(
+            &app,
+            M::GET,
+            &format!("{path}&q=WorkFixture"),
+            &anon,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(actual, reference);
+        assert_eq!(actual["total"], 24);
+        let rows = actual["works"].as_array().unwrap();
+        assert_eq!(rows.len(), size);
+        for row in rows.iter().filter(|r| r["id"] == common) {
+            assert_eq!(row["title"], "WorkFixture DOI");
+            assert_eq!(row["problemCounts"]["unproved"], 23);
+            seen += 1;
+        }
+        if let Some(last) = rows.last() {
+            path = format!("{WORKS}?locale=en&cursor={}", last["id"].as_str().unwrap());
+        }
+    }
+    assert_eq!(seen, 1);
+    problems
+        .update_many(doc! {}, doc! {"$set":{"stage":"draft"}})
+        .await
+        .unwrap();
+    let hidden = expect(&app, M::GET, WORKS, &anon, Value::Null, 200).await;
+    assert_eq!(hidden["total"], 0);
+    assert_eq!(hidden["works"], json!([]));
     app.store.db.drop().await.unwrap();
 }

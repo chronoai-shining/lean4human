@@ -358,14 +358,14 @@ function PaperThresholdEditor({ subject, copy }: { subject: string; copy: Copy }
     void synchronize()
     return () => current.current?.abort()
   }, [synchronize])
-  return <section className="permission-panel" aria-labelledby="paper-setting"><h2 id="paper-setting">{copy.paperReview}</h2>
+  return <section className="permission-panel review-settings" aria-labelledby="paper-setting"><h2 id="paper-setting">{copy.paperReview}</h2>
     <p>{copy.thresholdScope}</p>
     {feedback === 'error' ? <><p role="alert">{copy.thresholdUnavailable}</p>
-      <button type="button" onClick={() => void synchronize()}>{copy.thresholdReload}</button></> : stored === null ? <p role="status">{copy.loadingThreshold}</p> :
+      <button className="secondary-button" type="button" onClick={() => void synchronize()}>{copy.thresholdReload}</button></> : stored === null ? <p role="status">{copy.loadingThreshold}</p> :
       <form onSubmit={e => { e.preventDefault(); void synchronize(Number(draft)) }}>
         <label>{copy.thresholdLabel} <input type="number" required min={1} step={1} value={draft}
           disabled={feedback === 'busy'} onChange={e => { setDraft(e.target.value); setFeedback('') }} /></label>{' '}
-        <button type="submit" disabled={feedback === 'busy' || !Number.isSafeInteger(Number(draft)) || Number(draft) < 1 || Number(draft) === stored}>{copy.thresholdSave}</button>
+        <button className="secondary-button" type="submit" disabled={feedback === 'busy' || !Number.isSafeInteger(Number(draft)) || Number(draft) < 1 || Number(draft) === stored}>{copy.thresholdSave}</button>
         {feedback === 'saved' && <p role="status">{copy.thresholdSaved.replace('{count}', String(stored))}</p>}
       </form>}
   </section>

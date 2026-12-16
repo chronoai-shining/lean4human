@@ -6,6 +6,116 @@ use super::*;
 use bson::Bson;
 use std::time::Duration;
 
+const ORDER: &str = "paperWorkOrder";
+
+// The dictionary stores only opaque keys. Membership always comes from this
+// request's authorized sources, including when an old key remains indexed.
+// verus-boundary d4911ce49c24d97f1b6c5f9e76135f9cb782fcfb7eceda2b4df380d568387e97 Reads the MongoDB identity index, fills missing keys and verifies the indexed result after concurrent upserts.
+pub(super) async fn ordered_keys(
+    app: &App,
+    keys: &[String],
+    after: Option<&str>,
+    limit: usize,
+) -> Result<Vec<String>> {
+    use std::collections::HashSet;
+    let ordered = app.store.durable_collection(ORDER);
+    let mut pending: HashSet<&str> = keys
+        .iter()
+        .map(String::as_str)
+        .filter(|id| after.is_none_or(|cursor| *id > cursor))
+        .collect();
+    if pending.is_empty() {
+        return Ok(Vec::new());
+    }
+    let min = pending.iter().copied().min().ok_or(DATA)?;
+    let max = pending.iter().copied().max().ok_or(DATA)?;
+    // A call orders one domain: plain IDs, reverse dates or facet labels.
+    // Never scan through another domain, even for large key sets.
+    if (min < "~" && max >= "~") || (min < "~k" && max >= "~k") {
+        return Err(DATA);
+    }
+    let mut bounds = doc! {"$gte":min,"$lte":max};
+    // Large sets need not fit in one BSON command.
+    if pending.len() <= 4096 {
+        bounds.insert("$in", pending.iter().copied().collect::<Vec<_>>());
+    }
+    let filter = doc! {"_id":bounds};
+    for attempt in 0..2 {
+        let mut cursor = ordered
+            .find(filter.clone())
+            .hint(mongodb::options::Hint::Keys(doc! {"_id":1}))
+            .sort(doc! {"_id":1})
+            .projection(doc! {"_id":1})
+            .max_time(Duration::from_secs(15))
+            .await?;
+        let mut page = Vec::new();
+        while let Some(row) = cursor.try_next().await? {
+            let id = text_field(&row, "_id")?;
+            if pending.remove(id) {
+                page.push(id.to_owned());
+                if page.len() == limit {
+                    // Only a missing earlier key could change this prefix.
+                    pending.retain(|other| *other < id);
+                    if pending.is_empty() {
+                        return Ok(page);
+                    }
+                    break;
+                }
+            }
+            if pending.is_empty() {
+                return Ok(page);
+            }
+        }
+        if attempt == 1 {
+            return Err(ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "paper_work_order_unavailable",
+            ));
+        }
+        // Concurrent readers may populate the same missing keys. Verify the
+        // whole set via the index again before returning any page.
+        // Expire orphaned keys as well as historical dates and facet values.
+        // The dictionary is disposable; the live query detects any gap.
+        let options = mongodb::options::IndexOptions::builder()
+            .expire_after(Duration::from_secs(86400))
+            .build();
+        ordered
+            .create_index(
+                mongodb::IndexModel::builder()
+                    .keys(doc! {"createdAt":1})
+                    .options(options)
+                    .build(),
+            )
+            .await?;
+        let now = bson::DateTime::now().timestamp_millis();
+        for batch in pending.iter().copied().collect::<Vec<_>>().chunks(1000) {
+            if let Err(err) = ordered
+                .insert_many(batch.iter().map(|id| {
+                    // Stagger the TTL of a cold batch over twelve hours.
+                    let hash = ring::digest::digest(&ring::digest::SHA256, id.as_bytes());
+                    let spread =
+                        i64::from(u16::from_be_bytes([hash.as_ref()[0], hash.as_ref()[1]])) % 43200;
+                    doc! {"_id":*id,"createdAt":bson::DateTime::from_millis(now - 1000 * spread)}
+                }))
+                .ordered(false)
+                .await
+            {
+                if !matches!(err.kind.as_ref(), mongodb::error::ErrorKind::InsertMany(e)
+                    if e.write_concern_error.is_none() && e.write_errors.as_ref().is_some_and(|v| !v.is_empty() && v.iter().all(|w| w.code == 11000)))
+                {
+                    return Err(err.into());
+                }
+            }
+        }
+        pending.extend(
+            keys.iter()
+                .map(String::as_str)
+                .filter(|id| after.is_none_or(|cursor| *id > cursor)),
+        );
+    }
+    Err(DATA)
+}
+
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Browse {
@@ -23,6 +133,12 @@ pub(super) struct Detail {
     tree_cursor: Option<String>,
 }
 
+// Confirmed sources share a key. Other sources stay scoped to one problem.
+// verus-boundary 0390cfa850c596d3d76fbc9cee6a73742e3af663a33482090b5e3460d32dc4c5 Builds the MongoDB key expression for confirmed and problem-scoped reference projections.
+fn direct_key() -> Document {
+    doc! {"$cond":["$workSources.confirmed","$workSources.id",{"$concat":["$workSources.id",".","$problemId"]}]}
+}
+
 // Normalize the ready problem's direct references into rows with the same
 // keys as public round receipts. Never infer a work from a problem title.
 // verus-boundary 3d08128d9aa7f3db059cca771bc7a9ac2b62b7a2649780631e028c341f591e32 Delegate the original ready-reference plan to direct_projection with no extra output fields.
@@ -30,7 +146,7 @@ fn direct_rows(locale: &str, work: Option<&str>) -> Vec<Document> {
     direct_projection(locale, work, Document::new())
 }
 
-// verus-boundary 89fdb020d2ca98f8a2a737d46c62181ae5d20ec17e07836f66c3296b7d66cee2 Build the ready-reference MongoDB projection with optional fields for the Paper discovery reader.
+// verus-boundary de2d0efd7d5cf07dab13be4e75f0379aa9b6d072b973d3afc5c599bdec3ff60d Build the ready-reference MongoDB projection with optional fields for the Paper discovery reader.
 fn direct_projection(locale: &str, work: Option<&str>, extra: Document) -> Vec<Document> {
     let mut filter = problems::ready();
     if let Some(id) = work {
@@ -39,7 +155,7 @@ fn direct_projection(locale: &str, work: Option<&str>, extra: Document) -> Vec<D
         filter.insert("workSources.id", id.split('.').next().unwrap_or(id));
     }
     let mut projection = doc! {"_id":0,"kind":{"$literal":"problem"},"key":"$problemId",
-    "work":{"$cond":["$workSources.confirmed","$workSources.id",{"$concat":["$workSources.id",".","$problemId"]}]},
+    "work":direct_key(),
     "confirmed":"$workSources.confirmed","citationKey":"$workSources.citationKey","url":"$workSources.url",
     "reference":{"locale":{"$literal":locale},"text":{"citation":"$ref.citation",
         "locator":"$ref.locator","translations":"$ref.translations"}},
@@ -114,7 +230,7 @@ fn entity_group() -> Document {
     "graph":{"$first":"$graph"},"charted":{"$max":"$charted"}}
 }
 
-// verus-boundary d94583761eb38978acbe735dcddac2bee8fcb95dfff8886d84eb0b665d5aae5c Encodes the MongoDB search, sort and grouping stages for the selected sources.
+// verus-boundary e36221ec8bb398d622a709d6b32da0a1f324ba80904c7cbc6564ed8f8da714d8 Encodes the MongoDB search, sort and grouping stages for the selected sources.
 fn group_sources(
     mut stages: Vec<Document>,
     id: Option<&str>,
@@ -130,11 +246,17 @@ fn group_sources(
     } else {
         doc! {"$regexMatch":{"input":{"$concat":[{"$ifNull":["$label",""]}," ",{"$ifNull":["$citationTerms",""]}," ",{"$ifNull":["$citationKey",""]}," ",{"$ifNull":["$url",""]}]},"regex":pattern,"options":"i"}}
     };
-    stages.extend([
-        doc! {"$set":{"matched":matched}},
-        doc! {"$sort":{"work":1,"kind":1,"key":1,"url":1,"locator":1}},
-        doc! {"$group":group},
-    ]);
+    let mut group = group;
+    // Select the canonical source within each entity without ordering the
+    // entire input stream. The public page gets its order from the key index.
+    for (_, value) in group.iter_mut() {
+        if let Some(first) = value.as_document().and_then(|field| field.get("$first")) {
+            *value = Bson::Document(
+                doc! {"$top":{"sortBy":{"url":1,"locator":1},"output":first.clone()}},
+            );
+        }
+    }
+    stages.extend([doc! {"$set":{"matched":matched}}, doc! {"$group":group}]);
     stages
 }
 
@@ -443,10 +565,181 @@ fn visible_entities(locale: &str, id: Option<&str>, query: &str, paused: bool) -
     group_sources(rows, id, query, group)
 }
 
+// Unfiltered pages only need distinct public identities to determine order
+// and total. A visible round or edition contributes its own identity even
+// without ready receipts. Keep the visibility predicates shared with discovery.
+// verus-boundary d157296608a3675b57fc53b30aed3535276dead03f3cb6074390e3167e647513 Projects MongoDB identity rows from ready problems, public rounds and tree_access-authorized editions.
+fn visible_keys(locale: &str, paused: bool) -> Vec<Document> {
+    let mut stages = vec![
+        doc! {"$match":problems::ready()},
+        doc! {"$unwind":"$workSources"},
+        doc! {"$project":{"_id":0,"work":direct_key()}},
+    ];
+    stages.push(doc!{"$unionWith":{"coll":"papers","pipeline":[
+        {"$match":corrections::public_filter(&["changes-requested"])},{"$project":{"_id":0,"work":"$workSource.id"}}]}});
+    if publication_policy::paper_tree::tree_access(paused, true) {
+        let mut editions = tree::roots(None, None, locale);
+        editions.push(doc! {"$project":{"_id":0,"work":"$workSource.id"}});
+        stages.push(doc! {"$unionWith":{"coll":"papers","pipeline":editions}});
+    }
+    stages
+}
+
+// Resolve the page in the same aggregation as the count. The source indexes
+// match a base ID, so check the complete key again after expanding references:
+// provisional IDs include a problem suffix and a problem can cite several works.
+// verus-boundary 7a289f0ff2a1fd66da287cc5caafa32f2e2a4f1147075f5b1178aa3f795b11f7 Builds indexed lookups for the bounded cursor page and selects one source per entity before the shared summary projection.
+fn page_summaries(locale: &str, paused: bool) -> Vec<Document> {
+    let mut stages = Vec::new();
+    let mut direct = direct_rows(locale, None);
+    direct.push(doc! {"$match":{"$expr":{"$in":["$work","$$selected"]}}});
+    stages.extend([
+        doc! {"$group":{"_id":Bson::Null,"ids":{"$push":"$_id"},
+        "base":{"$addToSet":{"$arrayElemAt":[{"$split":["$_id","."]},0]}}}},
+        doc! {"$lookup":{"from":"proofProblems","localField":"base","foreignField":"workSources.id",
+        "let":{"selected":"$ids"},"pipeline":direct,"as":"direct"}},
+        doc! {"$lookup":{"from":"papers","localField":"ids","foreignField":"workSource.id",
+        "pipeline":round_rows(locale,None),"as":"rounds"}},
+    ]);
+    let mut sources = vec!["$direct", "$rounds"];
+    if publication_policy::paper_tree::tree_access(paused, true) {
+        stages.push(
+            doc! {"$lookup":{"from":"papers","localField":"ids","foreignField":"workSource.id",
+            "pipeline":tree::entries(locale,None),"as":"editions"}},
+        );
+        sources.push("$editions");
+    }
+    stages.extend([
+        doc! {"$project":{"rows":{"$concatArrays":sources}}},
+        doc! {"$unwind":"$rows"},
+        doc! {"$replaceWith":"$rows"},
+        // Membership is already resolved. Select the canonical source once
+        // per entity so the label, link and counts come from the same row.
+        doc! {"$group":{
+            "_id":{"work":"$work","kind":"$kind","key":"$key"},
+            "charted":{"$max":"$charted"},
+            "selected":{"$top":{"sortBy":{"url":1,"locator":1},"output":{
+                "label":{"$ifNull":["$reference","$label"]},"url":"$url",
+                "confirmed":"$confirmed","status":"$status","graph":"$graph"
+            }}}
+        }},
+        doc! {"$replaceWith":{"$mergeObjects":["$selected",{"_id":"$_id","matched":true,"charted":"$charted"}]}},
+    ]);
+    stages.extend(summaries());
+    stages
+}
+
+// Both list readers validate the indexed window against the same live
+// aggregation that computes the total. An unseen key inside that window, or
+// too few surviving keys, forces a repair before any page is published.
+// verus-boundary 54fe1d1ed6073cb7fa86c024a01a04f5658f260fc67fb653c971091c7ff33408 Joins the MongoDB index range to current authorized aggregation rows, requerying the index on incomplete coverage.
+async fn indexed_page(
+    app: &App,
+    locale: &str,
+    after: Option<&str>,
+    term: &str,
+    excluded: &[String],
+    summaries: bool,
+) -> Result<Document> {
+    use std::collections::HashMap;
+    let paused = app.paper_trees_paused;
+    let mut source = if term.is_empty() {
+        visible_keys(locale, paused)
+    } else {
+        let key = work_sources::search_key(term);
+        let mut rows = source_rows(locale, key.as_deref());
+        if publication_policy::paper_tree::tree_access(paused, true) {
+            rows.push(doc!{"$unionWith":{"coll":"papers","pipeline":tree::entries(locale,key.as_deref())}});
+        }
+        let mut stages = group_sources(
+            rows,
+            key.as_deref(),
+            if key.is_some() { "" } else { term },
+            doc! {"_id":"$work","matched":{"$max":"$matched"}},
+        );
+        stages.push(doc! {"$match":{"matched":true}});
+        stages.push(doc! {"$project":{"work":"$_id"}});
+        stages
+    };
+    if !excluded.is_empty() {
+        source.push(doc! {"$match":{"work":{"$nin":excluded}}});
+    }
+    source.push(doc! {"$group":{"_id":"$work"}});
+    let lower = after.unwrap_or_default();
+    let mut order = Vec::new();
+    let mut cursor = app
+        .store
+        .durable_collection(ORDER)
+        .find(doc! {"_id":{"$gt":lower,"$lt":"~"}})
+        .hint(mongodb::options::Hint::Keys(doc! {"_id":1}))
+        .sort(doc! {"_id":1})
+        .projection(doc! {"_id":1})
+        .limit((PAGE + 2) as i64)
+        .max_time(Duration::from_secs(15))
+        .await?;
+    while let Some(row) = cursor.try_next().await? {
+        order.push(text_field(&row, "_id")?.to_owned());
+    }
+    for attempt in 0..2 {
+        let bounded = order.len() > PAGE;
+        let mut range = doc! {"$gt":lower};
+        if let Some(last) = order.last().filter(|_| bounded) {
+            range.insert("$lte", last);
+        }
+        let mut window = vec![
+            doc! {"$match":{"_id":range}},
+            doc! {"$limit":(PAGE+3) as i64},
+        ];
+        if summaries {
+            window.extend(page_summaries(locale, paused));
+        }
+        let mut stages = source.clone();
+        stages.push(doc! {"$facet":{"works":window,"total":[{"$count":"n"}]}});
+        let mut result = collect(app, stages).await?;
+        let mut rows = HashMap::new();
+        for row in result.get_array("works").map_err(|_| DATA)? {
+            let id = text_field(
+                row.as_document().ok_or(DATA)?,
+                if summaries { "id" } else { "_id" },
+            )?;
+            rows.insert(id, row);
+        }
+        let items = order
+            .iter()
+            .filter_map(|id| rows.remove(id.as_str()).cloned())
+            .collect::<Vec<_>>();
+        if rows.is_empty() && (!bounded || items.len() > PAGE) {
+            result.insert("works", items);
+            return Ok(result);
+        }
+        if attempt == 1 {
+            break;
+        }
+        let mut refresh = source.clone();
+        refresh.push(doc! {"$match":{"_id":{"$gt":lower}}});
+        let mut live = app
+            .store
+            .durable_collection("proofProblems")
+            .aggregate(refresh)
+            .read_concern(work_sources::prepare(app).await?)
+            .max_time(Duration::from_secs(15))
+            .await?;
+        let mut keys = Vec::new();
+        while let Some(row) = live.try_next().await? {
+            keys.push(text_field(&row, "_id")?.to_owned());
+        }
+        order = ordered_keys(app, &keys, after, PAGE + 1).await?;
+    }
+    Err(ApiError(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "paper_work_order_unavailable",
+    ))
+}
+
 #[utoipa::path(get,path="/api/v1/paper-works",operation_id="listPaperWorks",
 params(("q"=Option<String>, Query, description="Search by title, citation, DOI, arXiv identifier or RFC number, such as RFC 9000."),("locale"=Option<String>, Query),("cursor"=Option<String>, Query)),
 responses((status=200,description="Public works grouped by bibliographic identity. Returns works, total and nextCursor. Counts use distinct ready problem IDs and current public rounds. Each work includes edgeCounts for create, local, external and derived receipts from its latest charted public round.")))]
-// verus-boundary 8c31c1f78517012f5ea7a18dd40fada7e33997725db7cff5a614bc26c36eb9c1 Decodes public search parameters, executes the work aggregation and serializes its bounded page and total.
+// verus-boundary 2874291290345a7acebcf34aca9d360e186f726505cea99aa40768be6ee9cb8b Decodes public search parameters, executes the work aggregation and serializes its bounded page and total.
 pub(super) async fn list(
     State(app): State<App>,
     Query(query): Query<Browse>,
@@ -459,20 +752,9 @@ pub(super) async fn list(
     if term.chars().count() > 120 || query.cursor.as_ref().is_some_and(|v| v.len() > 180) {
         return Err(BAD);
     }
-    let key = work_sources::search_key(term);
-    let mut stages = visible_entities(
-        locale,
-        key.as_deref(),
-        if key.is_some() { "" } else { term },
-        app.paper_trees_paused,
-    );
-    stages.extend(summaries());
-    stages.push(
-        doc! {"$facet":{"works":page("id",query.cursor.as_deref()),"total":[{"$count":"n"}]}},
-    );
     let result = {
         let _read = crate::telemetry::phase("paper_works", "read");
-        collect(&app, stages).await?
+        indexed_page(&app, locale, query.cursor.as_deref(), term, &[], true).await?
     };
     let _prepare = crate::telemetry::phase("paper_works", "prepare");
     let (works, next) = rows(&result, "works", "id", work_summary)?;

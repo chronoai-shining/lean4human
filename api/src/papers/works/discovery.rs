@@ -337,8 +337,8 @@ impl Facets {
         Ok(())
     }
 
-    // verus-boundary cf2d74ac8ab4133e27923876fd96aeb2935987434181743a88cc5222f7b24b1d Encode localized labels, selected keys and retain_page continuation cursors.
-    fn page(mut self, s: &Search) -> ResponseResult<Value> {
+    // verus-boundary 92007b301c48b2aebf6d8b491462b15db4bf0bc81609f250753832d7b03cdfdf Encode localized labels, selected keys and retain_page continuation cursors.
+    async fn page(mut self, app: &App, s: &Search) -> ResponseResult<Value> {
         let mut result = json!({});
         for group in s.values("facet") {
             let mut rows = self.0.remove(group).unwrap_or_default();
@@ -354,7 +354,8 @@ impl Facets {
                         .or_insert_with(|| (Label::simple(name, key), 0));
                 }
             }
-            let mut options = Vec::new();
+            let mut labels = std::collections::HashMap::new();
+            let mut keys = Vec::new();
             let mut pinned = Vec::new();
             for (label, n) in rows.into_values() {
                 let tag = &label.tag;
@@ -367,15 +368,15 @@ impl Facets {
                         .chain(label.aliases.iter())
                         .any(|v| folded(v).contains(s.get("facetQ")))
                 {
-                    options.push(entry);
+                    let name = format!("~k{}", tag.key);
+                    keys.push(name.clone());
+                    labels.insert(name, entry);
                 }
             }
-            options.sort_by(|a, b| {
-                b["count"]
-                    .as_u64()
-                    .cmp(&a["count"].as_u64())
-                    .then_with(|| string(&a["key"]).cmp(string(&b["key"])))
-            });
+            let mut options = Vec::new();
+            for key in ordered_keys(app, &keys, None, 0).await? {
+                options.push(labels.remove(&key).ok_or(DATA)?);
+            }
             if s.has("facetCursor") {
                 let offset = options
                     .iter()
@@ -467,7 +468,7 @@ fn dimension(group: &str, groups: &[&str]) -> u32 {
         .map_or(0, |i| 1 << i)
 }
 
-// verus-boundary 108da80ca3971c5ed0ef22ebdb98a4e4b06536e0b445b705cbe460cdb108977f Feed each record and each ready problem separately to covers, excluding and include, collecting visible facet DTOs.
+// verus-boundary 06010f508a1741314c71366b2e490b4261d78fff9a72a8ce10ecde157c8cfa61 Feed each record and each ready problem separately to covers, excluding and include, collecting visible facet DTOs.
 fn select<'a>(s: &Search, w: &'a Work, facets: &mut Facets) -> Result<Option<Hit<'a>>> {
     if s.has("workId") && s.get("workId") != w.id {
         return Ok(None);
@@ -512,7 +513,17 @@ fn select<'a>(s: &Search, w: &'a Work, facets: &mut Facets) -> Result<Option<Hit
     let best = records
         .iter()
         .filter(|(_, _, _, _, mask, _)| policy::covers(work_mask, *mask))
-        .min_by_key(|(_, m, k, _, _, date)| (*k, Reverse(*date), m.is_null()));
+        .min_by_key(|(r, m, k, _, _, date)| {
+            (
+                *k,
+                Reverse(*date),
+                m.is_null(),
+                string(&r["kind"]),
+                string(&r["key"]),
+                string(&r["url"]),
+                string(&r["source"]["locator"]),
+            )
+        });
     let mut problems = Vec::new();
     let mut seen = BTreeSet::new();
     for problem in w.problems.values() {
@@ -583,37 +594,83 @@ fn hits_and_facets<'a>(s: &Search, works: &'a [Work]) -> Result<(Vec<Hit<'a>>, F
     Ok((matches, facets))
 }
 
-// verus-boundary fd44b917f9c638c467b8bc4f77cd4e0083b6450cfff981a648f2440c26ca09e7 Render the whole catalog when no keys were pre-counted.
-fn browse(s: &Search, works: &[Work]) -> ResponseResult<Value> {
-    let (matches, facets) = hits_and_facets(s, works)?;
-    render(s, matches.len() as u64, matches, facets)
+// A work can match different fixed sources in two searches. Index their distinct
+// public days, never a user's query, grants or cursor.
+// verus-boundary 15b98faaee112156266618a4245a8137b1cf9c151f0a0fc00d9fcdd9d22246b3 Encode the verified reverse_day and visible work ID as one MongoDB order key.
+fn order_key(id: &str, date: &str, dated: bool) -> Result<String> {
+    if !dated {
+        return Ok(id.to_owned());
+    }
+    let day = if date.is_empty() {
+        0
+    } else {
+        date.replace('-', "").parse::<u32>().map_err(|_| DATA)?
+    };
+    Ok(format!("~{:08x}:{id}", policy::reverse_day(day)))
 }
 
-// verus-boundary 127daa1a34c00ca798bdade33c7ff553c7e1af44d6b4c1ae59b0d00df5fb9f85 Render the selected work rows in cursor order with retain_page, exact total and option pages.
-fn render(
+// verus-boundary 70f6de03d0db2f746781e5556d4e61987dbaa87f8aa65b71139a122f68ad8a11 Pass the matched public rows and facets to the indexed MongoDB reader.
+async fn browse(app: &App, s: &Search, works: &[Work]) -> ResponseResult<Value> {
+    let (matches, facets) = hits_and_facets(s, works)?;
+    discovery_page(app, s, matches.len() as u64, matches, facets).await
+}
+
+// verus-boundary 9f65b7c6866197d2b6340282b8af264df12ec494a6fe51ee34cac5b1855650da Read each match class via ordered_keys with the validated cursor and one lookahead row.
+async fn discovery_page(
+    app: &App,
+    s: &Search,
+    total: u64,
+    matches: Vec<Hit<'_>>,
+    facets: Facets,
+) -> ResponseResult<Value> {
+    let mut by_key = std::collections::HashMap::with_capacity(matches.len());
+    let mut groups = BTreeMap::<Match, Vec<String>>::new();
+    let cursor = s.get("cursor");
+    let old = s.old_order();
+    let mut anchor = None;
+    for hit in matches {
+        let key = order_key(&hit.work.id, hit.date, s.has("sort"))?;
+        if !old && cursor.ends_with(&hit.work.id) && hit.cursor(s) == cursor {
+            anchor = Some((hit.kind, key.clone()));
+        }
+        groups.entry(hit.kind).or_default().push(key.clone());
+        by_key.insert(key, hit);
+    }
+    if !old && s.has("cursor") && anchor.is_none() {
+        return Err(invalid_query("cursor"));
+    }
+    let mut page = Vec::new();
+    for (kind, keys) in groups {
+        let after = match &anchor {
+            Some((k, _)) if kind < *k => continue,
+            Some((k, key)) if kind == *k => Some(key.as_str()),
+            _ if old && !cursor.is_empty() => Some(cursor),
+            _ => None,
+        };
+        for key in ordered_keys(app, &keys, after, PAGE + 1 - page.len()).await? {
+            page.push(by_key.remove(&key).ok_or(DATA)?);
+        }
+        if page.len() > PAGE {
+            break;
+        }
+    }
+    render(app, s, total, page, facets).await
+}
+
+// verus-boundary 6db59228c2ac9c12a649b56a9b63411e2482efa8c6020368eb90b8e6107eb404 Serialize the indexed page, retain_page cursor and live facet options.
+async fn render(
+    app: &App,
     s: &Search,
     total: u64,
     mut matches: Vec<Hit<'_>>,
     facets: Facets,
 ) -> ResponseResult<Value> {
-    matches.sort_by_key(|hit| (hit.kind, Reverse(hit.date), &hit.work.id));
-    if s.has("cursor") {
-        if s.old_order() {
-            matches.retain(|h| h.work.id.as_str() > s.get("cursor"));
-        } else {
-            let start = matches
-                .iter()
-                .position(|h| h.cursor(s) == s.get("cursor"))
-                .ok_or_else(|| invalid_query("cursor"))?;
-            matches.drain(..=start);
-        }
-    }
     let next = crate::pagination::retain_page(&mut matches, PAGE).map(|i| matches[i].cursor(s));
     let works = matches
         .into_iter()
         .map(|h| h.summary(s))
         .collect::<Vec<_>>();
-    Ok(json!({"total":total,"works":works,"nextCursor":next,"facets":facets.page(s)?}))
+    Ok(json!({"total":total,"works":works,"nextCursor":next,"facets":facets.page(app,s).await?}))
 }
 
 // verus-boundary d4871ac3f27c00b4d07c7234df721bf9dd7079ac3f6d75483886bd40df93049a Apply the existing retain_page cursor to sorted public round and edition DTOs.
@@ -683,7 +740,7 @@ params(("locale"=Option<String>,Query),
 ("dateField"=Option<String>,Query),
 ("from"=Option<String>,Query),
 ("to"=Option<String>,Query),
-("sort"=Option<String>,Query),
+("sort"=Option<String>,Query,description="Indexed submitted, revised, collected or progress day descending, then work ID ascending. Unknown days come last. An unavailable ordering index returns 503."),
 ("primaryOnly"=Option<bool>,Query),
 ("category"=Option<String>,Query),
 ("workSubject"=Option<String>,Query),
@@ -706,17 +763,20 @@ params(("locale"=Option<String>,Query),
 ("facetCursor"=Option<String>,Query)),
 responses((status=200,description="Public works, exact total, nextCursor and requested facets. Each work includes metadata, metadataSource, matchKind, matchSource, requestedVersion, missing fields, matchedProblemCount and the first five matchedProblemIds. Repeat a group for OR, repeat author for AND. One problem must satisfy all problem groups. Facet counts exclude that group's current choices."),
 (status=400,description="Invalid query field or cursor."),(status=503,description="Public records unavailable.")))]
-// verus-boundary 0e456365b7d9725be2adfde4b63bcf0887b0afc8317edee8d49fa813db1f336f Decode public filters and serialize the discovery page with its full candidate count.
+// verus-boundary 99d8a316c35f4e65348beb0c10477250e755cc278e46964394792183bbce5727 Decode public filters and serialize the discovery page with its full candidate count.
 pub(in crate::papers) async fn list(
     State(app): State<App>,
     RawQuery(raw): RawQuery,
 ) -> ResponseResult<Json<Value>> {
     let s = Search::parse(raw.as_deref().unwrap_or_default(), false)?;
+    if let Some(page) = catalog::progress_page(&app, &s).await? {
+        return Ok(Json(page));
+    }
     let (candidates, total) = catalog::candidates(&app, &s).await?;
     Ok(Json(listed(&app, &s, candidates.as_deref(), total).await?))
 }
 
-// verus-boundary e4a36ef2dbc15f1c4bf28a508fd4ee25d9563925d08e98f70b124b0f95bdb2d5 Check counted keys against current public matches and rebuild on a lost grant or match.
+// verus-boundary dd778aa2e49b09b7b7f046d5cf05c8ae6fd7e5900b7a57ba10e89de269efafd1 Check counted keys against current public matches and rebuild on a lost grant or match.
 async fn listed(
     app: &App,
     s: &Search,
@@ -725,7 +785,7 @@ async fn listed(
 ) -> ResponseResult<Value> {
     let works = catalog::load(app, s, None, candidates).await?;
     let Some(counted) = total else {
-        return browse(s, &works);
+        return browse(app, s, &works).await;
     };
     let page = candidates
         .and_then(|ids| ids.get(..counted.page_len))
@@ -743,9 +803,27 @@ async fn listed(
     ) else {
         // A grant or textual match was lost after selecting the key page.
         // Rebuild counts and rows together, without using the earlier keys.
-        return browse(s, &catalog::load(app, s, None, None).await?);
+        return browse(app, s, &catalog::load(app, s, None, None).await?).await;
     };
-    render(s, total, matches, counted.facets.unwrap_or(facets))
+    let facets = counted.facets.unwrap_or(facets);
+    if matches.len() == page.len() {
+        let mut hits = matches
+            .into_iter()
+            .map(|h| (h.work.id.as_str(), h))
+            .collect::<std::collections::HashMap<_, _>>();
+        let mut rows = page
+            .iter()
+            .map(|key| hits.remove(key.as_str()).ok_or(DATA))
+            .collect::<Result<Vec<_>>>()?;
+        if s.has("cursor") && !s.old_order() {
+            if rows.first().is_none_or(|h| h.cursor(s) != s.get("cursor")) {
+                return Err(invalid_query("cursor"));
+            }
+            rows.remove(0);
+        }
+        return render(app, s, total, rows, facets).await;
+    }
+    discovery_page(app, s, total, matches, facets).await
 }
 
 #[utoipa::path(get,path="/api/v1/paper-discovery/{id}",operation_id="readPaperDiscovery",
@@ -874,7 +952,7 @@ mod tests {
             reference.needle.clear();
             let works = catalog::load(&app, &reference, None, None).await.unwrap();
             for _ in 0..2 {
-                let expected = browse(&s, &works).unwrap();
+                let expected = browse(&app, &s, &works).await.unwrap();
                 let (keys, count) = catalog::candidates(&app, &s).await.unwrap();
                 if raw.starts_with("problemStatus=") {
                     assert!(keys.as_ref().is_some_and(|v| v.len() <= PAGE + 2));
@@ -948,7 +1026,10 @@ mod tests {
     }
 
     fn page(q: &str, works: &[Work]) -> Value {
-        browse(&Search::parse(q, false).unwrap(), works).unwrap()
+        let s = Search::parse(q, false).unwrap();
+        let (matches, _) = hits_and_facets(&s, works).unwrap();
+        assert!(matches.len() <= 1 && !s.has("facet"));
+        json!({"total":matches.len(),"works":matches.iter().map(|hit|hit.summary(&s)).collect::<Vec<_>>()})
     }
 
     #[test]
@@ -963,8 +1044,12 @@ mod tests {
             assert_eq!(canonical_follow(&stored).unwrap(), stored);
         }
     }
-    #[test]
-    fn identifiers_keep_primary_association_and_citation_distinct() {
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn identifiers_keep_primary_association_and_citation_distinct() {
+        use crate::auth::tests::{defaults, mongo_fixture};
+        let (env, db) = mongo_fixture().await;
+        let app = Application::new(defaults(), &env).await.unwrap();
         let doi = "10.1234/paper";
         let works = [
             sample(
@@ -975,7 +1060,8 @@ mod tests {
             sample(&work_sources::search_key(doi).unwrap(), json!({})),
             sample("abs", json!({"abstract":doi})),
         ];
-        let p = page("q=https://doi.org/10.1234/Paper%3Fsource%3Darticle", &works);
+        let s = Search::parse("q=https://doi.org/10.1234/Paper%3Fsource%3Darticle", false).unwrap();
+        let p = browse(&app, &s, &works).await.unwrap();
         assert_eq!(p["total"], 3);
         for (i, k) in ["primary", "related", "citation"].iter().enumerate() {
             assert_eq!(p["works"][i]["matchKind"], *k);
@@ -994,6 +1080,7 @@ mod tests {
             page("q=10.48550/arXiv.2506.10796", &arxiv)["works"][0]["matchKind"],
             "related"
         );
+        db.drop().await.unwrap();
     }
 
     #[test]
@@ -1037,8 +1124,139 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn filtered_cursors_bind_order_and_keep_unknown_dates_last() {
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn date_pages_use_the_mongodb_order_index_and_recover_missing_keys() {
+        use crate::auth::tests::{defaults, mongo_fixture};
+        let (env, db) = mongo_fixture().await;
+        let app = Application::new(defaults(), &env).await.unwrap();
+        let problems = app
+            .public_problems
+            .evidence_collection(&app.store)
+            .await
+            .unwrap();
+        let mut rows = Vec::new();
+        for i in 0..45 {
+            let mut row = doc! {"stage":"ready","problemId":format!("L4H-20261211-145831-{i:04X}-Search"),
+            "title":"Test","publicEvidence":{"version":1_i64,"status":"unproved"},
+            "references":[{"role":"open-as-of","citation":"Geometry","url":format!("https://doi.org/10.1234/Example{i}")}]};
+            work_sources::write_problem_sources(&mut row);
+            rows.push(row);
+        }
+        problems.insert_many(rows).await.unwrap();
+        prepare_search(&app).await.unwrap();
+        let order = db.collection::<Document>(ORDER);
+        let profile = db.collection::<Document>("system.profile");
+        let read = async |query: &str| {
+            list(State(app.clone()), RawQuery(Some(query.to_owned())))
+                .await
+                .unwrap()
+                .0
+        };
+        let cold = "sort=submitted&facet=problemStatus";
+        let (left, right) = tokio::join!(read(cold), read(cold));
+        assert_eq!(left, right);
+        let size = order.count_documents(doc! {}).await.unwrap();
+        assert_eq!(size, 46);
+        read("sort=submitted&facet=problemSubject&problemSubject=user-input&facetQ=arbitrary")
+            .await;
+        assert_eq!(order.count_documents(doc! {}).await.unwrap(), size);
+        assert_eq!(
+            order
+                .count_documents(doc! {"_id":"~kunproved"})
+                .await
+                .unwrap(),
+            1
+        );
+        let mut raw = String::from("sort=progress&facet=problemStatus&problemStatus=unproved");
+        for _ in 0..3 {
+            let s = Search::parse(&raw, false).unwrap();
+            let expected = listed(&app, &s, None, None).await.unwrap();
+            let actual = catalog::progress_page(&app, &s).await.unwrap().unwrap();
+            assert_eq!(expected, actual);
+            let Some(cursor) = actual["nextCursor"].as_str() else {
+                break;
+            };
+            raw =
+                format!("sort=progress&facet=problemStatus&problemStatus=unproved&cursor={cursor}");
+        }
+        let unrelated = Search::parse("sort=progress&from=2025-05-01", false).unwrap();
+        assert!(catalog::progress_page(&app, &unrelated)
+            .await
+            .unwrap()
+            .is_none());
+        for axis in ["submitted", "revised", "collected", "progress"] {
+            let mut anchor = String::new();
+            let mut first = BTreeSet::new();
+            for step in ["first", "next", "filter"] {
+                let mut query = format!("sort={axis}");
+                match step {
+                    "next" => query.push_str(&format!("&cursor={anchor}")),
+                    "filter" => query.push_str("&problemStatus=unproved"),
+                    _ => {}
+                }
+                profile.drop().await.unwrap();
+                db.run_command(
+                    doc! {"profile":2,"filter":{"command.find":ORDER,"command.sort._id":1}},
+                )
+                .await
+                .unwrap();
+                let page = read(&query).await;
+                db.run_command(doc! {"profile":0}).await.unwrap();
+                let scan = profile
+                    .find_one(doc! {"command.find":ORDER,"command.sort._id":1})
+                    .await
+                    .unwrap()
+                    .expect("indexed order read");
+                println!(
+                    "axis={axis} step={step} plan={:?} keys={:?} sort={:?}",
+                    scan.get("planSummary"),
+                    scan.get("keysExamined"),
+                    scan.get("hasSortStage")
+                );
+                assert!(scan
+                    .get_str("planSummary")
+                    .unwrap()
+                    .contains("IXSCAN { _id: 1 }"));
+                assert!(matches!(
+                    scan.get("hasSortStage"),
+                    None | Some(Bson::Boolean(false))
+                ));
+                assert_eq!(page["total"], 45);
+                let works = page["works"].as_array().unwrap();
+                assert_eq!(works.len(), PAGE);
+                if step == "first" {
+                    anchor = string(&page["nextCursor"]).to_owned();
+                    first.extend(works.iter().map(|w| string(&w["id"]).to_owned()));
+                } else if step == "next" {
+                    assert!(works.iter().all(|w| !first.contains(string(&w["id"]))));
+                    let lower = scan
+                        .get_document("command")
+                        .unwrap()
+                        .get_document("filter")
+                        .unwrap()
+                        .get_document("_id")
+                        .unwrap()
+                        .get_str("$gte")
+                        .unwrap();
+                    let first_key = string(&works[0]["id"]);
+                    assert!(lower.ends_with(first_key));
+                    assert!(!lower.ends_with(anchor.split_once(':').unwrap().1));
+                }
+            }
+        }
+        order.delete_many(doc! {}).await.unwrap();
+        assert_eq!(read(cold).await, left);
+        assert_eq!(order.count_documents(doc! {}).await.unwrap(), size);
+        db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn filtered_cursors_bind_order_and_keep_unknown_dates_last() {
+        use crate::auth::tests::{defaults, mongo_fixture};
+        let (env, db) = mongo_fixture().await;
+        let app = Application::new(defaults(), &env).await.unwrap();
         let works = (0..22)
             .map(|i| {
                 sample(
@@ -1049,13 +1267,21 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let q = "sort=submitted&category=math&facet=category";
-        let first = page(q, &works);
+        let first = browse(&app, &Search::parse(q, false).unwrap(), &works)
+            .await
+            .unwrap();
         assert_eq!(first["total"], 22);
         assert_eq!(first["works"][0]["id"], "w01");
         assert_eq!(first["works"][19]["id"], "w20");
         assert_eq!(first["facets"]["category"]["options"][0]["count"], 22);
         let cursor = string(&first["nextCursor"]);
-        let last = page(&format!("{q}&locale=zh&cursor={cursor}"), &works);
+        let last = browse(
+            &app,
+            &Search::parse(&format!("{q}&locale=zh&cursor={cursor}"), false).unwrap(),
+            &works,
+        )
+        .await
+        .unwrap();
         assert_eq!(last["works"][0]["id"], "w21");
         assert_eq!(last["works"][1]["id"], "w00");
         assert!(last["nextCursor"].is_null());
@@ -1063,12 +1289,21 @@ mod tests {
             format!("category=math.NT&cursor={cursor}"),
             format!("{q}&cursor={cursor}x"),
         ] {
-            assert!(browse(&Search::parse(&changed, false).unwrap(), &works).is_err());
+            assert!(
+                browse(&app, &Search::parse(&changed, false).unwrap(), &works)
+                    .await
+                    .is_err()
+            );
         }
+        db.drop().await.unwrap();
     }
 
-    #[test]
-    fn long_tail_aliases_and_zero_counts_stay_reachable() {
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn long_tail_aliases_and_zero_counts_stay_reachable() {
+        use crate::auth::tests::{defaults, mongo_fixture};
+        let (env, db) = mongo_fixture().await;
+        let app = Application::new(defaults(), &env).await.unwrap();
         let mut w = sample("work", json!({}));
         let mut labels = (0..23)
             .map(|i| Label::simple("problemSubject", &format!("topic-{i:02}")))
@@ -1085,25 +1320,28 @@ mod tests {
         );
         let works = [w];
         let q = "facet=problemSubject";
-        let first = page(q, &works);
+        let read = async |raw: &str| {
+            browse(&app, &Search::parse(raw, false).unwrap(), &works)
+                .await
+                .unwrap()
+        };
+        let first = read(q).await;
         let cursor = string(&first["facets"]["problemSubject"]["nextCursor"]);
-        let tail = page(&format!("{q}&facetCursor={cursor}"), &works);
+        let tail = read(&format!("{q}&facetCursor={cursor}")).await;
         assert_eq!(
             tail["facets"]["problemSubject"]["options"][2]["key"],
             "topic-22"
         );
         for search in ["historical", "数论", "topic-22"] {
-            let p = page(&format!("{q}&facetQ={search}"), &works);
+            let p = read(&format!("{q}&facetQ={search}")).await;
             assert_eq!(
                 p["facets"]["problemSubject"]["options"][0]["key"],
                 "topic-22"
             );
         }
-        let p = page(
-            "problemSubject=historical&facet=problemSubject&facetQ=absent",
-            &works,
-        );
+        let p = read("problemSubject=historical&facet=problemSubject&facetQ=absent").await;
         assert_eq!(p["facets"]["problemSubject"]["options"][0]["count"], 1);
+        db.drop().await.unwrap();
     }
 
     #[test]

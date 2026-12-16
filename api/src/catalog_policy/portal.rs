@@ -2,6 +2,13 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg_attr(verus_keep_ghost, verus_spec(advance => ensures
+    advance == (identical && previous > 0 && previous < incoming),
+))]
+pub(crate) fn advance_honors_row(previous: i64, incoming: i64, identical: bool) -> bool {
+    identical && previous > 0 && previous < incoming
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(wait => ensures
     wait as int == 600000 - (millis as int % 600000), 0 < wait <= 600000,
 ))]
@@ -15,11 +22,17 @@ pub(crate) fn window_delay(millis: i64) -> u64 {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(wait => ensures
-    wait as int == 600000 - (millis as int % 600000) + (if hot { 5000int } else { 0int }),
+    wait as int == 600000 - (millis as int % 600000) + (if kind is Hot { 5000int }
+        else if kind is Honors { 4000int } else { 0int }),
     0 < wait <= 605000,
 ))]
-pub(crate) fn calibration_delay(millis: i64, hot: bool) -> u64 {
-    window_delay(millis) + if hot { 5_000 } else { 0 }
+pub(crate) fn calibration_delay(millis: i64, kind: super::FeedKind) -> u64 {
+    window_delay(millis)
+        + match kind {
+            super::FeedKind::Hot => 5_000,
+            super::FeedKind::Honors => 4_000,
+            super::FeedKind::Ledger | super::FeedKind::Taxonomy => 0,
+        }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures

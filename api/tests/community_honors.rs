@@ -2,6 +2,9 @@ use super::*;
 use crate::catalog_policy::{honor_category, proof_honors_totals_consistent, HonorCategory};
 use mongodb::bson::{doc, DateTime, Document};
 
+#[path = "cache_burst.rs"]
+mod cache_burst;
+
 const HONORS: &str = "/api/v1/account/honors";
 const PROFILE: &str = "/api/v1/contributors";
 const ISSUER: &str = "https://issuer.test";

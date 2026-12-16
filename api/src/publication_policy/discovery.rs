@@ -140,6 +140,35 @@ pub(crate) fn advance_read(visible: bool, newer: bool) -> bool {
     visible && newer
 }
 
+/// A status set and the most recent receipt suffice only for these queries.
+#[cfg_attr(verus_keep_ghost, verus_spec(usable => ensures
+    usable == (progress && supported_filters && status_facets_only),
+))]
+pub(crate) fn progress_view(
+    progress: bool,
+    supported_filters: bool,
+    status_facets_only: bool,
+) -> bool {
+    progress && supported_filters && status_facets_only
+}
+
+/// Fixed-width YYYYMMDD values sort newest first. Zero denotes an unknown day.
+#[cfg_attr(verus_keep_ghost, verus_spec(key => ensures
+    key as int + day as int == u32::MAX as int,
+    (key == u32::MAX) == (day == 0),
+))]
+pub(crate) fn reverse_day(day: u32) -> u32 {
+    u32::MAX - day
+}
+
+/// A receipt with a problem scope must name this problem, even for a shared target.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (same_target && (!scoped || same_problem)),
+))]
+pub(crate) fn decision_binding(same_target: bool, scoped: bool, same_problem: bool) -> bool {
+    same_target && (!scoped || same_problem)
+}
+
 /// An event cannot be inferred from a status tag or an unrelated receipt.
 #[cfg_attr(verus_keep_ghost, verus_spec(show => ensures
     show == (verified && same_verdict && (proved || disproved)),

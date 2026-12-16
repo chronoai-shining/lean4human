@@ -1,5 +1,8 @@
 //! A request-local view of existing visible publications. No writes or cached grants.
 use super::*;
+use crate::proofs;
+
+const DECISION_BATCH: usize = 512;
 
 #[derive(Default)]
 pub(super) struct Work {
@@ -65,13 +68,21 @@ fn editions(locale: &str, work: Option<&str>) -> Vec<Document> {
     stages
 }
 
-// verus-boundary 436e6bfe7562b3ccdaa1cedb8865826f29b21c4f7094b134f3c108991962c31f Join public sources to ready problem fields in the MongoDB pipeline, respecting tree_access.
+#[derive(Clone, Copy)]
+enum View {
+    Full,
+    Labels,
+    Progress,
+}
+
+// verus-boundary d1429fe8e6ef0aede2c41da4d3297e43f649a80d1dea408719f0cb405d8b2a2a Project public sources, ready problems and optional frozen receipt coordinates in MongoDB, respecting tree_access.
 fn pipeline(
     s: &Search,
     paused: bool,
     detail: Option<&str>,
     candidates: Option<&[String]>,
-    filters_only: bool,
+    view: View,
+    decisions: bool,
 ) -> Vec<Document> {
     let id = detail.or_else(|| s.has("workId").then(|| s.get("workId")));
     let mut receipts = rounds(id);
@@ -85,28 +96,45 @@ fn pipeline(
     if let Some(keys) = candidates {
         receipts.insert(0, doc! {"$match":{"workSource.id":{"$in":keys}}});
     }
-    let mut fields = doc! {"status":{"$ifNull":["$publicEvidence.status","unknown"]},
-    "title":problems::translated(s.locale,"title","$title")};
+    let mut fields = doc! {"status":{"$ifNull":["$publicEvidence.status","unknown"]}};
+    if !matches!(view, View::Progress) {
+        fields.insert("title", problems::translated(s.locale, "title", "$title"));
+        fields.insert("publishedAt", problems::publication_time());
+    }
     let labels = s.events
         || detail.is_some()
         || s.mask(PROBLEM) != 0
         || s.values("facet")
             .iter()
             .any(|g| PROBLEM.contains(&g.as_str()));
-    if labels {
+    if labels && !matches!(view, View::Progress) {
         fields.extend(doc!{"tags":{"$cond":["$tagMigrationError",[],{"$ifNull":["$tags",[]]}]},
             "aliases":{"$cond":["$tagMigrationError",[],{"$ifNull":["$tagKeyAliases",[]]}]},
             "roles":{"$ifNull":["$references.role",[]]},"contribution":"$publicEvidence.verifiedContribution.kind"});
     }
     let mut ready = vec![doc! {"$match":problems::ready()}];
-    fields.insert("publishedAt", problems::publication_time());
-    let decisions = s.events || s.get("sort") == "progress" || s.date() == "progressAt";
     if decisions {
-        ready.push(updates::decision_lookup());
-        fields.insert("decision", doc! {"$first":"$decision"});
+        let mut binding = proofs::catalog_binding();
+        binding.insert("proofDecision", "$proofDecision");
+        fields.insert(
+            "binding",
+            doc! {"$cond":[
+            {"$in":["$publicEvidence.status",["proved","disproved"]]},binding,"$$REMOVE"]},
+        );
     }
-    let mut rows = direct_projection(s.locale, id, doc! {"ready":&fields});
-    if filters_only {
+    let mut rows = if matches!(view, View::Progress) {
+        // Group by the same public work key without loading citation text.
+        let mut filter = problems::ready();
+        filter.insert("workSources.id", doc! {"$type":"string"});
+        vec![
+            doc! {"$match":filter},
+            doc! {"$unwind":"$workSources"},
+            doc! {"$project":{"_id":0,"work":direct_key(),"key":"$problemId","ready":&fields}},
+        ]
+    } else {
+        direct_projection(s.locale, id, doc! {"ready":&fields})
+    };
+    if matches!(view, View::Labels) {
         let requested = |key: &str| s.has(key) || s.values("facet").iter().any(|v| v == key);
         let mut projection = doc! {"work":1,"key":1,"kind":1,"citationKey":1,"url":1,
         "ready.status":1,"directFilter":{"$literal":true}};
@@ -123,9 +151,6 @@ fn pipeline(
             projection.insert("ready.contribution", 1);
         }
         rows.push(doc! {"$project":projection});
-    }
-    if decisions {
-        rows.insert(1, updates::decision_lookup());
     }
     if let Some(keys) = candidates {
         let base: Vec<_> = keys
@@ -147,7 +172,23 @@ fn pipeline(
         doc! {"$set":{"ready":{"$first":"$ready"}}},
     ]);
     rows.push(doc! {"$unionWith":{"coll":"papers","pipeline":receipts}});
-    rows.push(doc! {"$sort":{"work":1,"kind":1,"key":1,"url":1,"locator":1,"roundId":1}});
+    if matches!(view, View::Progress) {
+        // ObjectId timestamps increase with the verified UTC day. Keep one
+        // upper bound per work, but never publish it without the receipt.
+        rows.extend([
+            doc!{"$group":{"_id":"$work","statuses":{"$addToSet":"$ready.status"},
+                "legacy":{"$max":{"$and":[
+                    {"$eq":[{"$type":"$ready.binding"},"object"]},
+                    {"$eq":[{"$type":"$ready.binding.proofDecision"},"missing"]}
+                ]}},
+                "latest":{"$max":{"$cond":[
+                    {"$eq":[{"$type":"$ready.binding.proofDecision"},"objectId"]},
+                    {"id":"$ready.binding.proofDecision","key":"$key","ready":"$ready"},
+                    Bson::Null
+                ]}}}},
+            doc!{"$project":{"statuses":1,"legacy":1,"key":{"$ifNull":["$latest.key",""]},"ready":"$latest.ready"}}
+        ]);
+    }
     rows
 }
 
@@ -313,12 +354,19 @@ impl Work {
         Ok(())
     }
 
-    // verus-boundary eb9b8c63dcb0cd7c82cf418cfeba4fa69bb4a189aaa8d43aff5e3edf21025068 Serialize counts from distinct problem keys and the public round and edition maps into the existing work format.
+    // verus-boundary 55b2c396a747d26ff2cb1e4d49348b33f1382b510bca7023c61f7485d64bc902 Serialize counts from distinct problem keys and the public round and edition maps into the existing work format.
     pub(super) fn summary(&self) -> Value {
         let head = self
             .records
             .iter()
-            .min_by_key(|row| std::cmp::Reverse(row["kind"].as_str()))
+            .min_by_key(|row| {
+                (
+                    std::cmp::Reverse(row["kind"].as_str()),
+                    string(&row["key"]),
+                    string(&row["url"]),
+                    string(&row["source"]["locator"]),
+                )
+            })
             .expect("visible work");
         let mut counts = json!({"proved":0,"disproved":0,"unproved":0,"unknown":0});
         for p in self.problems.values() {
@@ -340,7 +388,12 @@ impl Work {
                 }
             }
         }
-        if let Some(record) = self.records.iter().rev().find(|r| r["charted"] == true) {
+        if let Some(record) = self
+            .records
+            .iter()
+            .filter(|r| r["charted"] == true)
+            .max_by_key(|r| string(&r["key"]))
+        {
             if let Some(counts) = self.rounds[record["key"].as_str().unwrap()].get("edgeCounts") {
                 work["edgeCounts"] = counts.clone();
             }
@@ -359,7 +412,7 @@ pub(super) async fn load(
     read_catalog(app, s, detail, candidates, false).await
 }
 
-// verus-boundary c101085d74456e8084ad9187862212b52b4f9510124d542c87f9b70e5c45e37e Read public records for filtering or detail and authorize supplements at their fixed coordinates.
+// verus-boundary 2a84904d9efc9701e099676c7a653b804cb10ed882de9910714ce689b4b17a5c Stream public MongoDB rows, batch requested decision reads and authorize supplements at their fixed coordinates.
 async fn read_catalog(
     app: &App,
     s: &Search,
@@ -375,13 +428,19 @@ async fn read_catalog(
     }
     let concern = work_sources::prepare(app).await?;
     let collection = app.store.durable_collection("proofProblems");
+    let decisions = s.events || s.get("sort") == "progress" || s.date() == "progressAt";
     let query = collection
         .aggregate(pipeline(
             s,
             app.paper_trees_paused,
             detail,
             candidates,
-            filters_only,
+            if filters_only {
+                View::Labels
+            } else {
+                View::Full
+            },
+            decisions,
         ))
         .read_concern(concern.clone())
         .max_time(Duration::from_secs(15));
@@ -393,13 +452,26 @@ async fn read_catalog(
         query.await?
     };
     let mut works = BTreeMap::new();
-    while let Some(row) = cursor.try_next().await? {
+    let mut push = |row: Document| -> Result<()> {
         let id = text_field(&row, "work")?;
         let work = works.entry(id.to_owned()).or_insert_with(|| Work {
             id: id.to_owned(),
             ..Default::default()
         });
-        work.push(&row)?;
+        work.push(&row)
+    };
+    if decisions {
+        let mut batches = cursor.try_chunks(DECISION_BATCH);
+        while let Some(mut rows) = batches.try_next().await.map_err(|err| err.1)? {
+            attach_decisions(app, &mut rows, &concern).await?;
+            for row in rows {
+                push(row)?;
+            }
+        }
+    } else {
+        while let Some(row) = cursor.try_next().await? {
+            push(row)?;
+        }
     }
     if let Some(id) = detail {
         let work = works.get_mut(id).ok_or(MISSING)?;
@@ -436,7 +508,237 @@ async fn read_catalog(
     Ok(works.into_values().collect())
 }
 
-// verus-boundary 30a1e3b18f815b2bf088cd58e8a83989c031dc5accebafc36ad298ff9da3476a Batch the visible reference and receipt lookups for a page of ready problem IDs.
+// No other predicate affects membership in this view. If the greatest
+// pointer is stale, a lower one might still provide a valid date.
+// verus-boundary 425959653d51c5f43ec2dad971e067983d45c3a4bfc9501fc71557c317334cd9 Read grouped status and receipt candidates from MongoDB and recheck the indexed page with decision_event and current source grants.
+pub(super) async fn progress_page(app: &App, s: &Search) -> ResponseResult<Option<Value>> {
+    if !policy::progress_view(
+        s.get("sort") == "progress",
+        s.params.keys().all(|name| {
+            matches!(
+                name.as_str(),
+                "sort" | "locale" | "cursor" | "problemStatus" | "facet" | "facetCursor" | "facetQ"
+            )
+        }),
+        s.values("facet")
+            .iter()
+            .all(|group| group == "problemStatus"),
+    ) {
+        return Ok(None);
+    }
+    let concern = work_sources::prepare(app).await?;
+    let mut batches = app
+        .store
+        .durable_collection("proofProblems")
+        .aggregate(pipeline(
+            s,
+            app.paper_trees_paused,
+            None,
+            None,
+            View::Progress,
+            true,
+        ))
+        .hint(mongodb::options::Hint::Keys(doc! {"workSources.id":1}))
+        .batch_size(DECISION_BATCH as u32)
+        .read_concern(concern.clone())
+        .max_time(Duration::from_secs(15))
+        .await
+        .map_err(ApiError::from)?
+        .try_chunks(DECISION_BATCH);
+    let mut facets = Facets::default();
+    let mut keys = Vec::new();
+    let mut after = None;
+    while let Some(rows) = batches
+        .try_next()
+        .await
+        .map_err(|err| ApiError::from(err.1))?
+    {
+        let mut matching = Vec::new();
+        for row in rows {
+            let statuses = row.get_array("statuses").map_err(|_| DATA)?;
+            let mut selected = !s.has("problemStatus");
+            let mut seen = BTreeSet::new();
+            for status in statuses
+                .iter()
+                .filter_map(Bson::as_str)
+                .filter(|_| s.has("facet") || s.has("problemStatus"))
+            {
+                let labels = labels(&json!({"status":status}));
+                for label in labels.iter().filter(|l| l.group == "problemStatus") {
+                    selected |= label.selected(s);
+                    if s.has("facet") {
+                        facets.add(label, &mut seen)?;
+                    }
+                }
+            }
+            if selected {
+                if row.get_bool("legacy").map_err(|_| DATA)? {
+                    return Ok(None);
+                }
+                matching.push(row);
+            }
+        }
+        attach_decisions(app, &mut matching, &concern).await?;
+        for row in matching {
+            let id = text_field(&row, "_id")?;
+            let date = if let Ok(ready) = row.get_document("ready") {
+                let Ok(decision) = ready.get_document("decision") else {
+                    return Ok(None);
+                };
+                let status = text_field(ready, "status")?;
+                if !policy::decision_event(
+                    true,
+                    text_field(decision, "verdict")? == status,
+                    status == "proved",
+                    status == "disproved",
+                ) {
+                    return Ok(None);
+                }
+                let receipt = ObjectId::parse_str(text_field(decision, "id")?).map_err(|_| DATA)?;
+                proofs::verified_at(receipt)
+            } else {
+                String::new()
+            };
+            let day = date.get(..10).unwrap_or_default();
+            let key = order_key(id, day, true)?;
+            if s.get("cursor").ends_with(id)
+                && s.cursor("works", id, &format!("{:?}{day}", Match::All)) == s.get("cursor")
+            {
+                after = Some(key.clone());
+            }
+            keys.push(key);
+        }
+    }
+    if s.has("cursor") && after.is_none() {
+        return Err(invalid_query("cursor"));
+    }
+    let page = ordered_keys(app, &keys, after.as_deref(), PAGE + 1).await?;
+    let ids = page
+        .iter()
+        .map(|key| key.split_once(':').map(|(_, id)| id.to_owned()).ok_or(DATA))
+        .collect::<Result<Vec<_>>>()?;
+    let works = load(app, s, None, Some(&ids)).await?;
+    let (matches, _) = hits_and_facets(s, &works)?;
+    let mut selected = std::collections::HashMap::new();
+    for hit in matches {
+        selected.insert(order_key(&hit.work.id, hit.date, true)?, hit);
+    }
+    let Some(hits) = page
+        .iter()
+        .map(|key| selected.remove(key))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(None);
+    };
+    Ok(Some(render(app, s, keys.len() as u64, hits, facets).await?))
+}
+
+// Only visible references reach this point. Key historical decisions by the
+// complete frozen target, never by the repository alone.
+// verus-boundary c64114f932940f2246cc722bc4593dd523ee15ec6e3851d5eaa079431d1881df Fetch verified_proofs in MongoDB and pass BSON target and scope comparisons to decision_binding.
+async fn attach_decisions(
+    app: &App,
+    rows: &mut [Document],
+    concern: &mongodb::options::ReadConcern,
+) -> Result<()> {
+    let mut ids = BTreeSet::new();
+    let mut repositories = BTreeSet::new();
+    for row in rows.iter() {
+        let Ok(binding) = row
+            .get_document("ready")
+            .and_then(|p| p.get_document("binding"))
+        else {
+            continue;
+        };
+        match binding.get("proofDecision") {
+            Some(Bson::ObjectId(id)) => {
+                ids.insert(*id);
+            }
+            None => {
+                if let Ok(repository) = binding.get_str("repositoryId") {
+                    repositories.insert(repository);
+                }
+            }
+            _ => {}
+        }
+    }
+    if ids.is_empty() && repositories.is_empty() {
+        return Ok(());
+    }
+    let mut filters = Vec::new();
+    if !ids.is_empty() {
+        filters.push(doc! {"_id":{"$in":ids.into_iter().collect::<Vec<_>>()}});
+    }
+    if !repositories.is_empty() {
+        filters.push(doc!{"repositoryId":{"$in":repositories.into_iter().collect::<Vec<_>>()},"problemId":{"$exists":false}});
+    }
+    let fields = proofs::catalog_binding();
+    let mut projection = doc! {"_id":1, "problemId":1, "verdict":1};
+    for name in fields.keys() {
+        projection.insert(name, 1);
+    }
+    let target = |doc: &Document| {
+        fields
+            .keys()
+            .map(|key| doc.get_str(key).ok().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()
+    };
+    let mut receipts = app
+        .store
+        .durable_collection(crate::store::PROOF_RECORDS)
+        .find(proofs::verified_proofs(doc! {"$or":filters}))
+        .projection(projection)
+        .batch_size(DECISION_BATCH as u32)
+        .read_concern(concern.clone())
+        .max_time(Duration::from_secs(15))
+        .await?;
+    let mut selected = BTreeMap::new();
+    let mut historical = BTreeMap::new();
+    while let Some(receipt) = receipts.try_next().await? {
+        let id = receipt.get_object_id("_id").map_err(|_| DATA)?;
+        let binding = target(&receipt).ok_or(DATA)?;
+        if !receipt.contains_key("problemId") {
+            let earliest = historical.entry(binding.clone()).or_insert(id);
+            *earliest = (*earliest).min(id);
+        }
+        selected.insert(id, (binding, receipt));
+    }
+    for row in rows {
+        let problem = row.get_str("key").map_err(|_| DATA)?.to_owned();
+        let Ok(ready) = row.get_document_mut("ready") else {
+            continue;
+        };
+        let Some(Bson::Document(binding)) = ready.remove("binding") else {
+            continue;
+        };
+        let Some(key) = target(&binding) else {
+            continue;
+        };
+        let id = match binding.get("proofDecision") {
+            Some(Bson::ObjectId(id)) => id,
+            None => match historical.get(&key) {
+                Some(id) => id,
+                None => continue,
+            },
+            _ => continue,
+        };
+        if let Some((actual, receipt)) = selected.get(id) {
+            if policy::decision_binding(
+                actual == &key,
+                receipt.contains_key("problemId"),
+                receipt.get_str("problemId").ok() == Some(&problem),
+            ) {
+                ready.insert(
+                    "decision",
+                    doc! {"id":id.to_hex(),"verdict":text_field(receipt,"verdict")?},
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+// verus-boundary 8ae56ec6f46b588ea80eef6472266bad955633829b48d031cfa1a1736a14d807 Batch the visible reference and receipt lookups for a page of ready problem IDs.
 pub(super) async fn cross_sources(
     app: &App,
     s: &Search,
@@ -461,7 +763,6 @@ pub(super) async fn cross_sources(
     rows.push(doc! {"$match":{"work":{"$ne":id},"kind":"problem","key":{"$in":&ids}}});
     rows.push(doc!{"$project":{"_id":0,"workId":"$work","key":1,"sourceUrl":{"$ifNull":["$sourceUrl","$url",Bson::Null]},
         "locator":{"$ifNull":["$locator",Bson::Null]},"roundId":1,"treeId":1,"revision":1,"node":1}});
-    rows.push(doc! {"$sort":{"workId":1,"key":1,"roundId":1,"locator":1}});
     let mut cursor = app
         .store
         .durable_collection("proofProblems")
@@ -486,25 +787,19 @@ pub(super) async fn cross_sources(
 
 // Only unfiltered ID-order pages may be sliced before matching. A round or a
 // consenting edition contributes its own work key even when no receipt is ready.
-// verus-boundary 88af918460b9675d0f26db6113b653f51e57ea4204803a39c4da2069cf2de988 Read a bounded page and total of distinct ready reference, public round and authorized tree keys.
+// verus-boundary eb4c2fc6273803f1ac5ae8b2c9739811fcfdbefc36c1666609952be3824d4b18 Read a bounded page and total of distinct ready reference, public round and authorized tree keys.
 async fn page_keys(app: &App, s: &Search, excluded: &[String]) -> Result<(Vec<String>, u64)> {
-    let mut stages = direct_rows(s.locale, None);
-    stages.push(doc! {"$project":{"_id":0,"work":1}});
-    stages.push(doc!{"$unionWith":{"coll":"papers","pipeline":[
-        {"$match":corrections::public_filter(&["changes-requested"])},{"$project":{"_id":0,"work":"$workSource.id"}}]}});
-    if publication_policy::paper_tree::tree_access(app.paper_trees_paused, true) {
-        let mut editions = tree::roots(None, None, s.locale);
-        editions.push(doc! {"$project":{"_id":0,"work":"$workSource.id"}});
-        stages.push(doc! {"$unionWith":{"coll":"papers","pipeline":editions}});
-    }
-    if !excluded.is_empty() {
-        stages.push(doc! {"$match":{"work":{"$nin":excluded}}});
-    }
-    stages.push(doc! {"$group":{"_id":"$work"}});
-    stages.push(doc!{"$facet":{"ids":page("_id",s.has("cursor").then(||s.get("cursor"))),"total":[{"$count":"n"}]}});
-    let result = collect(app, stages).await?;
+    let result = indexed_page(
+        app,
+        s.locale,
+        s.has("cursor").then(|| s.get("cursor")),
+        "",
+        excluded,
+        false,
+    )
+    .await?;
     let ids = result
-        .get_array("ids")
+        .get_array("works")
         .map_err(|_| DATA)?
         .iter()
         .map(|v| Ok(text_field(v.as_document().ok_or(DATA)?, "_id")?.to_owned()))
@@ -531,7 +826,7 @@ pub(super) struct Counted {
     pub(super) facets: Option<Facets>,
 }
 
-// verus-boundary 13a7f2126ea601da94423d1eb1017c916e5c9a10f97ef0296af6142437f2b20f Select the MongoDB page or exact identifier plan from the decoded filter and cursor fields.
+// verus-boundary 01021283fab1cff09dd0dac0e350a46d722e1bd3f1b63c47e07f99798abeaa28 Select the MongoDB page or exact identifier plan from the decoded filter and cursor fields.
 pub(super) async fn candidates(
     app: &App,
     s: &Search,
@@ -581,22 +876,15 @@ pub(super) async fn candidates(
         let works = read_catalog(app, s, None, None, true).await?;
         let (matches, facets) = hits_and_facets(s, &works)?;
         let total = matches.len() as u64;
-        // In default order every match has the same kind and date. The
-        // catalog's work ID order therefore matches the rendered order.
-        let (after, anchor) = if s.old_order() {
-            (s.get("cursor"), false)
-        } else if let Some((_, id)) = s.get("cursor").split_once(':') {
-            (id, true)
-        } else {
-            ("", false)
-        };
-        let ids: Vec<_> = matches
-            .into_iter()
-            .map(|hit| &hit.work.id)
-            .filter(|key| key.as_str() > after || (anchor && key.as_str() == after))
-            .take(PAGE + 1 + usize::from(anchor))
-            .cloned()
-            .collect();
+        let anchor = (!s.old_order())
+            .then(|| s.get("cursor").split_once(':').map(|(_, id)| id))
+            .flatten();
+        let keys: Vec<_> = matches.into_iter().map(|hit| hit.work.id.clone()).collect();
+        let after = anchor.or_else(|| s.has("cursor").then(|| s.get("cursor")));
+        let mut ids = ordered_keys(app, &keys, after, PAGE + 1).await?;
+        if let Some(id) = anchor.filter(|id| keys.iter().any(|key| key == id)) {
+            ids.insert(0, id.to_owned());
+        }
         let page_len = ids.len();
         return Ok((
             Some(ids),
