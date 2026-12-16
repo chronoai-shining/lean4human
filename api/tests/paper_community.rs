@@ -260,6 +260,79 @@ mod paper_supplements;
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn paper_discovery_progress_uses_only_the_bound_decision() {
+    let app = Application::new(defaults(), &mongo_settings())
+        .await
+        .unwrap();
+    let problems = app
+        .public_problems
+        .evidence_collection(&app.store)
+        .await
+        .unwrap();
+    let records = app.store.durable_collection(crate::store::PROOF_RECORDS);
+    let id = |day: u32| ObjectId::parse_str(format!("{:08x}{:016x}", day * 86400, day)).unwrap();
+    let key = |i| format!("L4H-20261211-145831-AE70-Decision{i}");
+    for i in 1..=7 {
+        let mut row = doc! {"stage":"ready","problemId":key(i),"title":"Problem",
+        "publicEvidence":{"version":1_i64,"status":"proved"},"repository":{"id":"123","installationId":"456"},
+        "target":{"id":"proposition","digest":VERIFIED_DIGEST,"baselineSha":"a".repeat(40)},
+        "references":[{"role":"open-as-of","url":format!("https://doi.org/10.1234/work-{i}"),"citation":format!("Work {i}")}]};
+        match i {
+            1 => {
+                row.insert("proofDecision", id(5));
+            }
+            2 => {} // Only this problem may use the historical unscoped receipt.
+            3 => {
+                row.insert("proofDecision", id(5));
+            } // points to problem 1
+            4 => {
+                row.insert("proofDecision", mongodb::bson::Bson::Null);
+            }
+            5 => {
+                row.insert("proofDecision", id(1));
+            } // wrong target
+            6 => {
+                row.insert("proofDecision", id(6));
+            } // wrong verdict
+            _ => {
+                row.insert("proofDecision", id(7));
+            } // invalid evidence
+        }
+        crate::papers::work_sources::write_problem_sources(&mut row);
+        problems.insert_one(row).await.unwrap();
+    }
+    for day in [5, 3, 1, 2, 6, 7] {
+        let mut receipt = doc! {"_id":id(day),"repositoryId":"123","installationId":"456",
+        "targetId":if day == 1 {"other"} else {"proposition"},"targetDigest":VERIFIED_DIGEST,
+        "baselineSha":"a".repeat(40),"runId":day.to_string(),"runAttempt":1_i64,
+        "pullRequestNumber":"2","verdict":if day == 6 {"disproved"} else {"proved"},
+        "proofSha":format!("{day:040x}"),"receiptEvidence":verified_receipt_fixture()};
+        if day == 5 {
+            receipt.insert("problemId", key(1));
+        }
+        if day == 7 {
+            receipt.remove("receiptEvidence");
+        }
+        records.insert_one(receipt).await.unwrap();
+    }
+    let url = "/api/v1/paper-discovery?sort=progress&facet=problemStatus&problemStatus=proved";
+    let page = expect(&app, M::GET, url, &HeaderMap::new(), Value::Null, 200).await;
+    assert_eq!(page["total"], 7);
+    assert_eq!(page["facets"]["problemStatus"]["options"][0]["count"], 7);
+    let works = page["works"].as_array().unwrap();
+    for (work, problem, day) in [(&works[0], 1, 5), (&works[1], 2, 2)] {
+        assert_eq!(work["matchedProblemIds"][0], key(problem));
+        assert_eq!(work["progressAt"], crate::proofs::verified_at(id(day)));
+    }
+    assert!(works[2..].iter().all(|work| work["progressAt"].is_null()));
+    assert!(works[2..]
+        .windows(2)
+        .all(|w| w[0]["id"].as_str() < w[1]["id"].as_str()));
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn paper_discovery_updates_recheck_receipts_and_never_publish_private_parameters() {
     use axum::body::{to_bytes, Body};
     use tower::ServiceExt;

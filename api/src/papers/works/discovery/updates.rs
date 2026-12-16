@@ -1,30 +1,11 @@
 //! Public catalog events are derived from visible source and decision rows on every request.
 use super::*;
-use crate::proofs;
 use axum::response::{IntoResponse, Response};
 use time::{
     format_description::well_known::{Rfc2822, Rfc3339},
     OffsetDateTime,
 };
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_paper_update_query");
-
-// Keep the receipt ID alongside the verdict. The problem history endpoint supplies
-// subsequent proofs. Neither an accepted solution nor a notification picks the decision.
-// verus-boundary 7c049204f71b3f62b00d3ca12996ddf06c7eb58c6558778fe4301c7175520041 Encode the frozen target equality and public decision projections with registered_proofs and verified_proofs.
-pub(super) fn decision_lookup() -> Document {
-    let mut variables = proofs::catalog_binding();
-    variables.extend(doc! {"problem":"$problemId","decision":"$proofDecision"});
-    let target = proofs::verified_proofs(doc! {"$expr":{"$and":proofs::receipt_equalities("$$")}});
-    let current = proofs::registered_proofs(
-        doc! {"$expr":{"$cond":[
-        {"$eq":[{"$type":"$$decision"},"missing"]},
-        {"$eq":[{"$type":"$problemId"},"missing"]},{"$eq":["$_id","$$decision"]}]}},
-        "$$problem",
-    );
-    doc! {"$lookup":{"from":crate::store::PROOF_RECORDS,"localField":"repository.id","foreignField":"repositoryId",
-    "let":variables,"pipeline":[{"$match":target},{"$match":current},{"$sort":{"_id":1}},{"$limit":1},
-    {"$project":{"_id":0,"id":{"$toString":"$_id"},"verdict":1}}],"as":"decision"}}
-}
 
 struct Filter {
     search: Search,

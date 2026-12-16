@@ -140,6 +140,14 @@ pub(crate) fn advance_read(visible: bool, newer: bool) -> bool {
     visible && newer
 }
 
+/// A receipt with a problem scope must name this problem, even for a shared target.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (same_target && (!scoped || same_problem)),
+))]
+pub(crate) fn decision_binding(same_target: bool, scoped: bool, same_problem: bool) -> bool {
+    same_target && (!scoped || same_problem)
+}
+
 /// An event cannot be inferred from a status tag or an unrelated receipt.
 #[cfg_attr(verus_keep_ghost, verus_spec(show => ensures
     show == (verified && same_verdict && (proved || disproved)),

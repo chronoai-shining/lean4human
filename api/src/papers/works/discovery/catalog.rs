@@ -1,5 +1,6 @@
 //! A request-local view of existing visible publications. No writes or cached grants.
 use super::*;
+use crate::proofs;
 
 #[derive(Default)]
 pub(super) struct Work {
@@ -65,13 +66,14 @@ fn editions(locale: &str, work: Option<&str>) -> Vec<Document> {
     stages
 }
 
-// verus-boundary 436e6bfe7562b3ccdaa1cedb8865826f29b21c4f7094b134f3c108991962c31f Join public sources to ready problem fields in the MongoDB pipeline, respecting tree_access.
+// verus-boundary f5f91e171f6b670819fec9dcf1e8bf84402c1ba4e2cc504c47500ed6d4a310f5 Project public sources, ready problems and optional frozen receipt coordinates in MongoDB, respecting tree_access.
 fn pipeline(
     s: &Search,
     paused: bool,
     detail: Option<&str>,
     candidates: Option<&[String]>,
     filters_only: bool,
+    decisions: bool,
 ) -> Vec<Document> {
     let id = detail.or_else(|| s.has("workId").then(|| s.get("workId")));
     let mut receipts = rounds(id);
@@ -100,10 +102,14 @@ fn pipeline(
     }
     let mut ready = vec![doc! {"$match":problems::ready()}];
     fields.insert("publishedAt", problems::publication_time());
-    let decisions = s.events || s.get("sort") == "progress" || s.date() == "progressAt";
     if decisions {
-        ready.push(updates::decision_lookup());
-        fields.insert("decision", doc! {"$first":"$decision"});
+        let mut binding = proofs::catalog_binding();
+        binding.insert("proofDecision", "$proofDecision");
+        fields.insert(
+            "binding",
+            doc! {"$cond":[
+            {"$in":["$publicEvidence.status",["proved","disproved"]]},binding,"$$REMOVE"]},
+        );
     }
     let mut rows = direct_projection(s.locale, id, doc! {"ready":&fields});
     if filters_only {
@@ -123,9 +129,6 @@ fn pipeline(
             projection.insert("ready.contribution", 1);
         }
         rows.push(doc! {"$project":projection});
-    }
-    if decisions {
-        rows.insert(1, updates::decision_lookup());
     }
     if let Some(keys) = candidates {
         let base: Vec<_> = keys
@@ -359,7 +362,7 @@ pub(super) async fn load(
     read_catalog(app, s, detail, candidates, false).await
 }
 
-// verus-boundary c101085d74456e8084ad9187862212b52b4f9510124d542c87f9b70e5c45e37e Read public records for filtering or detail and authorize supplements at their fixed coordinates.
+// verus-boundary 709c30d24d343bf9f66095aad4a54e26d06fba949a1eda2bac867f572f4f2060 Stream public MongoDB rows, batch requested decision reads and authorize supplements at their fixed coordinates.
 async fn read_catalog(
     app: &App,
     s: &Search,
@@ -375,6 +378,7 @@ async fn read_catalog(
     }
     let concern = work_sources::prepare(app).await?;
     let collection = app.store.durable_collection("proofProblems");
+    let decisions = s.events || s.get("sort") == "progress" || s.date() == "progressAt";
     let query = collection
         .aggregate(pipeline(
             s,
@@ -382,6 +386,7 @@ async fn read_catalog(
             detail,
             candidates,
             filters_only,
+            decisions,
         ))
         .read_concern(concern.clone())
         .max_time(Duration::from_secs(15));
@@ -393,13 +398,26 @@ async fn read_catalog(
         query.await?
     };
     let mut works = BTreeMap::new();
-    while let Some(row) = cursor.try_next().await? {
+    let mut push = |row: Document| -> Result<()> {
         let id = text_field(&row, "work")?;
         let work = works.entry(id.to_owned()).or_insert_with(|| Work {
             id: id.to_owned(),
             ..Default::default()
         });
-        work.push(&row)?;
+        work.push(&row)
+    };
+    if decisions {
+        let mut batches = cursor.try_chunks(512);
+        while let Some(mut rows) = batches.try_next().await.map_err(|err| err.1)? {
+            attach_decisions(app, &mut rows, &concern).await?;
+            for row in rows {
+                push(row)?;
+            }
+        }
+    } else {
+        while let Some(row) = cursor.try_next().await? {
+            push(row)?;
+        }
     }
     if let Some(id) = detail {
         let work = works.get_mut(id).ok_or(MISSING)?;
@@ -434,6 +452,110 @@ async fn read_catalog(
         }
     }
     Ok(works.into_values().collect())
+}
+
+// Only visible references reach this point. Key historical decisions by the
+// complete frozen target, never by the repository alone.
+// verus-boundary bc22b0ad565bae7a7a87393c1f3d9b58d3684fc5eb57fc8e2094004ce248eec2 Fetch verified_proofs in MongoDB and pass BSON target and scope comparisons to decision_binding.
+async fn attach_decisions(
+    app: &App,
+    rows: &mut [Document],
+    concern: &mongodb::options::ReadConcern,
+) -> Result<()> {
+    let mut ids = BTreeSet::new();
+    let mut repositories = BTreeSet::new();
+    for row in rows.iter() {
+        let Ok(binding) = row
+            .get_document("ready")
+            .and_then(|p| p.get_document("binding"))
+        else {
+            continue;
+        };
+        match binding.get("proofDecision") {
+            Some(Bson::ObjectId(id)) => {
+                ids.insert(*id);
+            }
+            None => {
+                if let Ok(repository) = binding.get_str("repositoryId") {
+                    repositories.insert(repository);
+                }
+            }
+            _ => {}
+        }
+    }
+    if ids.is_empty() && repositories.is_empty() {
+        return Ok(());
+    }
+    let mut filters = Vec::new();
+    if !ids.is_empty() {
+        filters.push(doc! {"_id":{"$in":ids.into_iter().collect::<Vec<_>>()}});
+    }
+    if !repositories.is_empty() {
+        filters.push(doc!{"repositoryId":{"$in":repositories.into_iter().collect::<Vec<_>>()},"problemId":{"$exists":false}});
+    }
+    let fields = proofs::catalog_binding();
+    let mut projection = doc! {"_id":1, "problemId":1, "verdict":1};
+    for name in fields.keys() {
+        projection.insert(name, 1);
+    }
+    let target = |doc: &Document| {
+        fields
+            .keys()
+            .map(|key| doc.get_str(key).ok().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()
+    };
+    let mut receipts = app
+        .store
+        .durable_collection(crate::store::PROOF_RECORDS)
+        .find(proofs::verified_proofs(doc! {"$or":filters}))
+        .projection(projection)
+        .read_concern(concern.clone())
+        .max_time(Duration::from_secs(15))
+        .await?;
+    let mut selected = BTreeMap::new();
+    let mut historical = BTreeMap::new();
+    while let Some(receipt) = receipts.try_next().await? {
+        let id = receipt.get_object_id("_id").map_err(|_| DATA)?;
+        let binding = target(&receipt).ok_or(DATA)?;
+        if !receipt.contains_key("problemId") {
+            let earliest = historical.entry(binding.clone()).or_insert(id);
+            *earliest = (*earliest).min(id);
+        }
+        selected.insert(id, (binding, receipt));
+    }
+    for row in rows {
+        let problem = row.get_str("key").map_err(|_| DATA)?.to_owned();
+        let Ok(ready) = row.get_document_mut("ready") else {
+            continue;
+        };
+        let Some(Bson::Document(binding)) = ready.remove("binding") else {
+            continue;
+        };
+        let Some(key) = target(&binding) else {
+            continue;
+        };
+        let id = match binding.get("proofDecision") {
+            Some(Bson::ObjectId(id)) => id,
+            None => match historical.get(&key) {
+                Some(id) => id,
+                None => continue,
+            },
+            _ => continue,
+        };
+        if let Some((actual, receipt)) = selected.get(id) {
+            if policy::decision_binding(
+                actual == &key,
+                receipt.contains_key("problemId"),
+                receipt.get_str("problemId").ok() == Some(&problem),
+            ) {
+                ready.insert(
+                    "decision",
+                    doc! {"id":id.to_hex(),"verdict":text_field(receipt,"verdict")?},
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 // verus-boundary 30a1e3b18f815b2bf088cd58e8a83989c031dc5accebafc36ad298ff9da3476a Batch the visible reference and receipt lookups for a page of ready problem IDs.
