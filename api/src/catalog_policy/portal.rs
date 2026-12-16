@@ -2,6 +2,13 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg_attr(verus_keep_ghost, verus_spec(advance => ensures
+    advance == (identical && previous > 0 && previous < incoming),
+))]
+pub(crate) fn advance_honors_row(previous: i64, incoming: i64, identical: bool) -> bool {
+    identical && previous > 0 && previous < incoming
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(wait => ensures
     wait as int == 600000 - (millis as int % 600000), 0 < wait <= 600000,
 ))]
