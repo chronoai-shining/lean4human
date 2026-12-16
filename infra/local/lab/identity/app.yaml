@@ -170,10 +170,12 @@ data:
     backend replicas
       option httpchk GET /api/healthz
       http-check expect status 200
-      # Only a failed connection can select another replica. No response retries.
+      # A worker may close an established socket before returning the first byte.
+      acl public_read path /api/healthz /api/v1/problems /api/v1/paper-works /api/v1/threads /api/v1/problems/hot/live /api/v1/problems/receipts/live
       option http-server-close
       retries 2
-      retry-on conn-failure
+      retry-on conn-failure empty-response
+      http-request disable-l7-retry unless METH_GET public_read
       option redispatch 1
       default-server check inter 500ms fall 1 rise 2 resolvers service_dns init-addr none
       server-template api 10 api-ready.l4h-lab.svc.cluster.local:8080
