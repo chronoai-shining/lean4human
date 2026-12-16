@@ -233,8 +233,9 @@ function Milestones({ honors, locale, copy }: { honors: Honors; locale: Locale; 
             </p>
             {!record && <p className="honors-milestone-hint">{copy['milestoneHint-' + kind]}</p>}
             {receipt && <a className="honors-milestone-evidence" href={receipt}>
-              {copy.milestoneEvidence}<span className="visually-hidden"> · {name}</span>
-              {record?.evidence?.title && <span className="honors-milestone-evidence-title"> · {record.evidence.title}</span>}
+              <span>{copy.milestoneEvidence}<span className="visually-hidden"> · {name}</span>
+                {record?.evidence?.title && <span className="honors-milestone-evidence-title"> · {record.evidence.title}</span>}
+              </span>
               <ArrowRight size={13} aria-hidden="true" />
             </a>}
             <span className="honors-visibility" data-visibility={visibility}>
