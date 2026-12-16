@@ -14,25 +14,26 @@ lab-ca = ["reqwest/rustls-tls-native-roots"]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)"] }
 
 [dependencies]
-opentelemetry = { version = "=0.31.0", default-features = false, features = ["trace", "metrics"] }
-opentelemetry_sdk = { version = "=0.31.0", default-features = false, features = ["trace", "metrics"] }
-opentelemetry-otlp = { version = "=0.31.0", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace", "metrics"] }
-tracing-opentelemetry = { version = "=0.32.1", default-features = false }
+opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace", "metrics"] }
+opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["trace", "metrics"] }
+opentelemetry-otlp = { version = "=0.33.1", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace", "metrics"] }
+tracing-opentelemetry = { version = "=0.34.0", default-features = false }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 casbin = { version = "2.20.0", default-features = false, features = ["runtime-tokio"] }
 chrono-kameo-es = { git = "https://github.com/ChronoAIProject/chrono-kameo-es", tag = "v0.5.1" }
 axum = "0.8"
 base64 = "0.23"
 bson = { version = "3", features = ["serde_json-1"] }
-kameo = { version = "0.22", default-features = false, features = ["macros", "remote"] }
-libp2p = { version = "0.56", default-features = false, features = ["noise", "pnet", "tcp", "tokio", "yamux"] }
+# Kameo 0.22.2 on crates.io still requires libp2p 0.56. Pin the upstream 0.57 migration.
+kameo = { git = "https://github.com/tqwewe/kameo", rev = "90751f0f982331fba97ca8ef343d99f0cc60d07b", default-features = false, features = ["macros", "remote"] }
+libp2p = { version = "0.57.1", default-features = false, features = ["noise", "pnet", "tcp", "tokio", "yamux"] }
 lopdf = { version = "0.48", default-features = false }
 md-5 = "0.11"
 futures-util = "0.3"
 hashlink = "0.12"
 jsonwebtoken = { version = "12.0", default-features = false, features = ["aws_lc_rs", "use_pem"] }
-mathesis-verifier = { git = "https://github.com/the-omega-institute/mathesis", rev = "2902e03cd84c8b2489a5fbbd1887559faf51ba1d" }
-mathesis-proof-harness = { git = "https://github.com/the-omega-institute/mathesis", rev = "2902e03cd84c8b2489a5fbbd1887559faf51ba1d" }
+mathesis-verifier = { git = "https://github.com/the-omega-institute/mathesis", rev = "9ebd5e3e3494e276c4c74e688621f41d66ed0f49" }
+mathesis-proof-harness = { git = "https://github.com/the-omega-institute/mathesis", rev = "9ebd5e3e3494e276c4c74e688621f41d66ed0f49" }
 mongodb = { version = "3", default-features = false, features = ["bson-3", "compat-3-3-0", "rustls-tls", "dns-resolver"] }
 redis = { version = "1", default-features = false, features = ["connection-manager", "tokio-rustls-comp", "tls-rustls-webpki-roots"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
