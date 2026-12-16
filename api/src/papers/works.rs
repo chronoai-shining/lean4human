@@ -588,7 +588,7 @@ fn visible_keys(locale: &str, paused: bool) -> Vec<Document> {
 // Resolve the page in the same aggregation as the count. The source indexes
 // match a base ID, so check the complete key again after expanding references:
 // provisional IDs include a problem suffix and a problem can cite several works.
-// verus-boundary 83133305a5788daf165fbe17f55aeb51340a2a1ac7cd2d9dfc9809b3dbe1ae3d Builds indexed MongoDB lookups for the bounded cursor page, then delegates to the shared entity and summary projections.
+// verus-boundary 7a289f0ff2a1fd66da287cc5caafa32f2e2a4f1147075f5b1178aa3f795b11f7 Builds indexed lookups for the bounded cursor page and selects one source per entity before the shared summary projection.
 fn page_summaries(locale: &str, paused: bool) -> Vec<Document> {
     let mut stages = Vec::new();
     let mut direct = direct_rows(locale, None);
@@ -613,8 +613,18 @@ fn page_summaries(locale: &str, paused: bool) -> Vec<Document> {
         doc! {"$project":{"rows":{"$concatArrays":sources}}},
         doc! {"$unwind":"$rows"},
         doc! {"$replaceWith":"$rows"},
+        // Membership is already resolved. Select the canonical source once
+        // per entity so the label, link and counts come from the same row.
+        doc! {"$group":{
+            "_id":{"work":"$work","kind":"$kind","key":"$key"},
+            "charted":{"$max":"$charted"},
+            "selected":{"$top":{"sortBy":{"url":1,"locator":1},"output":{
+                "label":{"$ifNull":["$reference","$label"]},"url":"$url",
+                "confirmed":"$confirmed","status":"$status","graph":"$graph"
+            }}}
+        }},
+        doc! {"$replaceWith":{"$mergeObjects":["$selected",{"_id":"$_id","matched":true,"charted":"$charted"}]}},
     ]);
-    let mut stages = group_sources(stages, None, "", entity_group());
     stages.extend(summaries());
     stages
 }
