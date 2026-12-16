@@ -76,10 +76,20 @@ start_cluster() {
     kubectl wait node --all --for=condition=Ready --timeout=180s
     kubectl get nodes -o json | jq -e '
         (.items|length)==4 and ([.items[]|select(.metadata.labels["lab-role"]=="worker")]|length)==3'
-    kubectl rollout status -n kube-system deploy/metrics-server --timeout=180s
+    kubectl label node -l node-role.kubernetes.io/control-plane=true \
+        svccontroller.k3s.cattle.io/enablelb=true --overwrite
+    # Keep name resolution and the observer up when a worker fails.
+    for service in coredns metrics-server; do
+        kubectl wait -n kube-system "deploy/$service" --for=create --timeout=180s
+        kubectl patch -n kube-system "deployment/$service" --type=merge \
+            -p '{"spec":{"template":{"spec":{"nodeSelector":{"node-role.kubernetes.io/control-plane":"true"}}}}}'
+        kubectl rollout status -n kube-system "deploy/$service" --timeout=180s
+    done
     kubectl wait --for=condition=Available apiservice/v1beta1.metrics.k8s.io --timeout=120s
     kubectl wait -n kube-system deploy/traefik --for=create --timeout=180s
     kubectl rollout status -n kube-system deploy/traefik --timeout=180s
+    kubectl wait -n kube-system daemonset -l svccontroller.k3s.cattle.io/svcname=traefik \
+        --for='jsonpath={.status.desiredNumberScheduled}=1' --timeout=120s
     kubectl top nodes
 }
 

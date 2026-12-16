@@ -45,7 +45,7 @@ spec:
             - {name: NYXID_BASE_URL, value: "https://nyxid.test:18443"}
             - {name: NYXID_OAUTH_DISCOVERY_URL, value: "https://nyxid.test:18443/.well-known/openid-configuration"}
             - name: MONGODB_URI
-              value: "mongodb://mongo-0.mongo:27017,mongo-1.mongo:27017,mongo-2.mongo:27017/lean4human?replicaSet=lab"
+              value: "mongodb://mongo-0.mongo:27017,mongo-1.mongo:27017,mongo-2.mongo:27017/lean4human?replicaSet=lab&heartbeatFrequencyMS=500&connectTimeoutMS=1000"
             - {name: REDIS_URL, value: "redis://redis:6379"}
             - {name: EVENT_STORE_PROVIDER, value: redis}
             - {name: REDIS_AOF_REPLICAS, value: "1"}
@@ -129,7 +129,105 @@ spec:
          Path(`/api/v1/paper-works`) || Path(`/api/v1/threads`) ||
          Path(`/api/v1/problems/hot/live`) || Path(`/api/v1/problems/receipts/live`))
       middlewares: [{name: retry-read}]
-      services: [{name: api, port: 8080, serversTransport: api}]
+      services: [{name: api-router, port: 8080, serversTransport: api}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: api-ready}
+spec:
+  clusterIP: None
+  selector: {app.kubernetes.io/name: api}
+  ports: [{name: http, port: 8080, targetPort: http}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: api-router}
+data:
+  haproxy.cfg: |
+    global
+      log stdout format raw local0
+    defaults
+      mode http
+      log global
+      timeout connect 250ms
+      timeout check 500ms
+      timeout client 60s
+      timeout server 60s
+      timeout tunnel 10m
+    resolvers service_dns
+      parse-resolv-conf
+      hold valid 1s
+      hold obsolete 1s
+    frontend ingress
+      bind :8080
+      log-format "backend=%s status=%ST connect_ms=%Tc retries=%rc termination=%ts"
+      option dontlog-normal
+      default_backend replicas
+    frontend health
+      bind :8081
+      monitor-uri /ready
+      monitor fail unless { nbsrv(replicas) gt 0 }
+    backend replicas
+      option httpchk GET /api/healthz
+      http-check expect status 200
+      # A worker may close an established socket before returning the first byte.
+      acl public_read path /api/healthz /api/v1/problems /api/v1/paper-works /api/v1/threads /api/v1/problems/hot/live /api/v1/problems/receipts/live
+      option http-server-close
+      retries 2
+      retry-on conn-failure empty-response
+      http-request disable-l7-retry unless METH_GET public_read
+      option redispatch 1
+      default-server check inter 500ms fall 1 rise 2 resolvers service_dns init-addr none
+      server-template api 10 api-ready.l4h-lab.svc.cluster.local:8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api-router}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: api-router}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: api-router}
+      annotations: {lab-router: "ROUTER_VERSION"}
+    spec:
+      serviceAccountName: lab-client
+      automountServiceAccountToken: false
+      nodeSelector: {node-role.kubernetes.io/control-plane: "true"}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 99
+        seccompProfile: {type: RuntimeDefault}
+      volumes:
+        - name: config
+          configMap: {name: api-router}
+      containers:
+        - name: proxy
+          image: haproxy:3.2.5-alpine@sha256:8007effce89a08af0236b9529a0daab5b8b36fa939f4162f28201f1bf8731dbf
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: config, mountPath: /usr/local/etc/haproxy, readOnly: true}
+          resources:
+            requests: {cpu: 50m, memory: 32Mi}
+            limits: {cpu: 500m, memory: 128Mi}
+          ports: [{name: http, containerPort: 8080}]
+          readinessProbe:
+            httpGet: {path: /ready, port: 8081}
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api-router
+  annotations:
+    traefik.ingress.kubernetes.io/service.serverstransport: l4h-lab-api@kubernetescrd
+spec:
+  selector: {app.kubernetes.io/name: api-router}
+  ports: [{name: http, port: 8080, targetPort: http}]
 ---
 apiVersion: v1
 kind: Service
@@ -165,7 +263,7 @@ spec:
         paths:
           - path: /api
             pathType: Prefix
-            backend: {service: {name: api, port: {name: http}}}
+            backend: {service: {name: api-router, port: {name: http}}}
           - path: /
             pathType: Prefix
             backend: {service: {name: web, port: {name: http}}}

@@ -46,6 +46,9 @@ else
 fi
 cp "$work/tls.crt" "$L4H_STATE/tls.crt"
 kubectl apply -f "$here/issuer.yaml"
+kubectl wait -n kube-system deploy/traefik --timeout=180s \
+    --for='jsonpath={.spec.template.spec.nodeSelector.node-role\.kubernetes\.io/control-plane}=true'
+kubectl rollout status -n kube-system deploy/traefik --timeout=180s
 issuer=$(kubectl -n kube-system get service l4h-lab-issuer -o jsonpath='{.spec.clusterIP}')
 kubectl apply -f "$here/nyxid.yaml"
 kubectl rollout status deployment/nyxid --timeout=240s
@@ -57,10 +60,13 @@ if [ "$bootstrap" = yes ]; then
     kubectl create secret generic lab-oauth --from-env-file="$L4H_STATE/api.env"
 fi
 version=$(kubectl get secret/lab-oauth -o jsonpath='{.metadata.resourceVersion}')
+config=$(shasum -a 256 "$here/app.yaml")
 sed -e "s|ISSUER_IP|$issuer|" -e "s|API_IMAGE|$LAB_API_IMAGE|" -e "s|WEB_IMAGE|$LAB_WEB_IMAGE|" \
+    -e "s|ROUTER_VERSION|${config%% *}|" \
     -e "s|CONFIG_VERSION|$version|" "$here/app.yaml" >"$work/app.yaml"
 kubectl apply -f "$work/app.yaml"
 kubectl rollout status deployment/api --timeout=240s
+kubectl rollout status deployment/api-router --timeout=120s
 kubectl rollout status deployment/web --timeout=150s
 kubectl get pod -l 'app.kubernetes.io/name in (api,web)' -o json >"$work/rollout"
 jq -r '.items[] | select(.metadata.deletionTimestamp!=null) | .metadata.name' "$work/rollout" >"$work/leaving"
