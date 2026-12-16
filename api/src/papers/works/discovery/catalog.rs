@@ -2,6 +2,8 @@
 use super::*;
 use crate::proofs;
 
+const DECISION_BATCH: usize = 512;
+
 #[derive(Default)]
 pub(super) struct Work {
     pub(super) id: String,
@@ -73,7 +75,7 @@ enum View {
     Progress,
 }
 
-// verus-boundary c88d9d4c3d50a6c0214cc8132e3c940f99678e13f718f3997c87b2dafed0ee77 Project public sources, ready problems and optional frozen receipt coordinates in MongoDB, respecting tree_access.
+// verus-boundary d1429fe8e6ef0aede2c41da4d3297e43f649a80d1dea408719f0cb405d8b2a2a Project public sources, ready problems and optional frozen receipt coordinates in MongoDB, respecting tree_access.
 fn pipeline(
     s: &Search,
     paused: bool,
@@ -120,7 +122,18 @@ fn pipeline(
             {"$in":["$publicEvidence.status",["proved","disproved"]]},binding,"$$REMOVE"]},
         );
     }
-    let mut rows = direct_projection(s.locale, id, doc! {"ready":&fields});
+    let mut rows = if matches!(view, View::Progress) {
+        // Group by the same public work key without loading citation text.
+        let mut filter = problems::ready();
+        filter.insert("workSources.id", doc! {"$type":"string"});
+        vec![
+            doc! {"$match":filter},
+            doc! {"$unwind":"$workSources"},
+            doc! {"$project":{"_id":0,"work":direct_key(),"key":"$problemId","ready":&fields}},
+        ]
+    } else {
+        direct_projection(s.locale, id, doc! {"ready":&fields})
+    };
     if matches!(view, View::Labels) {
         let requested = |key: &str| s.has(key) || s.values("facet").iter().any(|v| v == key);
         let mut projection = doc! {"work":1,"key":1,"kind":1,"citationKey":1,"url":1,
@@ -399,7 +412,7 @@ pub(super) async fn load(
     read_catalog(app, s, detail, candidates, false).await
 }
 
-// verus-boundary 6097df022458ba2b876556ff31bae0765f66d95755bb47e9add8fa6f04ea2e0c Stream public MongoDB rows, batch requested decision reads and authorize supplements at their fixed coordinates.
+// verus-boundary 2a84904d9efc9701e099676c7a653b804cb10ed882de9910714ce689b4b17a5c Stream public MongoDB rows, batch requested decision reads and authorize supplements at their fixed coordinates.
 async fn read_catalog(
     app: &App,
     s: &Search,
@@ -448,7 +461,7 @@ async fn read_catalog(
         work.push(&row)
     };
     if decisions {
-        let mut batches = cursor.try_chunks(512);
+        let mut batches = cursor.try_chunks(DECISION_BATCH);
         while let Some(mut rows) = batches.try_next().await.map_err(|err| err.1)? {
             attach_decisions(app, &mut rows, &concern).await?;
             for row in rows {
@@ -497,7 +510,7 @@ async fn read_catalog(
 
 // No other predicate affects membership in this view. If the greatest
 // pointer is stale, a lower one might still provide a valid date.
-// verus-boundary 95d19aa965645a5e1dd86957ac1d67e379ccacb55c03664f0c29a3822c16862e Read grouped status and receipt candidates from MongoDB and recheck the indexed page with decision_event and current source grants.
+// verus-boundary 425959653d51c5f43ec2dad971e067983d45c3a4bfc9501fc71557c317334cd9 Read grouped status and receipt candidates from MongoDB and recheck the indexed page with decision_event and current source grants.
 pub(super) async fn progress_page(app: &App, s: &Search) -> ResponseResult<Option<Value>> {
     if !policy::progress_view(
         s.get("sort") == "progress",
@@ -525,11 +538,13 @@ pub(super) async fn progress_page(app: &App, s: &Search) -> ResponseResult<Optio
             View::Progress,
             true,
         ))
+        .hint(mongodb::options::Hint::Keys(doc! {"workSources.id":1}))
+        .batch_size(DECISION_BATCH as u32)
         .read_concern(concern.clone())
         .max_time(Duration::from_secs(15))
         .await
         .map_err(ApiError::from)?
-        .try_chunks(512);
+        .try_chunks(DECISION_BATCH);
     let mut facets = Facets::default();
     let mut keys = Vec::new();
     let mut after = None;
@@ -620,7 +635,7 @@ pub(super) async fn progress_page(app: &App, s: &Search) -> ResponseResult<Optio
 
 // Only visible references reach this point. Key historical decisions by the
 // complete frozen target, never by the repository alone.
-// verus-boundary bc22b0ad565bae7a7a87393c1f3d9b58d3684fc5eb57fc8e2094004ce248eec2 Fetch verified_proofs in MongoDB and pass BSON target and scope comparisons to decision_binding.
+// verus-boundary c64114f932940f2246cc722bc4593dd523ee15ec6e3851d5eaa079431d1881df Fetch verified_proofs in MongoDB and pass BSON target and scope comparisons to decision_binding.
 async fn attach_decisions(
     app: &App,
     rows: &mut [Document],
@@ -673,6 +688,7 @@ async fn attach_decisions(
         .durable_collection(crate::store::PROOF_RECORDS)
         .find(proofs::verified_proofs(doc! {"$or":filters}))
         .projection(projection)
+        .batch_size(DECISION_BATCH as u32)
         .read_concern(concern.clone())
         .max_time(Duration::from_secs(15))
         .await?;
