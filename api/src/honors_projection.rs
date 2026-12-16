@@ -288,7 +288,7 @@ pub(crate) fn request_rebuild(app: &App) {
     app.store.honors_projection.reconcile.notify_one();
 }
 
-// verus-boundary 698c6bc4aceb0ab7d6ae6f2188a23fef4285d341b3fe1ac7cf4916386b4927cc Drive MongoDB rebuilds and wake leaderboard readers through Kameo.
+// verus-boundary 73cac131b42eab1dbd95e7be75f9ffdd896d2df545eba567797ae7d0489e9286 Drive MongoDB rebuilds and wake leaderboard readers through Redis or Kameo.
 pub(crate) async fn run(app: &App) {
     let project = &app.store.honors_projection;
     let mut requested = false;
@@ -304,7 +304,13 @@ pub(crate) async fn run(app: &App) {
         match result {
             Ok(Some(count)) => {
                 tracing::info!(event = "honors_projection_rebuilt", count);
-                notify_board(app).await;
+                if requested || !app.public_stats.enabled() {
+                    notify_board(app).await;
+                } else {
+                    app.public_stats
+                        .honors_rebuilt(started_at.div_euclid(snapshots::WINDOW_MS))
+                        .await;
+                }
             }
             Err(error) => {
                 tracing::warn!(event = "honors_projection_rebuild_failed", code = error.1)
