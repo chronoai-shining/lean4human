@@ -17,6 +17,9 @@
 - 书目条件含 q、title、abstract、author、authorId、category、primaryOnly、workSubject、language、source、genre、msc、object、method。重复 author 要求全部署名匹配，authorId 只查指定 ORCID。署名由投稿者提供，格式有效不代表本人认证。同名检索不合并账号。按 workId、roundId 或 treeId 和 revision 限定来源。
 - problemSubject、form、collection、background、contribution、problemStatus 要求同一公开题号同时满足。各标签组内部取并集。missing 可查缺作者、摘要、分类、出处、清单、题号或日期。facet 返回去掉本组选项后的作品计数，用 facetQ 和 facetCursor 找长尾。列表按 cursor 翻页，结果包含 total、nextCursor、works 和 facets。
 - dateField 和 sort 的日期轴为 submitted、revised、collected、progress。from 和 to 是含首尾的 UTC 日历日期。未指明日期轴时先用日期排序轴，否则按首次提交。收录和进展不代表论文发表日期。详情 `/{id}` 延用筛选并提供原件、补充书目和命中题号的各处定位。原文、清单、证明分别沿自己的出处引用，单题成立不表示整篇证明。
+- 每次检索从当前公开来源和题目重算命中与总数。进展只取与公开结论、题号和冻结目标相符的已验证裁决。缺少指定裁决字段时取同一目标最早的有效无题号回执。无效指针不触发这条回退。
+- 每个命中类别内，默认顺序按作品 ID，四种日期排序按 UTC 日降序、同日作品 ID 升序，缺日期排最后。筛选和游标翻页都由 MongoDB 的 `paperWorkOrder._id_` 索引提供顺序。缺键时只补缺项再读，无法确认完整索引结果时返回 503。撤回后即使旧键仍在，下一次查询也排除失去授权的来源。
+- 日期键按作品和实际日期共享，单篇的不同键数最多为该篇公开来源的不同日期数加一个未知日期。分面保留已选项，其余按公开标签键升序，每个不同的公开标签键只存一次。键从写入起 12 至 24 小时分批到期，由 MongoDB 异步清理，上限按保留期内出现的值计算。排序索引不保存计数、检索条件、游标、选中的未知标签或读者身份。
 - 公开动态 `/api/v1/paper-discovery/updates` 可加 kind（collected、problem、proved、disproved）、day 和 locale。按 position 降序，时间无据时不进入指定日期或 XML。相同条件可读 `updates.rss` 和 `updates.atom`。只接收公开筛选，不能传入账户和私稿数据。新请求核对当前公开来源，已经导出的副本不受撤回控制。
 - 本人 `GET /api/v1/account/paper-follows` 返回 version、filters 和 readThrough。单账号在 paperFollows 保存一份，初始版本 0。POST 带 expectedVersion 和恰好一个操作。follow、unfollow 为无问号的目录查询串，空串为全部公开作品。最多保留 32 个条件，不保存语言和分页。readThrough 只向前更新至本人最新一页中可见的 position。重复到达已实现状态返回 200，过时的相反修改返回 409。失联后先 GET 核对，跨设备不自动覆盖。本人 `GET /api/v1/account/paper-follows/updates` 仅接收 locale 和 cursor，按已保存条件汇合，正文返回对应版本和已读位置。独立于科研任务订阅。
 
