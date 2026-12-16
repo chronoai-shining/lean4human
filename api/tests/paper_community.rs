@@ -260,6 +260,71 @@ mod paper_supplements;
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn paper_discovery_progress_groups_before_filtering_and_rechecks_the_latest_pointer() {
+    let app = Application::new(defaults(), &mongo_settings())
+        .await
+        .unwrap();
+    let problems = app
+        .public_problems
+        .evidence_collection(&app.store)
+        .await
+        .unwrap();
+    let records = app.store.durable_collection(crate::store::PROOF_RECORDS);
+    let receipt = |day: u32| ObjectId::parse_str(format!("{:08x}{day:016x}", day * 86400)).unwrap();
+    for (day, status) in [(1, "proved"), (2, "disproved"), (3, "unproved")] {
+        let key = format!("L4H-20261211-145831-AE70-Grouped{day}");
+        let repo = day.to_string();
+        let mut row = doc! {"stage":"ready","problemId":&key,"title":"Example",
+        "publicEvidence":{"version":1_i64,"status":status},"repository":{"id":&repo,"installationId":"456"},
+        "target":{"id":"proposition","digest":VERIFIED_DIGEST,"baselineSha":"a".repeat(40)},
+        "references":[{"role":"open-as-of","url":"https://doi.org/10.1234/grouped","citation":"A shared source"}]};
+        if status != "unproved" {
+            row.insert("proofDecision", receipt(day));
+            records.insert_one(doc!{"_id":receipt(day),"problemId":&key,"repositoryId":repo,"installationId":"456",
+                "targetId":"proposition","targetDigest":VERIFIED_DIGEST,"baselineSha":"a".repeat(40),
+                "runId":day.to_string(),"runAttempt":1_i64,"pullRequestNumber":"2","verdict":status,
+                "proofSha":format!("{day:040x}"),"receiptEvidence":verified_receipt_fixture()}).await.unwrap();
+        }
+        crate::papers::work_sources::write_problem_sources(&mut row);
+        problems.insert_one(row).await.unwrap();
+    }
+    let path = "/api/v1/paper-discovery?sort=progress&problemStatus=unproved&facet=problemStatus";
+    let h = HeaderMap::new();
+    for day in [2, 1] {
+        if day == 1 {
+            records
+                .update_one(doc! {"_id":receipt(2)}, doc! {"$set":{"targetId":"other"}})
+                .await
+                .unwrap();
+        }
+        let result = expect(&app, M::GET, path, &h, Value::Null, 200).await;
+        let full = expect(
+            &app,
+            M::GET,
+            &format!("{path}&dateField=progress"),
+            &h,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(result, full);
+        assert_eq!(result["total"], 1);
+        assert_eq!(result["works"][0]["matchedProblemCount"], 1);
+        assert_eq!(
+            result["works"][0]["progressAt"],
+            crate::proofs::verified_at(receipt(day))
+        );
+        let options = result["facets"]["problemStatus"]["options"]
+            .as_array()
+            .unwrap();
+        assert_eq!(options.len(), 3);
+        assert!(options.iter().all(|option| option["count"] == 1));
+    }
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn paper_discovery_progress_uses_only_the_bound_decision() {
     let app = Application::new(defaults(), &mongo_settings())
         .await
