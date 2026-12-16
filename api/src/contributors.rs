@@ -8,8 +8,8 @@ use hashlink::LruCache;
 use honors_projection::ProjectionStamp;
 use mongodb::bson::{doc, Bson, DateTime, Document};
 use serde::{Deserialize, Serialize};
-use std::{cmp::Reverse, collections::HashMap, time::Instant};
-use tokio::sync::Mutex;
+use std::{cmp::Reverse, collections::HashMap, sync::Weak, time::Instant};
+use tokio::sync::{Mutex, OnceCell};
 use utoipa::ToSchema;
 
 const BAD_QUERY: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_contributor_query");
@@ -145,53 +145,90 @@ struct CachedProfile {
     index: Arc<ContributorIndex>,
 }
 
+type ProfileLoad = OnceCell<Result<Arc<ContributorIndex>>>;
+
+struct ProfileCache {
+    entries: LruCache<String, CachedProfile>,
+    pending: HashMap<(String, ProjectionStamp), Weak<ProfileLoad>>,
+}
+
 pub(crate) struct ContributorProfiles {
     store: Arc<store::Store>,
-    profiles: Mutex<LruCache<String, CachedProfile>>,
+    profiles: Mutex<ProfileCache>,
 }
 
 impl ContributorProfiles {
-    // verus-boundary 597e43011b0b778392ce9287cdac20b46b9d931c20cc77c59afa6bf31474e272 Configure the in-process LRU and share the application's MongoDB connection.
+    // verus-boundary f4564e5de5f77371528f3249a3877bfe6b72836d2c0d2043ed89bb586825ecd5 Initialize the bounded LRU and transient MongoDB load handles.
     pub(crate) fn new(store: Arc<store::Store>, capacity: usize) -> Self {
         Self {
             store,
-            profiles: Mutex::new(LruCache::new(capacity)),
+            profiles: Mutex::new(ProfileCache {
+                entries: LruCache::new(capacity),
+                pending: HashMap::new(),
+            }),
         }
     }
 
-    // verus-boundary 825865db187270df5542cd97be0a851d8254ca0864a63a8c6c560cf1c0235fef Read a published MongoDB revision and apply profile_cache_hit and profile_cache_admit around an independent author query.
+    // verus-boundary 30853dad4b06e3b28651d7fea3df15d2866ebe0dabaddc05da231387ed38eedd Read MongoDB projection metadata, apply profile_cache_hit and share concurrent queries through a Tokio OnceCell keyed by author and published stamp.
     async fn lookup(
         &self,
         github_id: &str,
         started: Instant,
     ) -> Result<(Arc<ContributorIndex>, bool)> {
-        let stamp = honors_projection::stamp(&self.store).await.ok().flatten();
-        {
+        let Some(stamp) = honors_projection::stamp(&self.store).await.ok().flatten() else {
+            let index = ContributorIndex::load(&self.store, github_id, None).await?;
+            return Ok((Arc::new(index), false));
+        };
+        let load = {
             let mut profiles = self.profiles.lock().await;
-            if let Some(entry) = profiles.get(github_id) {
+            if let Some(entry) = profiles.entries.get(github_id) {
                 if crate::catalog_policy::portal::profile_cache_hit(
-                    stamp == Some(entry.stamp),
+                    stamp == entry.stamp,
                     entry.started.elapsed() < PROFILE_TTL,
                 ) {
                     return Ok((entry.index.clone(), true));
                 }
                 if entry.started <= started {
-                    profiles.remove(github_id);
+                    profiles.entries.remove(github_id);
                 }
             }
-        }
+            // Only active requests own the result. Cancellation and failure leave
+            // no persistent entry and never evict a different author's profile.
+            profiles.pending.retain(|_, slot| slot.strong_count() != 0);
+            let slot = profiles
+                .pending
+                .entry((github_id.to_owned(), stamp))
+                .or_default();
+            slot.upgrade().unwrap_or_else(|| {
+                let load = Arc::new(OnceCell::new());
+                *slot = Arc::downgrade(&load);
+                load
+            })
+        };
+        let index = load
+            .get_or_init(|| self.load(github_id, stamp, started))
+            .await;
+        Ok((index.clone()?, false))
+    }
 
-        let index = Arc::new(ContributorIndex::load(&self.store, github_id, stamp).await?);
-        if let Some(version) = stamp.filter(|_| index.login.is_some()) {
+    // verus-boundary 67c7d2e5846586c1761d552a3de4f1d55c2580b0fa6fa04801489be39188368a Recheck the MongoDB revision and apply profile_cache_admit before updating the process LRU.
+    async fn load(
+        &self,
+        github_id: &str,
+        version: ProjectionStamp,
+        started: Instant,
+    ) -> Result<Arc<ContributorIndex>> {
+        let index = Arc::new(ContributorIndex::load(&self.store, github_id, Some(version)).await?);
+        if index.login.is_some() {
             let observed = honors_projection::stamp(&self.store).await.ok().flatten();
             let mut profiles = self.profiles.lock().await;
-            let existing = profiles.peek(github_id);
+            let existing = profiles.entries.peek(github_id);
             if crate::catalog_policy::portal::profile_cache_admit(
                 observed == Some(version),
                 existing.is_none_or(|entry| entry.started <= started),
                 started.elapsed() < PROFILE_TTL,
             ) {
-                profiles.insert(
+                profiles.entries.insert(
                     github_id.to_owned(),
                     CachedProfile {
                         stamp: version,
@@ -201,7 +238,7 @@ impl ContributorProfiles {
                 );
             }
         }
-        Ok((index, false))
+        Ok(index)
     }
 
     // verus-boundary 90213badf28e9df2047d564d13d7d412a41d418a7657d66d9a134c8a5a45c855 Bound one profile request's database work and report the cache outcome to the existing timing log.

@@ -38,7 +38,7 @@ pub(crate) async fn initialize_index(store: &store::Store) -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ProjectionStamp {
     floor: i64,
     revision: i64,
