@@ -10,7 +10,7 @@ const ORDER: &str = "paperWorkOrder";
 
 // The dictionary stores only opaque keys. Membership always comes from this
 // request's authorized sources, including when an old key remains indexed.
-// verus-boundary a5726cb662cbb85dd9e87959638e4823629e8d7510ad0e340806fdd8e9453598 Reads the MongoDB identity index, fills missing keys and verifies the indexed result after concurrent upserts.
+// verus-boundary d4911ce49c24d97f1b6c5f9e76135f9cb782fcfb7eceda2b4df380d568387e97 Reads the MongoDB identity index, fills missing keys and verifies the indexed result after concurrent upserts.
 pub(super) async fn ordered_keys(
     app: &App,
     keys: &[String],
@@ -27,19 +27,19 @@ pub(super) async fn ordered_keys(
     if pending.is_empty() {
         return Ok(Vec::new());
     }
-    let mut bounds = doc! {};
-    if let Some(after) = after {
-        bounds.insert("$gt", after);
+    let min = pending.iter().copied().min().ok_or(DATA)?;
+    let max = pending.iter().copied().max().ok_or(DATA)?;
+    // A call orders one domain: plain IDs, reverse dates or facet labels.
+    // Never scan through another domain, even for large key sets.
+    if (min < "~" && max >= "~") || (min < "~k" && max >= "~k") {
+        return Err(DATA);
     }
+    let mut bounds = doc! {"$gte":min,"$lte":max};
     // Large sets need not fit in one BSON command.
     if pending.len() <= 4096 {
         bounds.insert("$in", pending.iter().copied().collect::<Vec<_>>());
     }
-    let filter = if bounds.is_empty() {
-        doc! {}
-    } else {
-        doc! {"_id":bounds}
-    };
+    let filter = doc! {"_id":bounds};
     for attempt in 0..2 {
         let mut cursor = ordered
             .find(filter.clone())
@@ -51,8 +51,16 @@ pub(super) async fn ordered_keys(
         let mut page = Vec::new();
         while let Some(row) = cursor.try_next().await? {
             let id = text_field(&row, "_id")?;
-            if pending.remove(id) && (limit == 0 || page.len() < limit) {
+            if pending.remove(id) {
                 page.push(id.to_owned());
+                if page.len() == limit {
+                    // Only a missing earlier key could change this prefix.
+                    pending.retain(|other| *other < id);
+                    if pending.is_empty() {
+                        return Ok(page);
+                    }
+                    break;
+                }
             }
             if pending.is_empty() {
                 return Ok(page);
@@ -79,10 +87,16 @@ pub(super) async fn ordered_keys(
                     .build(),
             )
             .await?;
-        let created = bson::DateTime::now();
+        let now = bson::DateTime::now().timestamp_millis();
         for batch in pending.iter().copied().collect::<Vec<_>>().chunks(1000) {
             if let Err(err) = ordered
-                .insert_many(batch.iter().map(|id| doc! {"_id":*id,"createdAt":created}))
+                .insert_many(batch.iter().map(|id| {
+                    // Stagger the TTL of a cold batch over twelve hours.
+                    let hash = ring::digest::digest(&ring::digest::SHA256, id.as_bytes());
+                    let spread =
+                        i64::from(u16::from_be_bytes([hash.as_ref()[0], hash.as_ref()[1]])) % 43200;
+                    doc! {"_id":*id,"createdAt":bson::DateTime::from_millis(now - 1000 * spread)}
+                }))
                 .ordered(false)
                 .await
             {
