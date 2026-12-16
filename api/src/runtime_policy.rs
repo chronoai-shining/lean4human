@@ -451,22 +451,13 @@ pub(crate) fn origin_window_count(same_window: bool, used: u32, limit: u32) -> O
     }
 }
 
-/// A page holds at most one checkout at a time. Preserve at least one handler
-/// for other routes even when the configured pool is larger than the server.
+/// Leave one handler available to other routes when all list reads are slow.
 #[cfg_attr(verus_keep_ghost, verus_spec(n => ensures
-    pool == 0 ==> n == 1,
-    0 < pool && pool < 32 ==> n == pool,
-    pool >= 32 ==> n == 31,
-    1 <= n && n < 32,
+    capacity == 0 ==> n == 0,
+    capacity > 0 ==> n + 1 == capacity,
 ))]
-pub(crate) fn page_read_slots(pool: u32) -> usize {
-    if pool == 0 {
-        1
-    } else if pool < 32 {
-        pool as usize
-    } else {
-        31
-    }
+pub(crate) fn page_read_slots(capacity: usize) -> usize {
+    capacity.saturating_sub(1)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(seconds => ensures
