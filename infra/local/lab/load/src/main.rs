@@ -5,7 +5,7 @@ mod websocket;
 
 use anyhow::{bail, ensure, Result};
 use client::{Lab, Route, TIMEOUT};
-use report::{Failure, Report};
+use report::{Failure, Miss, Report};
 use serde_json::json;
 use std::{
     env,
@@ -32,7 +32,7 @@ fn plan(profile: &str, base: u64, seconds: u64) -> Result<Vec<u64>> {
     })
 }
 
-// verus-boundary a6ee88b9cb816491d5ebed343d99085b351b5084daf8892c3adef87219f0329a Schedule monotonic deadlines, refresh credentials, apply capacity and classify Tokio and reqwest transport errors.
+// verus-boundary 6f1f06daa9cf1d503a21ad6913f88c5c249e6b6773809593ba89748c641e8cf6 Sample monotonic clocks before enqueue and send, apply capacity and collect Tokio and reqwest results.
 async fn stage(
     lab: &mut Arc<Lab>,
     voting: bool,
@@ -47,14 +47,17 @@ async fn stage(
     let start = Instant::now();
     let mut scheduled = 0;
     let total = rate * seconds;
+    // Leave time for accounting and credential I/O before the arrival deadline.
+    let lead = Duration::from_nanos((250_000_000 / rate).min(5_000_000));
     while scheduled < total {
         let next = start + Duration::from_nanos(scheduled * 1_000_000_000 / rate);
-        // This entry thread schedules arrivals while Tokio workers handle requests.
-        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        std::thread::sleep(
+            next.saturating_duration_since(Instant::now())
+                .saturating_sub(lead),
+        );
+        let preparing = Instant::now();
         while let Some(result) = pending.try_join_next() {
-            let (route, time, response) = result?;
-            stats.record(route, time, response);
-            window.record(route, time, response);
+            Report::finish(&mut stats, &mut window, result?);
         }
         if scheduled > 0 && scheduled.is_multiple_of(rate * 10) {
             println!(
@@ -72,14 +75,37 @@ async fn stage(
             }
         }
         let route = Route::sample(scheduled, voting);
+        let slot = scheduled;
         scheduled += 1;
-        if !policy::capacity(next.elapsed().as_nanos(), pending.len()) {
-            Report::missed(&mut stats, &mut window, pending.len());
+        let prepared = Instant::now();
+        std::thread::sleep(next.saturating_duration_since(prepared));
+        // Tasks may have completed during the final sleep.
+        if !policy::capacity(0, pending.len()) {
+            while let Some(result) = pending.try_join_next() {
+                Report::finish(&mut stats, &mut window, result?);
+            }
+        }
+        let queued = Instant::now();
+        let mut timing = Miss {
+            slot,
+            pending: pending.len(),
+            prepare_ns: (prepared - preparing).as_nanos(),
+            wake_lag_ns: preparing.saturating_duration_since(next).as_nanos(),
+            queue_ns: 0,
+            lag_ns: queued.saturating_duration_since(next).as_nanos(),
+        };
+        if !policy::capacity(timing.lag_ns, timing.pending) {
+            Report::finish(&mut stats, &mut window, Err(timing));
             continue;
         }
         let client = lab.clone();
         pending.spawn(async move {
             let begin = Instant::now();
+            timing.lag_ns = begin.saturating_duration_since(next).as_nanos();
+            if !policy::capacity(timing.lag_ns, timing.pending) {
+                timing.queue_ns = (begin - queued).as_nanos();
+                return Err(timing);
+            }
             let response = match timeout(TIMEOUT, client.send(route)).await {
                 Ok(Ok(receipt)) => Ok(receipt),
                 Err(_) => Err(Failure::Timeout),
@@ -89,12 +115,11 @@ async fn stage(
                     _ => Err(Failure::Transport),
                 },
             };
-            (route, begin.elapsed(), response)
+            Ok((route, begin.elapsed(), response))
         });
     }
     while let Some(result) = pending.join_next().await {
-        let (route, time, response) = result?;
-        stats.record(route, time, response);
+        Report::finish(&mut stats, &mut window, result?);
     }
     if scheduled == total {
         sleep_until(start + Duration::from_secs(seconds)).await;

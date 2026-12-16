@@ -2,20 +2,15 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-/// An identity-only flow never grants delegated access. Without a shorter
-/// provider lifetime, limit the local delegation to eight hours.
+/// Respect a shorter provider lifetime and cap each access token at eight hours.
 #[cfg_attr(verus_keep_ghost, verus_spec(ttl => ensures
     ttl <= 28800,
-    !delegate ==> ttl == 0,
-    delegate ==> ttl == match expires_in {
+    ttl == match expires_in {
         Some(seconds) if seconds < 28800 => seconds,
         _ => 28800u64,
     },
 ))]
-pub fn grant_lifetime(delegate: bool, expires_in: Option<u64>) -> u64 {
-    if !delegate {
-        return 0;
-    }
+pub fn grant_lifetime(expires_in: Option<u64>) -> u64 {
     match expires_in {
         Some(seconds) if seconds < 28_800 => seconds,
         _ => 28_800,
@@ -33,18 +28,13 @@ pub fn renewal_consent(delegate: bool, renew: bool) -> bool {
 #[cfg_attr(verus_keep_ghost, verus_spec(ttl => ensures
     ttl <= 15897600,
     ttl == match expires_in {
-        Some(s) if consent && valid && access_ttl > 0 && access_ttl < s <= 15897600 => s,
+        Some(s) if valid && access_ttl > 0 && access_ttl < s <= 15897600 => s,
         _ => 0u64,
     },
 ))]
-pub fn refresh_lifetime(
-    consent: bool,
-    valid: bool,
-    access_ttl: u64,
-    expires_in: Option<u64>,
-) -> u64 {
+pub fn refresh_lifetime(valid: bool, access_ttl: u64, expires_in: Option<u64>) -> u64 {
     match expires_in {
-        Some(s) if consent && valid && access_ttl > 0 && access_ttl < s && s <= 15_897_600 => s,
+        Some(s) if valid && access_ttl > 0 && access_ttl < s && s <= 15_897_600 => s,
         _ => 0,
     }
 }
