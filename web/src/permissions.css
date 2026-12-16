@@ -1,5 +1,5 @@
 .permissions { max-width: 62rem; }
-.permissions h1 { margin: .4rem 0 1.3rem; font-size: clamp(1.7rem, 4vw, 2.4rem); line-height: 1.15; letter-spacing: -.04em; }
+.permissions h1 { margin: .4rem 0 1.3rem; font: 650 2rem/1.2 var(--heading-font); letter-spacing: 0; }
 .permissions-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .35rem 1rem; margin: .4rem 0 1.3rem; }
 .permissions-heading h1 { margin: 0; }
 .permission-identity { display: flex; flex-wrap: wrap; gap: .8rem 2.25rem; margin-bottom: 1.5rem; }
@@ -10,6 +10,19 @@
 .permission-panel > header, .permission-row { justify-content: space-between; }
 .permission-panel > header, .permission-action, .permission-saved { padding: 1rem clamp(1rem, 3vw, 1.6rem); }
 .permission-panel h2 { font-size: 1.2rem; }
+.review-settings { margin-block: 1.25rem; padding: 1rem clamp(1rem, 3vw, 1.6rem); }
+.review-settings > p { color: var(--muted); margin-block: .35rem .9rem; }
+.review-settings :is(form, label) { display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: center; }
+.review-settings input {
+  width: 6rem; min-height: 2.25rem; padding: .4rem .65rem; color: var(--fg);
+  border: 1px solid var(--line); background: var(--panel-raised); border-radius: .3rem;
+}
+.review-settings input:focus-visible { outline: 2px solid var(--text-accent); outline-offset: 2px; }
+@media (max-width: 36rem) {
+  .permissions h1 { font-size: 1.5rem; }
+  .review-settings label { display: grid; width: 100%; gap: .4rem; }
+  .review-settings input { min-height: 44px; width: 100%; }
+}
 .permission-action { border-top: 1px solid var(--line); }
 .permission-action h3 { font-size: 1rem; margin: 0; overflow-wrap: anywhere; }
 .permission-mapping { display: grid; grid-template-columns: fit-content(45%) minmax(0, 1fr); align-items: baseline; gap: .3rem 1rem; margin-top: .75rem; }

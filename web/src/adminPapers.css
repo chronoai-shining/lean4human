@@ -3,7 +3,7 @@
   display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .6rem 1rem;
 }
 .admin-overview-heading { margin: .65rem 0 1.75rem; }
-.admin-overview-heading h1 { margin: 0; font: 650 clamp(1.8rem, 4vw, 2.7rem)/1.15 var(--heading-font); }
+.admin-overview-heading h1 { margin: 0; font: 650 2rem/1.2 var(--heading-font); letter-spacing: 0; }
 .admin-overview-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(15rem, 24%); align-items: start; gap: 2rem; }
 .admin-rounds, .admin-dispatch { grid-column: 1; min-width: 0; }
 .admin-rounds { border-top: 1px solid var(--line); padding-top: 1.5rem; }
@@ -104,6 +104,10 @@
 
 .admin-mobile-filter { display: none; }
 @media (max-width: 36rem) {
+  .admin-overview-heading h1 { font-size: 1.5rem; }
+  .admin-papers { padding-block-start: 1rem; }
+  .research-table :is(td, th) { padding-inline: .45rem; }
+  .research-table th:first-child { border-inline-end: 1px solid var(--line); }
   .research-replies div { grid-template-columns: 1fr 1fr; }
   .research-replies dd:nth-of-type(2) { grid-column: 1 / -1; }
   .research-sessions li { grid-template-columns: minmax(0, 1fr); }

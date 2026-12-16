@@ -11,7 +11,7 @@
 }
 .papers-page section, .papers-page details { margin-block: 1.6rem; }
 .papers-page summary, .papers-page button { cursor: pointer; }
-.papers-page a { color: var(--text-accent); }
+.papers-page a:where(:not(.primary-button, .secondary-button)) { color: var(--text-accent); }
 .paper-submit { padding: 1rem 1.25rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--panel); }
 .paper-submit summary { font-weight: 650; }
 .paper-submit fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
