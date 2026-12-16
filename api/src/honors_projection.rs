@@ -198,22 +198,54 @@ impl HonorsProjection {
         result.map(Some)
     }
 
-    // verus-boundary cf33d10082933072b7e6e622d2a6c1cbec61137a5648bdb0c2ec33a415a72a1c Read the canonical MongoDB source and write the complete projection at the claimed revision.
+    // verus-boundary 6053ec9192a078b3241313815fc355ef2257402d43a83387b4956251816fcf7f Read canonical source and BSON rows, use advance_honors_row for guarded MongoDB batches and replay conflicts through the projection store.
     async fn backfill(&self, store: &store::Store, revision: i64) -> Result<usize> {
         let projection = MongoProjection(collection(store));
-        let old = proofs::flat_find(
-            &projection.0,
-            doc! {"githubId": {"$gt": ""}},
-            doc! {"_id": 1},
-        )
-        .await?;
+        let old = proofs::flat_find(&projection.0, doc! {"githubId": {"$gt": ""}}, doc! {}).await?;
         let rows = proofs::project_catalog(store, true).await?;
         let mut updated = by_problem(&rows);
         let count = updated.len();
-        for id in old.iter().filter_map(|row| row.get_str("_id").ok()) {
-            // An invalidated row keeps only its version guard, so an older
-            // worker cannot bring the removed accepted solution back.
-            updated.entry(id).or_insert_with(|| json!({}));
+        let mut unchanged = HashMap::<i64, Vec<&str>>::new();
+        for row in &old {
+            let Ok(id) = row.get_str("_id") else { continue };
+            let Some(fields) = updated.get(id) else {
+                // Removed solutions still need the revision guard.
+                updated.insert(id, json!({}));
+                continue;
+            };
+            let Ok(previous) = row.get_i64("revision") else {
+                continue;
+            };
+            let Ok(mut expected) = mongodb::bson::serialize_to_document(fields) else {
+                continue;
+            };
+            expected.insert("_id", id);
+            expected.insert("revision", previous);
+            if crate::catalog_policy::portal::advance_honors_row(
+                previous,
+                revision,
+                expected == *row,
+            ) {
+                unchanged.entry(previous).or_default().push(id);
+            }
+        }
+        // A concurrent change invalidates the comparison. Replay the whole
+        // conflicted batch through the ordinary version-guarded writer.
+        for (previous, ids) in unchanged {
+            for batch in ids.chunks(256) {
+                let result = projection
+                    .0
+                    .update_many(
+                        doc! {"_id":{"$in":batch.to_vec()}, "revision":previous},
+                        doc! {"$set":{"revision":revision}},
+                    )
+                    .await?;
+                if result.matched_count == batch.len() as u64 {
+                    for id in batch {
+                        updated.remove(id);
+                    }
+                }
+            }
         }
         stream::iter(updated)
             .map(Ok)

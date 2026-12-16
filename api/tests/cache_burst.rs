@@ -4,6 +4,71 @@ use mongodb::event::{command::CommandEvent, EventHandler};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
+#[tokio::test]
+#[ignore = "requires isolated TEST_MONGODB_URI"]
+async fn repeated_honors_calibration_batches_only_unchanged_rows() {
+    let env = mongo_settings();
+    let mut store = store::Store::new(&env).await.unwrap();
+    let updates = Arc::new(AtomicUsize::new(0));
+    let count = updates.clone();
+    let mut options = store::client_options(&env).await.unwrap();
+    options.command_event_handler = Some(EventHandler::callback(move |event| {
+        if let CommandEvent::Started(event) = event {
+            if event.command.get_str("update").ok() == Some("honorsAcceptedSolutions") {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }));
+    let client = mongodb::Client::with_options(options).unwrap();
+    store.db.client().clone().shutdown().await;
+    store.db = client.database(store.db.name());
+    seed_honors_scale(&store.db).await;
+    store.initialize_catalog_indexes().await.unwrap();
+    honors_projection::initialize_index(&store).await.unwrap();
+    let saved = store.durable_collection("honorsAcceptedSolutions");
+    let key = doc! {"_id":"L4H-20261209-120000-0001-Scale"};
+    for phase in ["initial", "unchanged", "repair"] {
+        if phase == "repair" {
+            saved
+                .update_one(key.clone(), doc! {"$set":{"login":"incorrect"}})
+                .await
+                .unwrap();
+        }
+        updates.store(0, Ordering::SeqCst);
+        let started = Instant::now();
+        let size = store.honors_projection.rebuild(&store).await.unwrap();
+        let writes = updates.load(Ordering::SeqCst);
+        eprintln!(
+            "honors_rebuild {phase} rows={size} updates={writes} elapsed={:?}",
+            started.elapsed()
+        );
+        assert_eq!(size, 753);
+        let stamp = honors_projection::stamp(&store).await.unwrap().unwrap();
+        let rows = store
+            .honors_projection
+            .read(&store, None, Some(stamp))
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), size);
+        let first = saved.find_one(key.clone()).await.unwrap().unwrap();
+        assert_ne!(first.get_str("login").unwrap(), "incorrect");
+        let marker = saved
+            .find_one(doc! {"_id":"revision"})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            first.get_i64("revision").unwrap(),
+            marker.get_i64("floor").unwrap()
+        );
+        if phase != "initial" {
+            assert!(writes <= 5, "{phase} made {writes} update commands");
+        }
+    }
+    store.db.drop().await.unwrap();
+    client.shutdown().await;
+}
+
 // Keep a scheduled projection rollover out of the cold-to-warm comparison.
 async fn wait_for_cache_window() {
     let now = DateTime::now().timestamp_millis();
