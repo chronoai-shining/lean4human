@@ -337,7 +337,7 @@ impl Facets {
         Ok(())
     }
 
-    // verus-boundary 07e9655bd2db2e9884e112c303655574273f86818095640eff73084025353c6b Encode localized labels, selected keys and retain_page continuation cursors.
+    // verus-boundary 92007b301c48b2aebf6d8b491462b15db4bf0bc81609f250753832d7b03cdfdf Encode localized labels, selected keys and retain_page continuation cursors.
     async fn page(mut self, app: &App, s: &Search) -> ResponseResult<Value> {
         let mut result = json!({});
         for group in s.values("facet") {
@@ -369,22 +369,13 @@ impl Facets {
                         .any(|v| folded(v).contains(s.get("facetQ")))
                 {
                     let name = format!("~k{}", tag.key);
-                    let count = format!("~n{:016x}", usize::MAX - n);
                     keys.push(name.clone());
-                    keys.push(count.clone());
-                    labels.insert(name, (count, entry));
+                    labels.insert(name, entry);
                 }
             }
-            // Label keys precede numeric keys in the same index scan. Group
-            // equal counts in label order without storing query combinations.
             let mut options = Vec::new();
-            let mut counts = std::collections::HashMap::<String, Vec<Value>>::new();
             for key in ordered_keys(app, &keys, None, 0).await? {
-                if let Some((count, entry)) = labels.remove(&key) {
-                    counts.entry(count).or_default().push(entry);
-                } else {
-                    options.extend(counts.remove(&key).ok_or(DATA)?);
-                }
+                options.push(labels.remove(&key).ok_or(DATA)?);
             }
             if s.has("facetCursor") {
                 let offset = options
@@ -618,14 +609,14 @@ fn order_key(hit: &Hit<'_>, dated: bool) -> Result<String> {
     Ok(format!("~{:08x}:{}", policy::reverse_day(day), hit.work.id))
 }
 
-// verus-boundary ce9edb079da0d9a4ce27fb01fbb3f68be467d2b3a999dc0bf81fcee3d086011f Pass the matched public rows and facets to the indexed MongoDB reader.
+// verus-boundary 70f6de03d0db2f746781e5556d4e61987dbaa87f8aa65b71139a122f68ad8a11 Pass the matched public rows and facets to the indexed MongoDB reader.
 async fn browse(app: &App, s: &Search, works: &[Work]) -> ResponseResult<Value> {
     let (matches, facets) = hits_and_facets(s, works)?;
-    indexed_page(app, s, matches.len() as u64, matches, facets).await
+    discovery_page(app, s, matches.len() as u64, matches, facets).await
 }
 
-// verus-boundary 65e44f654295f830221cb75103b400562472bf67f67e3f86e65c07a15e0c8761 Read each match class via ordered_keys with the validated cursor and one lookahead row.
-async fn indexed_page(
+// verus-boundary c60fb7f6e1b4555aa5c44d31514502a791716de3588b7ac37fe9b113d6074ae1 Read each match class via ordered_keys with the validated cursor and one lookahead row.
+async fn discovery_page(
     app: &App,
     s: &Search,
     total: u64,
@@ -782,7 +773,7 @@ pub(in crate::papers) async fn list(
     Ok(Json(listed(&app, &s, candidates.as_deref(), total).await?))
 }
 
-// verus-boundary ba3e336ffe6e1da9b61d829e87f909ac6e8f33d1bc1d3b0061f90619d6ef5fa4 Check counted keys against current public matches and rebuild on a lost grant or match.
+// verus-boundary dd778aa2e49b09b7b7f046d5cf05c8ae6fd7e5900b7a57ba10e89de269efafd1 Check counted keys against current public matches and rebuild on a lost grant or match.
 async fn listed(
     app: &App,
     s: &Search,
@@ -829,7 +820,7 @@ async fn listed(
         }
         return render(app, s, total, rows, facets).await;
     }
-    indexed_page(app, s, total, matches, facets).await
+    discovery_page(app, s, total, matches, facets).await
 }
 
 #[utoipa::path(get,path="/api/v1/paper-discovery/{id}",operation_id="readPaperDiscovery",
@@ -1163,7 +1154,17 @@ mod tests {
         let (left, right) = tokio::join!(read(cold), read(cold));
         assert_eq!(left, right);
         let size = order.count_documents(doc! {}).await.unwrap();
-        assert_eq!(size, 47);
+        assert_eq!(size, 46);
+        read("sort=submitted&facet=problemSubject&problemSubject=user-input&facetQ=arbitrary")
+            .await;
+        assert_eq!(order.count_documents(doc! {}).await.unwrap(), size);
+        assert_eq!(
+            order
+                .count_documents(doc! {"_id":"~kunproved"})
+                .await
+                .unwrap(),
+            1
+        );
         for axis in ["submitted", "revised", "collected", "progress"] {
             let mut anchor = String::new();
             let mut first = BTreeSet::new();
