@@ -52,7 +52,7 @@
 .honors-milestone-evidence svg { flex: none; }
 .honors-milestone-evidence-title { overflow-wrap: anywhere; color: var(--muted); font-weight: 500; }
 .honors-counts {
-  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1px; margin: 0; border: 1px solid var(--line); border-radius: 4px;
   background: var(--line); overflow: hidden;
 }
@@ -61,8 +61,7 @@
   display: grid; grid-template-rows: 1fr auto; gap: 2px; min-width: 0;
 }
 .honors-counts > div { padding: 9px 11px; background: var(--panel); }
-.honors-counts[data-lead] > div:first-child { grid-column: 1 / -1; }
-.honors-counts:has(> div:nth-child(2):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.honors-counts > div:first-child:nth-last-child(odd) { grid-column: 1 / -1; }
 .honors-counts dt, .honors-balance dt, .honors-strip-counts dt { color: var(--muted); font-size: .75rem; line-height: 1.35; }
 .honors-counts dd, .honors-balance dd, .honors-strip-counts dd {
   font: 650 1.25rem/1.2 var(--heading-font, var(--font)); font-variant-numeric: tabular-nums;
@@ -168,8 +167,6 @@
 }
 @media (max-width: 30rem) {
   .honors-balance { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .honors-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .honors-counts[data-lead] > div:last-child:nth-child(even) { grid-column: 1 / -1; }
 }
 @media (pointer: coarse) {
   .honors-card-links a, .honors-latest a, .honors-milestone-evidence { display: inline-flex; align-items: center; min-height: 44px; }
