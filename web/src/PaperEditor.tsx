@@ -146,7 +146,8 @@ function Editor({ locale, subject, copy, route }: Props) {
   const [previewKey, setPreviewKey] = useState('')
   const [rejected, setRejected] = useState(new Map<string, string>())
   const [licensed, setLicensed] = useState(false)
-  const [busy, setBusy] = useState(Boolean(id))
+  const [operation, setOperation] = useState<'read' | 'save' | null>(id ? 'read' : null)
+  const busy = operation !== null
   const [editingLocations, setEditingLocations] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
@@ -168,12 +169,12 @@ function Editor({ locale, subject, copy, route }: Props) {
     const controller = new AbortController()
     alive.current = controller
     if (id) {
-      setBusy(true)
+      setOperation('read')
       setError('')
       readChapter(subject, id, 'root', route.revision, controller.signal).then(data => {
         if (!controller.signal.aborted) show(data)
       }).catch(() => { if (!controller.signal.aborted) setError('unavailable') })
-        .finally(() => { if (!controller.signal.aborted) setBusy(false) })
+        .finally(() => { if (!controller.signal.aborted) setOperation(null) })
     }
     return () => controller.abort()
   }, [id, route.revision, subject, retry])
@@ -213,7 +214,7 @@ function Editor({ locale, subject, copy, route }: Props) {
   if (pdfSha256 && outline.source && outline.source.sourceSha256 !== pdfSha256) issue = copy.pdfMismatch
 
   async function selectFile(file: File) {
-    setBusy(true)
+    setOperation('read')
     setMessage('')
     setError('')
     try {
@@ -221,7 +222,7 @@ function Editor({ locale, subject, copy, route }: Props) {
       setPage(1)
       setLocal({ file, sha256 })
     } catch (err) { setError(diagnostic(copy, err)) }
-    finally { setBusy(false) }
+    finally { setOperation(null) }
   }
 
   useEffect(() => {
@@ -245,7 +246,7 @@ function Editor({ locale, subject, copy, route }: Props) {
   async function select(key: string) {
     if (key === active || busy) return
     if (edits.size) { setError(copy.draftBeforeSwitch); return }
-    setBusy(true)
+    setOperation('read')
     setError('')
     setMessage('')
     try {
@@ -255,7 +256,7 @@ function Editor({ locale, subject, copy, route }: Props) {
       setRows(chapter?.rows ?? [])
       setOriginal(chapter?.data.material?.text ?? '')
       setRejected(new Map())
-    } catch (err) { setError(diagnostic(copy, err)) } finally { setBusy(false) }
+    } catch (err) { setError(diagnostic(copy, err)) } finally { setOperation(null) }
   }
   function add(split?: number) {
     const key = crypto.randomUUID()
@@ -275,7 +276,7 @@ function Editor({ locale, subject, copy, route }: Props) {
   async function save(freeze: boolean, resume?: Write, replay = false) {
     if (busy) return
     if (!resume && pdfMode && (hasText || texts.size) && !window.confirm(copy.draftReplaceText)) return
-    setBusy(true)
+    setOperation('save')
     setError('')
     setMessage('')
     let latest = head
@@ -356,7 +357,7 @@ function Editor({ locale, subject, copy, route }: Props) {
           } catch { setError(copy.unavailable) }
         }
       }
-    } finally { setBusy(false) }
+    } finally { setOperation(null) }
   }
 
   if (id && !head) return busy ? <p role="status">{copy.loading}</p>
@@ -506,7 +507,7 @@ function Editor({ locale, subject, copy, route }: Props) {
       </div>
     </fieldset>
     <div aria-live="polite" className="draft-status">
-      {busy ? copy.draftWaiting : message}
+      {operation === 'read' ? copy.loading : operation === 'save' ? copy.draftWaiting : message}
       {error && <p role="alert">{error}</p>}
       {unknown && <div className="draft-tools">
         <button disabled={busy} onClick={() => save(false, unknown)}>{copy.draftRecover}</button>
