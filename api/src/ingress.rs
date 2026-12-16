@@ -221,6 +221,52 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn paper_works_share_catalog_budget_and_recover_after_saturation() {
+        let limits = Arc::new(Limits::new(Default::default()));
+        let router = Router::new()
+            .route("/api/v1/problems", get(|| async {}))
+            .route("/api/v1/paper-works", get(|| async {}))
+            .route("/api/v1/paper-works/{id}", get(|| async {}))
+            .layer(axum::middleware::from_fn_with_state(limits.clone(), admit));
+        let search = "/api/v1/problems?q=math";
+        let detail = "/api/v1/paper-works/example";
+        let page = "/api/v1/paper-works?cursor=example";
+        for _ in 0..2 {
+            for _ in 0..63 {
+                assert_eq!(call(&router, search).await.status(), StatusCode::OK);
+            }
+            assert_eq!(
+                call(&router, "/api/v1/paper-works?q=math").await.status(),
+                StatusCode::OK
+            );
+            assert_eq!(
+                call(&router, detail).await.status(),
+                StatusCode::TOO_MANY_REQUESTS
+            );
+            assert_eq!(call(&router, page).await.status(), StatusCode::OK);
+
+            let full = limits.in_flight.acquire_many(32).await.unwrap();
+            let limited = call(&router, detail).await;
+            assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+            assert_eq!(limited.headers()[RETRY_AFTER], "1");
+            assert_eq!(
+                call(&router, page).await.status(),
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+            drop(full);
+            assert_eq!(call(&router, page).await.status(), StatusCode::OK);
+            tokio::time::advance(Duration::from_millis(999)).await;
+            assert_eq!(
+                call(&router, search).await.status(),
+                StatusCode::TOO_MANY_REQUESTS
+            );
+            tokio::time::advance(Duration::from_millis(1)).await;
+            assert_eq!(call(&router, detail).await.status(), StatusCode::OK);
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn research_start_waits_only_for_a_bounded_burst() {
         const ACCESS: &str = "/api/v1/research/access";
         const SOCKET: &str = "/api/v1/research/dispatch";
