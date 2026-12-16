@@ -12,4 +12,13 @@ COPY web/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/web/dist/ /usr/share/nginx/html/
 USER 101:101
 EXPOSE 8080
-ENTRYPOINT ["nginx", "-g", "daemon off;"]
+# The chrono-cd Service selects a ready pod on each new connection. No peer
+# lookup in standalone Docker, or in a cluster with a different service name.
+ENTRYPOINT ["sh", "-ec", "\
+  case \"$HOSTNAME\" in lean4human-web-*) \
+    if [ -n \"$KUBERNETES_SERVICE_HOST\" ]; then \
+      mkdir -p /tmp/rollout; \
+      printf 'server lean4human-web:8080 max_fails=0; # %s\\n' 1 2 3 4 > /tmp/rollout/service.conf; \
+    fi ;; \
+  esac; \
+  exec nginx -g 'daemon off;'"]

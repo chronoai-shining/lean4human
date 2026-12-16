@@ -39,7 +39,9 @@ jobs:
         env:
           IMAGE: ${{ steps.build.outputs.image }}
         run: |
-          docker run -d --name web -p 127.0.0.1:8080:8080 -e PORT=8080 "$IMAGE"
+          docker network create rollout
+          docker run -d --name web --network rollout --network-alias lean4human-web \
+            -p 127.0.0.1:8080:8080 -e PORT=8080 "$IMAGE"
           curl --fail --silent --show-error --retry 4 --retry-all-errors http://127.0.0.1:8080/healthz
           account_url='/zh/account?lang=zh'
           for page in / /index.html "$account_url"; do
@@ -51,6 +53,24 @@ jobs:
           missing=$(curl --silent --show-error --output /dev/null --write-out '%{http_code} %header{cache-control}' \
             http://127.0.0.1:8080/assets/missing.js)
           test "$missing" = "404 no-store"
+          # Model a replica missing the entry module referenced by its peer.
+          docker run -d --name peer --network rollout --hostname lean4human-web-candidate \
+            -e KUBERNETES_SERVICE_HOST=local --tmpfs /usr/share/nginx/html/assets:ro \
+            -p 127.0.0.1:8081:8080 "$IMAGE"
+          curl -fsS --retry 4 --retry-all-errors http://127.0.0.1:8081/healthz
+          module=$(grep -oE '/assets/index-[a-zA-Z0-9_-]{8}\.js' "$RUNNER_TEMP/page.html" | head -1)
+          test -n "$module"
+          curl -fsS "http://127.0.0.1:8080$module" -o "$RUNNER_TEMP/original.js"
+          cache=$(curl -fsS "http://127.0.0.1:8081$module" -o "$RUNNER_TEMP/recovered.js" \
+            -w '%header{cache-control}')
+          cmp "$RUNNER_TEMP/original.js" "$RUNNER_TEMP/recovered.js"
+          test "$cache" = "public, max-age=31536000, immutable"
+          for path in "$module?query=1" /assets/missing-AbCdEf01.js; do
+            test "$(curl -sS -o /dev/null -w '%{http_code} %header{cache-control}' \
+              "http://127.0.0.1:8081$path")" = "404 no-store"
+          done
+          test "$(curl -sS -H 'X-Rollout-Asset: 1' -o /dev/null -w '%{http_code}' \
+            "http://127.0.0.1:8081$module")" = 404
           for alias in www.lean4human.org lean4human-lean4human.apps.nyxid.ai; do
             destination=$(curl --silent --show-error --output /dev/null --write-out '%{http_code} %{redirect_url}' \
               --header "Host: $alias" "http://127.0.0.1:8080$account_url")
