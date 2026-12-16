@@ -63,6 +63,16 @@ impl PublicStats {
         }
     }
 
+    // If the timer already won, the completed projection still needs a new read.
+    // verus-boundary 3c54248ee09cba5c21e0bd1e912d338dfa12aac889d33a7cc46e46d117ddaf49 Claim the Redis calibration window on completion or notify the current feed on a late completion or transport failure.
+    pub(crate) async fn honors_rebuilt(&self, window: i64) {
+        if let Some(redis) = &self.0 {
+            if !matches!(redis.calibrate(FeedKind::Honors, window).await, Ok(true)) {
+                self.changed(FeedKind::Honors).await;
+            }
+        }
+    }
+
     // verus-boundary f234bc822c9b83b4125932318bfe6f21935e511e42e322fe1fb23f1f99a26629 Send the committed vote identifier to the shared feed and log delivery failures.
     pub(crate) async fn voted(&self, problem_id: &str) {
         if let Some(redis) = &self.0 {
@@ -322,14 +332,11 @@ async fn worker(app: &App, redis: &SiteRedis, kind: FeedKind, wake: &Wake) {
     }
 }
 
-// Cold starts and notifications remain immediate. The periodic hot query
-// should start outside the other feeds' three-second MongoDB query budget.
-// verus-boundary 1e95d92271769fb1dd855a993f0c491dbdeef4854cca311b7398c7793ee69be3 Convert the verified calibration_delay for a feed to a Tokio timer duration.
+// Cold starts and notifications remain immediate. Honors normally starts
+// when the projection finishes. The timer covers failed or late rebuilds.
+// verus-boundary e6418fc94ed7b81b45f0a0115c0d3e84f0e6bd0b90da25dacac9e0e8cc4dbf56 Convert the verified calibration_delay for a feed to a Tokio timer duration.
 fn next_calibration(kind: FeedKind, now: i64) -> Duration {
-    Duration::from_millis(crate::catalog_policy::portal::calibration_delay(
-        now,
-        kind == FeedKind::Hot,
-    ))
+    Duration::from_millis(crate::catalog_policy::portal::calibration_delay(now, kind))
 }
 
 // verus-boundary c16f833ad4db9b3f5460a5843eba677f6abe232ef94e30c0888cd74ffa318c67 Schedule each feed with the verified calibration_delay and publish its UTC window via Redis.
@@ -392,7 +399,7 @@ mod namespace_tests {
     use uuid::Uuid;
 
     #[test]
-    fn only_periodic_hot_refresh_moves_past_the_shared_database_peak() {
+    fn periodic_honors_fallback_leaves_time_for_projection_before_hot_refresh() {
         use FeedKind::*;
         for (now, boundary) in [
             (599_999, 600_000),
@@ -400,17 +407,53 @@ mod namespace_tests {
             (605_000, 1_200_000),
             (1_205_015, 1_800_000),
         ] {
-            for kind in [Ledger, Honors, Taxonomy] {
+            for kind in [Ledger, Taxonomy] {
                 assert_eq!(
                     now + next_calibration(kind, now).as_millis() as i64,
                     boundary
                 );
             }
             assert_eq!(
+                now + next_calibration(Honors, now).as_millis() as i64,
+                boundary + 4_000
+            );
+            assert_eq!(
                 now + next_calibration(Hot, now).as_millis() as i64,
                 boundary + 5_000
             );
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_REDIS_URL"]
+    async fn honors_completion_coalesces_with_the_timer_and_repairs_a_late_projection() {
+        let mut env = Settings::default();
+        env.insert("REDIS_URL".into(), std::env::var("TEST_REDIS_URL").unwrap());
+        let db = Uuid::new_v4().to_string();
+        let stats = PublicStats::new(&env, &db, None).unwrap();
+        let peer = PublicStats::new(&env, &db, None).unwrap().redis().unwrap();
+        let kind = FeedKind::Honors;
+        stats.honors_rebuilt(1).await;
+        let Claim::Build(initial) = peer.claim(kind).await.unwrap() else {
+            panic!("completion must prompt a build")
+        };
+        assert!(peer.publish(&initial, b"fresh").await.unwrap());
+        assert!(!peer.calibrate(kind, 1).await.unwrap());
+        assert!(matches!(peer.claim(kind).await.unwrap(), Claim::Current(_)));
+
+        assert!(peer.calibrate(kind, 2).await.unwrap());
+        let Claim::Build(fallback) = peer.claim(kind).await.unwrap() else {
+            panic!("a missing completion must not block calibration")
+        };
+        assert!(peer.publish(&fallback, b"fallback").await.unwrap());
+        stats.honors_rebuilt(2).await;
+        let Claim::Build(repair) = peer.claim(kind).await.unwrap() else {
+            panic!("a late completion must refresh the fallback")
+        };
+        assert!(peer.publish(&repair, b"repaired").await.unwrap());
+        stats.changed(kind).await;
+        assert!(matches!(peer.claim(kind).await.unwrap(), Claim::Build(_)));
+        peer.clear_fixture(kind).await;
     }
 
     #[tokio::test]
