@@ -1147,7 +1147,8 @@ async fn admit_publication(a: &App, github: &AsyncMutex<provider::Mock>, name: &
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn site_consensus_threshold_and_concurrent_versions_materialize_one_problem() {
     for threshold in [2, 4] {
-        let (mut a, upstream, _provider) = setup().await;
+        let (mut a, upstream, provider) = setup().await;
+        provider.lock().await.accept_allocated_name = true;
         let mut second_config = mongo_settings();
         second_config.insert("MONGODB_DATABASE".into(), a.store.db.name().to_owned());
         enable_proxy(&mut second_config);
@@ -1533,6 +1534,7 @@ async fn site_consensus_threshold_and_concurrent_versions_materialize_one_proble
                 .unwrap(),
             existing
         );
+        assert_eq!(provider.lock().await.generate_calls, 1);
         a.store.db.drop().await.unwrap();
     }
 }
