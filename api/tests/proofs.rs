@@ -756,6 +756,50 @@ async fn durable_intake_binds_installation_repository_target_and_exact_run_attem
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn replicas_deduplicate_signed_deliveries_when_attempt_two_arrives_first() {
+    let settings = mongo_settings();
+    let left = app(&settings).await;
+    let right = app(&settings).await;
+    left.store
+        .problems_with_decisions()
+        .insert_one(ready_problem(CANONICAL_ID))
+        .await
+        .unwrap();
+    let inbox = left.store.proof_attempts().await.unwrap();
+    let mut event: Value = serde_json::from_str(WORKFLOW).unwrap();
+    for (attempt, expected_records) in [(2_i64, 1_u64), (1, 2)] {
+        event["workflow_run"]["run_attempt"] = json!(attempt);
+        let body = event.to_string();
+        let delivery = |replica: &str| {
+            let mut request = webhook_request(&body, &body);
+            request.headers_mut().insert(
+                "x-github-delivery",
+                format!("delivery-{attempt}-{replica}").parse().unwrap(),
+            );
+            request
+        };
+        let (a, b) = tokio::join!(
+            status(&left, delivery("left")),
+            status(&right, delivery("right"))
+        );
+        assert_eq!((a, b), (StatusCode::ACCEPTED, StatusCode::ACCEPTED));
+        assert_eq!(
+            inbox.count_documents(doc! {}).await.unwrap(),
+            expected_records
+        );
+    }
+    for attempt in [1_i64, 2] {
+        let filter = doc! {
+            "repositoryId": REPOSITORY, "problemId": CANONICAL_ID,
+            "runId": RUN_ID, "runAttempt": attempt, "receiptPublished": {"$ne": true}
+        };
+        assert_eq!(inbox.count_documents(filter).await.unwrap(), 1);
+    }
+    left.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn history_keeps_verified_commit_and_author_and_hides_unready_or_wrong_target() {
     let app = app(&mongo_settings()).await;
     let ready = ready_problem(CANONICAL_ID);
@@ -1227,6 +1271,97 @@ fn inscriptions_omit_the_library_declarations_of_their_record() {
     assert_eq!(inscription["proofSha"], PROOF);
     assert_eq!(inscription["trureturingRevision"], BASELINE);
     assert!(inscription.get("libraryUse").is_none());
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn competing_authors_keep_one_decision_and_both_citations_after_cross_replica_replay() {
+    let settings = mongo_settings();
+    let left = app(&settings).await;
+    let right = app(&settings).await;
+    let ready = ready_problem(CANONICAL_ID);
+    let binding = Registration::read(&ready).unwrap().proof_filter();
+    let problems = left.store.problems_with_decisions();
+    problems.insert_one(ready).await.unwrap();
+    let records = left
+        .store
+        .proof_records()
+        .await
+        .unwrap()
+        .clone_with_type::<Document>();
+    let citation = |sha: &str, run: &str, number: &str, author: &str, login: &str| {
+        doc! {
+            "problemId": CANONICAL_ID, "proofSha": sha, "verdict": "proved",
+            "runId": run, "runAttempt": 1_i64, "pullRequestNumber": number,
+            "author": {"githubId": author, "login": login}, "receiptEvidence": verified_receipt_fixture()
+        }
+    };
+    let alice = citation(PROOF, RUN_ID, "25", AUTHOR, "alice");
+    let bob = citation(
+        "4444444444444444444444444444444444444444",
+        "9007199254740998",
+        "26",
+        "9007199254741002",
+        "bob",
+    );
+    let (a, b) = tokio::join!(
+        left.store
+            .insert_verified_proof(binding.clone(), alice.clone()),
+        right
+            .store
+            .insert_verified_proof(binding.clone(), bob.clone())
+    );
+    assert_ne!(a.unwrap(), b.unwrap());
+    let decision = || problems.find_one(doc! {"problemId": CANONICAL_ID});
+    let before = decision()
+        .await
+        .unwrap()
+        .unwrap()
+        .get_object_id("proofDecision")
+        .unwrap();
+    assert_eq!(records.count_documents(doc! {}).await.unwrap(), 2);
+    assert_eq!(
+        records
+            .count_documents(doc! {"_id": before, "problemId": CANONICAL_ID})
+            .await
+            .unwrap(),
+        1
+    );
+
+    let (a, b) = tokio::join!(
+        right
+            .store
+            .insert_verified_proof(binding.clone(), alice.clone()),
+        left.store.insert_verified_proof(binding, bob.clone())
+    );
+    assert!(!a.unwrap());
+    assert!(!b.unwrap());
+    assert_eq!(
+        decision()
+            .await
+            .unwrap()
+            .unwrap()
+            .get_object_id("proofDecision")
+            .unwrap(),
+        before
+    );
+    assert_eq!(records.count_documents(doc! {}).await.unwrap(), 2);
+    let (code, history) = read(&right, &format!("/api/v1/problems/{CANONICAL_ID}/proofs")).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(history["status"], "proved");
+    let proofs = history["proofs"].as_array().unwrap();
+    assert_eq!(proofs.len(), 2);
+    for evidence in [alice, bob] {
+        let sha = evidence.get_str("proofSha").unwrap();
+        let author = evidence.get_document("author").unwrap();
+        let proof = proofs.iter().find(|p| p["proofSha"] == sha).unwrap();
+        assert_eq!(
+            proof["author"]["githubId"],
+            author.get_str("githubId").unwrap()
+        );
+        assert_eq!(proof["author"]["login"], author.get_str("login").unwrap());
+    }
+    left.store.db.drop().await.unwrap();
 }
 
 #[tokio::test]
