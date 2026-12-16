@@ -44,6 +44,7 @@ pub(crate) fn durable_collection(db: &Database, name: &str) -> Collection<Docume
 
 pub struct Store {
     pub db: Database,
+    pub(crate) pool_size: u32,
     pub(crate) honors_projection: honors_projection::HonorsProjection,
     pub(crate) papers: OnceCell<Collection<Document>>,
     pub(crate) paper_trees: OnceCell<Collection<Document>>,
@@ -91,9 +92,13 @@ pub(crate) async fn client_options(
 }
 
 impl Store {
-    // verus-boundary 3b98751ff4687eeb3f0c5ef5a45a50c6fa85acf33527eea5e7d566a840c3448d Constructs MongoDB collections, driver pools, and lazy storage indexes for application state.
+    // verus-boundary 4f076b4bd5b456536be513448051f079d2b4c23c337c844172d01375005be74e Constructs the MongoDB client and lazy storage indexes and retains the driver's configured pool size for admission.
     pub async fn new(env: &Settings) -> std::result::Result<Self, Box<dyn Error>> {
-        let client = Client::with_options(client_options(env).await?)?;
+        let options = client_options(env).await?;
+        let pool_size = options
+            .max_pool_size
+            .ok_or("missing configured pool size")?;
+        let client = Client::with_options(options)?;
         let configured = env
             .get("MONGODB_DATABASE")
             .map(|name| client.database(name));
@@ -101,6 +106,7 @@ impl Store {
             .unwrap_or_else(|| client.database("chrono_app"));
         Ok(Self {
             db,
+            pool_size,
             honors_projection: Default::default(),
             papers: OnceCell::new(),
             paper_trees: OnceCell::new(),

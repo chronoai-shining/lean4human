@@ -451,7 +451,37 @@ pub(crate) fn origin_window_count(same_window: bool, used: u32, limit: u32) -> O
     }
 }
 
-/// Only the two GETs used to start a private watcher can wait for admission.
+/// A page holds at most one checkout at a time. Preserve at least one handler
+/// for other routes even when the configured pool is larger than the server.
+#[cfg_attr(verus_keep_ghost, verus_spec(n => ensures
+    pool == 0 ==> n == 1,
+    0 < pool && pool < 32 ==> n == pool,
+    pool >= 32 ==> n == 31,
+    1 <= n && n < 32,
+))]
+pub(crate) fn page_read_slots(pool: u32) -> usize {
+    if pool == 0 {
+        1
+    } else if pool < 32 {
+        pool as usize
+    } else {
+        31
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(seconds => ensures
+    (read && page) ==> seconds == 2,
+    (!read || !page) ==> seconds == 0,
+))]
+pub(crate) fn page_wait_seconds(read: bool, page: bool) -> u64 {
+    if read && page {
+        2
+    } else {
+        0
+    }
+}
+
+/// Only the two GETs used to start a private watcher can wait for general admission.
 #[cfg_attr(verus_keep_ghost, verus_spec(seconds => ensures
     (get && (access || dispatch)) ==> seconds == 2,
     (!get || (!access && !dispatch)) ==> seconds == 0,
