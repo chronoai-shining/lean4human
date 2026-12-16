@@ -1210,14 +1210,18 @@ mod tests {
                     first.extend(works.iter().map(|w| string(&w["id"]).to_owned()));
                 } else if step == "next" {
                     assert!(works.iter().all(|w| !first.contains(string(&w["id"]))));
-                    assert!(scan
+                    let lower = scan
                         .get_document("command")
                         .unwrap()
                         .get_document("filter")
                         .unwrap()
                         .get_document("_id")
                         .unwrap()
-                        .contains_key("$gt"));
+                        .get_str("$gte")
+                        .unwrap();
+                    let first_key = string(&works[0]["id"]);
+                    assert!(lower.ends_with(first_key));
+                    assert!(!lower.ends_with(anchor.split_once(':').unwrap().1));
                 }
             }
         }
