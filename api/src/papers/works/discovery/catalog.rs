@@ -486,25 +486,19 @@ pub(super) async fn cross_sources(
 
 // Only unfiltered ID-order pages may be sliced before matching. A round or a
 // consenting edition contributes its own work key even when no receipt is ready.
-// verus-boundary 88af918460b9675d0f26db6113b653f51e57ea4204803a39c4da2069cf2de988 Read a bounded page and total of distinct ready reference, public round and authorized tree keys.
+// verus-boundary eb4c2fc6273803f1ac5ae8b2c9739811fcfdbefc36c1666609952be3824d4b18 Read a bounded page and total of distinct ready reference, public round and authorized tree keys.
 async fn page_keys(app: &App, s: &Search, excluded: &[String]) -> Result<(Vec<String>, u64)> {
-    let mut stages = direct_rows(s.locale, None);
-    stages.push(doc! {"$project":{"_id":0,"work":1}});
-    stages.push(doc!{"$unionWith":{"coll":"papers","pipeline":[
-        {"$match":corrections::public_filter(&["changes-requested"])},{"$project":{"_id":0,"work":"$workSource.id"}}]}});
-    if publication_policy::paper_tree::tree_access(app.paper_trees_paused, true) {
-        let mut editions = tree::roots(None, None, s.locale);
-        editions.push(doc! {"$project":{"_id":0,"work":"$workSource.id"}});
-        stages.push(doc! {"$unionWith":{"coll":"papers","pipeline":editions}});
-    }
-    if !excluded.is_empty() {
-        stages.push(doc! {"$match":{"work":{"$nin":excluded}}});
-    }
-    stages.push(doc! {"$group":{"_id":"$work"}});
-    stages.push(doc!{"$facet":{"ids":page("_id",s.has("cursor").then(||s.get("cursor"))),"total":[{"$count":"n"}]}});
-    let result = collect(app, stages).await?;
+    let result = indexed_page(
+        app,
+        s.locale,
+        s.has("cursor").then(|| s.get("cursor")),
+        "",
+        excluded,
+        false,
+    )
+    .await?;
     let ids = result
-        .get_array("ids")
+        .get_array("works")
         .map_err(|_| DATA)?
         .iter()
         .map(|v| Ok(text_field(v.as_document().ok_or(DATA)?, "_id")?.to_owned()))
