@@ -123,6 +123,13 @@ button, a { touch-action: manipulation; }
 .site nyx-assistant::part(launcher) { background: var(--accent); color: var(--on-accent); border-color: transparent; }
 .site nyx-assistant::part(launcher):hover { filter: brightness(1.08); }
 .site nyx-assistant::part(launcher-icon) { color: currentColor; }
+@media (max-width: 40rem) {
+  /* Keep the SDK's localized button name while showing only the chat icon. */
+  .site nyx-assistant::part(launcher) {
+    width: 44px; height: 44px; justify-content: center; padding: 0; gap: 0; font-size: 0;
+  }
+  .site nyx-assistant::part(launcher-icon) { font-size: 1.125rem; }
+}
 .shell { flex: 1; padding-block: clamp(16px, 2vw, 28px) 32px; }
 .primary-button, .secondary-button {
   display: inline-flex; align-items: center; justify-content: center; gap: 7px;

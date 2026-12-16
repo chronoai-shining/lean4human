@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { Activity, ArrowRight, ArrowUpRight, BookOpenText, Bot, ChevronRight, RefreshCw, Search } from 'lucide-react'
+import { Activity, ArrowLeft, ArrowRight, ArrowUpRight, BookOpenText, Bot, ChevronRight, FilePenLine, RefreshCw, Search } from 'lucide-react'
 import type { ZodType, infer as Infer } from 'zod'
 import { EdgeBreakdown } from './EdgeBreakdown'
 import { countText, edgeTotal, shownEdges } from './knowledgeEdges'
@@ -472,12 +472,25 @@ function WorkPdf({work, paperCdn = '', problems, locale, copy}: PaperWorkDetail 
   const source = files.find(f => f.sourceUrl === selected) ?? files[0]
   if (!source) return null
   return <>
-    {files.length > 1 && <label>PDF <select value={source.sourceUrl} onChange={event => setSelected(event.target.value)}>
-      {files.map(f => <option key={f.sourceUrl} value={f.sourceUrl}>{f.sourceUrl}</option>)}
-    </select></label>}
-    <p>{source.authors} · <a href={source.sourceUrl} target="_blank" rel="noreferrer">{copy.original} ↗</a> · <a href={source.license} target="_blank" rel="noreferrer">
-      {source.license.replace('https://creativecommons.org/','CC ').replace('licenses/','').replace('publicdomain/','').replace(/\/$/,'').replace('/',' ').toUpperCase()} ↗</a>
-    </p>
+    <div className="work-file">
+      <p className="work-byline">
+        <span>{source.authors}</span>
+        <a href={source.license} target="_blank" rel="noreferrer">
+          {source.license.replace('https://creativecommons.org/','CC ').replace('licenses/','').replace('publicdomain/','').replace(/\/$/,'').replace('/',' ').toUpperCase()}
+          <ArrowUpRight size={14} aria-hidden="true" />
+        </a>
+      </p>
+      <div className="work-file-links">
+        {files.length > 1 && <select aria-label={copy.pdfVersion} title={source.sourceUrl} value={source.sourceUrl} onChange={event => setSelected(event.target.value)}>
+          {files.map(f => <option key={f.sourceUrl} value={f.sourceUrl}>
+            {f.sourceUrl.replace(/^https:\/\/arxiv\.org\/pdf\//, 'arXiv:')}
+          </option>)}
+        </select>}
+        {source.sourceUrl !== work.sourceUrl && <a href={source.sourceUrl} target="_blank" rel="noreferrer">
+          {copy.openPdf} <ArrowUpRight size={14} aria-hidden="true" />
+        </a>}
+      </div>
+    </div>
     <PaperReading key={source.data.pdf.sha256} data={source.data} copy={copy} locale={locale}
       chapterLink={location.pathname + location.search} />
   </>
@@ -492,17 +505,29 @@ export function WorkDetail({ route, locale, copy, subject }: Props & { route: Ro
   const advanced = route.discovery!==undefined
   const path = advanced ? discoveryUrl(route,locale) : '/api/v1/paper-works/' + encodeURIComponent(route.workId) + '?' + params
   return <>
-    <a className="back-link" href={directoryHref(locale, { view: 'works', q: route.q, cursor: route.cursor, discovery:route.discovery }) + '#work-' + route.workId}>← {copy.worksTab}</a>
-    <a className="discovery-entry" href={directoryHref(locale,{view:'work',workId:route.workId,discovery:advanced?undefined:''})}>{advanced?copy.discoverBasic:copy.discoverTitle} <ArrowRight size={16}/></a>
+    <nav className="work-navigation" aria-label={copy.paperNavigation}>
+      <a href={directoryHref(locale, { view: 'works', q: route.q, cursor: route.cursor, discovery:route.discovery }) + '#work-' + route.workId}>
+        <ArrowLeft size={16} aria-hidden="true" /> {copy.worksTab}
+      </a>
+      <a href={directoryHref(locale,{view:'work',workId:route.workId,discovery:advanced?undefined:''})}>
+        {advanced ? copy.discoverBasic : copy.discoverTitle} <ArrowRight size={16} aria-hidden="true" />
+      </a>
+    </nav>
     <PublicPage<PaperWorkDetail | DiscoveryDetail> key={path} path={path} schema={advanced?discoveredDetail:paperWorkDetail} copy={copy}>{data => <>
-      <h1>{data.work.title}</h1>
+      <header className="work-heading">
+        <h1>{data.work.title}</h1>
+        {!data.work.identityConfirmed && <p className="work-unconfirmed">{copy.sourceUnconfirmed}</p>}
+        <div className="work-actions">
+          {data.work.sourceUrl && <a href={data.work.sourceUrl} target="_blank" rel="noopener noreferrer">
+            {copy.original} <ArrowUpRight size={16} aria-hidden="true" />
+          </a>}
+          <a href={paperHref(locale, { draft: { treeId: 'new' } })}><FilePenLine size={16} aria-hidden="true" /> {copy.draftNew}</a>
+        </div>
+      </header>
       {advanced && <PaperUpdates route={route} subject={subject} locale={locale} copy={copy}/>}
       {'supplements' in data && <DiscoverySources data={data} locale={locale} copy={copy}/>}
-      <p><a href={paperHref(locale, { draft: { treeId: 'new' } })}>{copy.draftNew}</a></p>
-      {!data.work.identityConfirmed && <p>{copy.sourceUnconfirmed}</p>}
-      {data.work.sourceUrl && <a href={data.work.sourceUrl} target="_blank" rel="noopener noreferrer">{copy.original} ↗</a>}
       <WorkPdf {...data} locale={locale} copy={copy} />
-      <p>{copy.workCredit}{' '}<a href={contributionTermsHref(locale)}>{copy.contributionTerms}</a></p>
+      <p className="work-credit">{copy.workCredit}{' '}<a href={contributionTermsHref(locale)}>{copy.contributionTerms}</a></p>
       {Boolean(data.trees?.length || route.treeCursor) && <section className="paper-records" id="work-trees">
         <h2>{copy.treeVersions}</h2>
         <ul>{data.trees?.map(tree => <li key={tree.treeId + ':' + tree.revision}>
