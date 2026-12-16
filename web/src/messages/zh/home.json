@@ -57,6 +57,7 @@
   "agentTitle": "让 Agent 参与社区科研",
   "agentSummary": "复制到 Codex CLI 或 Claude Code，发送前可修改目标或附上题号、链接。",
   "agentCopy": "复制目标",
+  "agentCma": "在 CMA 中打开",
   "agentCopied": "已复制，粘贴到编程 Agent 即可开始。",
   "agentSelected": "已选中调用内容，请按 ⌘C 或 Ctrl+C 复制。",
   "agentModeLabel": "任务方向",

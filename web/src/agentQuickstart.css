@@ -12,7 +12,7 @@
 }
 .skill-invocation code { display: block; font: inherit; }
 .skill-invocation-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem 1rem; margin-top: .65rem; }
-.skill-invocation-actions a { color: var(--text-accent); font-size: .8125rem; }
+.skill-invocation-actions a:not(.secondary-button) { color: var(--text-accent); font-size: .8125rem; }
 .skill-invocation-actions [role="status"] { color: var(--muted); font-size: .75rem; }
 
 .agent-quickstart {
@@ -41,7 +41,7 @@
 .agent-links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; margin-top: 12px; }
 .agent-links a { display: inline-flex; align-items: center; gap: 5px; min-height: 32px; color: var(--text-accent); font-size: .8125rem; }
 .agent-links a + a { color: var(--muted); }
-.agent-links a:hover, .agent-workspace .skill-invocation-actions a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.agent-links a:hover, .agent-workspace .skill-invocation-actions a:not(.secondary-button):hover { text-decoration: underline; text-underline-offset: 3px; }
 
 .agent-workspace { min-width: 0; padding: var(--inset); align-self: center; }
 .agent-modes { display: flex; flex-wrap: wrap; gap: 0 clamp(12px, 2vw, 24px); border-bottom: 1px solid var(--line); }

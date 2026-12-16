@@ -57,6 +57,7 @@
   "agentTitle": "Contribute to research with an agent",
   "agentSummary": "Paste into Codex CLI or Claude Code. Edit the goal or add a problem ID or link before sending.",
   "agentCopy": "Copy goal",
+  "agentCma": "Open in CMA",
   "agentCopied": "Copied. Paste it into your coding agent to start.",
   "agentSelected": "Text selected. Press ⌘C or Ctrl+C to copy.",
   "agentModeLabel": "Task focus",

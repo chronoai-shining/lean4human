@@ -28,6 +28,22 @@ test('each home goal names the skill, scopes the work and checks stable releases
   }
 })
 
+test('only the default autonomous research goal links to the public CMA entry', () => {
+  const research = buildAgentParticipationPrompt('research')
+  for (const copy of [en, zh]) {
+    const { cmaHref } = buildGoalPrompt(research, copy)
+    assert.ok(cmaHref)
+    assert.match(cmaHref, /^https:\/\/cma\.nyxid\.ai\/api\/v1\/triggers\/public\/pub_[a-f0-9]{32}\/open\/plc_[a-f0-9]{32}$/)
+    for (const mode of agentPromptModes.filter(mode => mode !== 'research')) {
+      assert.equal(buildGoalPrompt(buildAgentParticipationPrompt(mode), copy).cmaHref, undefined)
+    }
+    assert.equal(buildGoalPrompt({ ...research, details: 'Custom task' }, copy).cmaHref, undefined)
+    assert.equal(buildGoalPrompt({ ...research, argument: 'custom' }, copy).cmaHref, undefined)
+    assert.equal(buildGoalPrompt(paperReviewPrompt, copy).cmaHref, undefined)
+    assert.equal(buildGoalPrompt({ skill: 'chrono-app-participate', goal: 'research' }, copy).cmaHref, undefined)
+  }
+})
+
 test('paper calls carry the selected round and optional source locator', () => {
   for (const [locale, copy, label] of [['en', en, 'Source locator'], ['zh', zh, '原文定位']] as const) {
     const render = (task: ReturnType<typeof paperSubmitPrompt>) => buildGoalPrompt(task, copy).text

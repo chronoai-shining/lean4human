@@ -3,6 +3,7 @@ import type { Locale } from './locale.ts'
 export const agentPromptModes = ['research', 'auto', 'formalize', 'open'] as const
 export type AgentPromptMode = (typeof agentPromptModes)[number]
 const agentSkillsRepository = 'https://github.com/the-omega-institute/lean4human-agent-skills'
+const cmaResearchUrl = 'https://cma.nyxid.ai/api/v1/triggers/public/pub_e9ed71612d334cf58b839cd4cc8e2856/open/plc_bd19ee4ba13244999f0657e618a68e84'
 const accountSkillSource = 'https://github.com/the-omega-institute/lean4human/blob/dev/.agents/skills/chrono-app-participate/SKILL.md'
 export const canonicalSiteOrigin = 'https://lean4human.org'
 
@@ -36,7 +37,9 @@ export function buildGoalPrompt(task: SkillTask, copy: Record<string, string>) {
   const header = copy.agentGoal.replace('{skill}', () => skill).replace('{goal}', () => goal)
   const updates = account ? copy.agentAccountUpdates : copy.agentUpdates
   const text = ['/goal ' + header, !account && task.details, updates, source].filter(Boolean).join('\n')
-  return { text, source }
+  const cmaHref = task.skill === 'lean4human-auto' && task.goal === 'research' && !task.argument && !task.details
+    ? cmaResearchUrl : undefined
+  return { text, source, cmaHref }
 }
 
 export function buildAgentParticipationPrompt(mode: AgentPromptMode): ResearchTask {
