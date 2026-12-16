@@ -12,7 +12,8 @@ use tokio::{
 use uuid::Uuid;
 
 const CHANGES: &str = "publicReceiptChanges";
-const DEADLINE: Duration = Duration::from_secs(1);
+const NOTIFY_DEADLINE: Duration = Duration::from_secs(1);
+const FIRST_FRAME_DEADLINE: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 pub(crate) struct Changes {
@@ -67,9 +68,9 @@ async fn append(app: &App, id: &str) -> crate::Result<()> {
     Ok(())
 }
 
-// verus-boundary 9f3a961948f8c7a2a59574867232567489bceb9a10aec807391047a1f74b935f Bound the post-commit notification work independently of the durable receipt.
+// verus-boundary 051f1c030162abc73734fac0e380d218c0b3694d63edd55988bd32a61115e1c8 Bound the post-commit notification work independently of the durable receipt.
 pub(crate) async fn changed(app: &App, id: &str) {
-    if !matches!(timeout(DEADLINE, append(app, id)).await, Ok(Ok(()))) {
+    if !matches!(timeout(NOTIFY_DEADLINE, append(app, id)).await, Ok(Ok(()))) {
         summer::tracing::warn!(event = "receipt_notification_failed");
     }
 }
@@ -103,6 +104,18 @@ async fn latest(app: &App) -> Option<Window> {
 }
 
 impl Changes {
+    // verus-boundary 39e44df81510903a0bfa636e9f3df0b4fd090d7e578587347ed93092b6039d88 Bound the shared database read by the socket deadline and send its validated window or an unavailable frame to the watch channel.
+    async fn refresh(&self, read: impl std::future::Future<Output = Option<Window>>) {
+        let started = Instant::now();
+        match timeout(FIRST_FRAME_DEADLINE, read).await {
+            Ok(Some(window)) => self.feed.publish_distinct(&window),
+            _ => self
+                .feed
+                .publish_distinct(&serde_json::json!({"type":"unavailable"})),
+        }
+        self.refreshed.send_replace(Some(started));
+    }
+
     /// Internal subscribers share the existing socket feed and its recovery reads.
     // verus-boundary 3fa624ce5b889d58cb928ec0ed615aff85637f5d7f8dc5d9a4bdd874f0eccefd Subscribe to the existing watch channel and decode shared receipt notifications.
     pub(crate) fn windows(&self) -> impl futures_util::Stream<Item = Option<Window>> {
@@ -122,7 +135,7 @@ impl Changes {
         })
     }
 
-    // verus-boundary d124939b10345aebac9e788faa6b0019fcc30c121148905a001334e0ea50e841 Read the window on a wake or one quiet heartbeat for active sockets and acknowledge the shared read.
+    // verus-boundary d826f20075912b5f4e6cacbfcd2cd387f3baf01834a536e48e991250c35daaec Read the window on a wake or one quiet heartbeat for active sockets and acknowledge the shared read.
     pub(crate) async fn run(&self, app: &App) {
         loop {
             tokio::select! {
@@ -132,19 +145,12 @@ impl Changes {
             if self.feed.0.receiver_count() == 0 {
                 continue;
             }
-            let started = Instant::now();
-            match timeout(DEADLINE, latest(app)).await {
-                Ok(Some(window)) => self.feed.publish_distinct(&window),
-                _ => self
-                    .feed
-                    .publish_distinct(&serde_json::json!({"type":"unavailable"})),
-            }
-            self.refreshed.send_replace(Some(started));
+            self.refresh(latest(app)).await;
         }
     }
 }
 
-// verus-boundary 7cbd199a50ca6f693e0c5645ce0b1abda86fb3c71f73002dab1c4a5085fddd62 Upgrade the Axum socket under the existing shared limit and request a fresh window.
+// verus-boundary 4ed241ee3b18f8290522f126b7f3528c945151fe2fea76af283f1a41b332f4c0 Upgrade the Axum socket under the existing shared limit and request a fresh window.
 pub(crate) async fn subscribe(
     State(app): State<App>,
     upgrade: WebSocketUpgrade,
@@ -158,9 +164,41 @@ pub(crate) async fn subscribe(
         let opened = Instant::now();
         changes.wake.notify_one();
         let next = refreshed.wait_for(|start| start.is_some_and(|t| t >= opened));
-        if matches!(timeout(3 * DEADLINE, next).await, Ok(Ok(_))) {
+        if matches!(timeout(FIRST_FRAME_DEADLINE, next).await, Ok(Ok(_))) {
             updates.mark_changed();
             super::stream(socket, updates, Duration::ZERO).await;
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn shared_read_survives_election_and_stops_at_first_frame_deadline() {
+        let changes = Changes::default();
+        let updates = changes.feed.0.subscribe();
+        let epoch = Uuid::new_v4().to_string();
+        changes
+            .refresh(async {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                Some(Window {
+                    epoch: epoch.clone(),
+                    sequence: 0,
+                    problem_ids: Vec::new(),
+                })
+            })
+            .await;
+        let frame = || {
+            let state = updates.borrow();
+            serde_json::from_str::<serde_json::Value>(state.snapshot.as_ref().unwrap().as_str())
+                .unwrap()
+        };
+        assert_eq!(frame()["epoch"], epoch);
+        let start = Instant::now();
+        changes.refresh(std::future::pending()).await;
+        assert_eq!(start.elapsed(), Duration::from_secs(3));
+        assert_eq!(frame(), serde_json::json!({"type":"unavailable"}));
+    }
 }
